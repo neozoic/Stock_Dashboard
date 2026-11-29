@@ -55,6 +55,15 @@
   - 收盘后到日线源更新前（约 15:30~16:00）继续用快照顶住，避免当天 K 线闪烁消失
 - **akshare 进度条污染 stderr 日志** —— 指数接口内部用 tqdm 往 stderr 打进度条，
   盘中每分钟一次会把 `dashboard.stderr.log` 撑大。调用期间临时屏蔽（加锁串行）
+- **大盘概览：光标辅助线跨图联动**（用户要求"hover 在 K 线图时指标图也出光标线"）
+  - `axisPointer.link` 关联四个 grid 的 x 轴，鼠标停在任一区域，四张图同时画出竖线
+  - K 线图内保留十字准星（显示价格），副图只画竖线
+  - **踩的三个坑**：
+    ① `axisPointer.label` 是每轴独立渲染的，全局设 `show:false` 管不到，必须
+       逐个 xAxis 关 + 同时关 `tooltip.axisPointer.label`（优先级最高）
+    ② 联动时每个 grid 会弹一个日期标签，四个 `2026-07-06` 叠在图上
+    ③ line series 的 `showSymbol:false` 挡不住 tooltip 触发时的强制 symbol，
+       副图上会留两个白点 —— 必须 `symbol:"none"`
 - **大盘概览新增 MACD / KDJ 副图**（用户要求）
   - K 线图下方增加两个指标区：成交量 → MACD(12,26,9) → KDJ(9,3,3)
   - 指标在**前端就地计算**（`calcMACD` / `calcKDJ`），不额外发请求、不依赖通达信公式接口

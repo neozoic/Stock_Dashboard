@@ -456,9 +456,24 @@
       animation: false,
       backgroundColor: "transparent",
       textStyle: { color: "#e8ecf3", fontSize: 12 },
+      // 四个 grid 的 x 轴指示线联动：鼠标停在 K 线图上时，
+      // 成交量/MACD/KDJ 也画出同一位置的竖线，方便对照
+      axisPointer: {
+        link: [{ xAxisIndex: "all" }],
+        snap: false,
+        // 不画日期标签：联动时每个 grid 都会弹一个，四个"2026-07-06"叠在图上很乱
+        // （K 线图的 tooltip 里已经有日期了）
+        label: { show: false },
+        lineStyle: { color: "rgba(255,255,255,.35)", type: "dashed", width: 1 }
+      },
       tooltip: {
         trigger: "axis",
-        axisPointer: { type: "cross" },
+        // K 线图内用十字准星；跨 grid 联动只同步竖向指示线（各图 y 轴不同，横线没意义）
+        axisPointer: {
+          type: "cross",
+          crossStyle: { color: "rgba(255,255,255,.35)" },
+          label: { show: false }      // tooltip.axisPointer 优先级最高，必须在这里也关
+        },
         confine: true,
         backgroundColor: "rgba(18, 23, 34, .96)",
         borderColor: "rgba(255,255,255,.1)",
@@ -531,18 +546,24 @@
       xAxis: [
         { type: "category", data: dates, gridIndex: 0, boundaryGap: true,
           axisLabel: { show: false }, axisLine: { lineStyle: { color: COLOR_AXIS } },
-          axisTick: { show: false }, splitLine: { show: false } },
+          axisTick: { show: false }, splitLine: { show: false },
+          axisPointer: { type: "line", label: { show: false } } },
+        // 联动指示线只画竖线，不再重复弹日期标签（label 是每轴独立渲染的，
+        // 全局 axisPointer.label 管不到，必须逐个轴关）
         { type: "category", data: dates, gridIndex: 1, boundaryGap: true,
           axisLabel: { show: false }, axisLine: { lineStyle: { color: COLOR_AXIS } },
-          axisTick: { show: false }, splitLine: { show: false } },
+          axisTick: { show: false }, splitLine: { show: false },
+          axisPointer: { label: { show: false } } },
         { type: "category", data: dates, gridIndex: 2, boundaryGap: true,
           axisLabel: { show: false }, axisLine: { lineStyle: { color: COLOR_AXIS } },
-          axisTick: { show: false }, splitLine: { show: false } },
+          axisTick: { show: false }, splitLine: { show: false },
+          axisPointer: { type: "line", label: { show: false } } },
         // 日期标签放在最下面一格（KDJ）
         { type: "category", data: dates, gridIndex: 3, boundaryGap: true,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           axisLine: { lineStyle: { color: COLOR_AXIS } },
-          axisTick: { show: false }, splitLine: { show: false } }
+          axisTick: { show: false }, splitLine: { show: false },
+          axisPointer: { type: "line", label: { show: false } } }
       ],
       yAxis: [
         { scale: true, gridIndex: 0, name: "点位",
@@ -590,7 +611,7 @@
           // 原来 markArea 挂在 candlestick 上，总是画在 K 线**之上**，
           // 窄区间会把最后一两根 K 线糊掉
           name: "区间", type: "line", data: [], z: 1, silent: true,
-          xAxisIndex: 0, yAxisIndex: 0, showSymbol: false,
+          xAxisIndex: 0, yAxisIndex: 0, symbol: "none", showSymbol: false,
           markArea: { silent: true, data: areas }
         },
         // ---------- MACD ----------
@@ -606,30 +627,30 @@
           }
         },
         {
-          name: "DIF", type: "line", xAxisIndex: 2, yAxisIndex: 2, data: macd.dif,
-          showSymbol: false, lineStyle: { width: 1.2, color: "#f0b90b" },
+          name: "DIF", type: "line", emphasis: { disabled: true }, xAxisIndex: 2, yAxisIndex: 2, data: macd.dif,
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#f0b90b" },
           itemStyle: { color: "#f0b90b" }
         },
         {
-          name: "DEA", type: "line", xAxisIndex: 2, yAxisIndex: 2, data: macd.dea,
-          showSymbol: false, lineStyle: { width: 1.2, color: "#4f9cf9" },
+          name: "DEA", type: "line", emphasis: { disabled: true }, xAxisIndex: 2, yAxisIndex: 2, data: macd.dea,
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4f9cf9" },
           itemStyle: { color: "#4f9cf9" }
         },
         // ---------- KDJ ----------
         {
           // K 用橙色 —— 和 MACD 的 DIF(黄) 区分开，否则图例上看不出差别
-          name: "K", type: "line", xAxisIndex: 3, yAxisIndex: 3, data: kdj.K,
-          showSymbol: false, lineStyle: { width: 1.2, color: "#ff9f43" },
+          name: "K", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.K,
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#ff9f43" },
           itemStyle: { color: "#ff9f43" }
         },
         {
-          name: "D", type: "line", xAxisIndex: 3, yAxisIndex: 3, data: kdj.D,
-          showSymbol: false, lineStyle: { width: 1.2, color: "#4f9cf9" },
+          name: "D", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.D,
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4f9cf9" },
           itemStyle: { color: "#4f9cf9" }
         },
         {
-          name: "J", type: "line", xAxisIndex: 3, yAxisIndex: 3, data: kdj.J,
-          showSymbol: false, lineStyle: { width: 1.2, color: "#c678dd" },
+          name: "J", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.J,
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#c678dd" },
           itemStyle: { color: "#c678dd" }
         }
       ]
