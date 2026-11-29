@@ -119,6 +119,7 @@ def main() -> int:
         ("/api/trend", ("timestamps", "market", "names", "market_net")),
         ("/api/alerts", ("enabled", "subscribed_size", "events_received")),
         ("/api/history", None),
+        ("/api/select/summary", ("ok", "method_count", "stock_count", "methods", "by_stock")),
     ]:
         st, b, ms, _ = http(f"{base}{path}")
         ok = st == 200

@@ -108,6 +108,29 @@ python stock_dashboard.py
 `.env` 已被 gitignore 排除，不会入库）。真正的环境变量优先级高于 `.env`。
 也可以直接改 `start_dashboard.bat` 里的默认值。
 
+### 选股汇总（综合选股页）
+
+页面结构：**选股汇总**（顶部）→ **大盘概览**（中部）→ **选股方法**（底部，后续方法放这里）。
+
+新增一个选股方法时，只要把结果写成 `logs/selection/<方法ID>.json`，
+就会自动出现在汇总里（接口扫描目录，无需改代码）：
+
+```json
+{
+  "method": "0amv_long",
+  "method_name": "0AMV 多头区间",
+  "generated_at": "2026-11-29 15:35:00",
+  "trade_date": 20261128,
+  "stocks": [
+    {"code": "600519.SH", "name": "贵州茅台",
+     "reason": "0AMV 多头区间 + 主力净流入 12.3 亿",
+     "extra": {}}
+  ]
+}
+```
+
+汇总规则：同一只股票被多个方法选中时合并成一行，**命中方法越多越靠前**（共振）。
+
 ### 飞书推送
 
 异动告警与看板/看门狗的系统事件会推成**飞书卡片**。
@@ -131,6 +154,7 @@ python stock_dashboard.py
 | `/api/trend` | GET | 趋势数据：`timestamps`、`stock`、`industry`、`concept`、`market` |
 | `/api/history` | GET | 全部历史（仅开发用） |
 | `/api/alerts` | GET | 实时异动监测状态（含 `feishu` 推送通道与计数）|
+| `/api/select/summary` | GET | 选股汇总：扫描 `logs/selection/*.json`，按股票去重并标出被几个方法选中 |
 | `/api/feishu/status` | GET | 飞书推送通道、队列深度、已发/失败/丢弃计数 |
 | `/api/feishu/test` | POST | 发一条飞书测试卡片（仅本机 loopback）|
 | `/api/shutdown` | POST | 优雅关停（仅本机 loopback）。**必须走它而不是 taskkill** —— 强杀会漏掉通达信 TQ 槽位，4 个烧光 TQ 就再也起不来 |
