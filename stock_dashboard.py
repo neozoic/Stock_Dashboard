@@ -1817,6 +1817,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_alerts()
         elif route == "/api/feishu/status":
             self._serve_feishu_status()
+        elif route == "/api/select/summary":
+            self._serve_select_summary()
         elif route.startswith("/api/minute"):
             self._serve_minute()
         elif route.startswith("/api/index/kline"):
@@ -1988,6 +1990,90 @@ class Handler(BaseHTTPRequestHandler):
             # True = 尾部几根是用实时源补的（TDX 本地日线还没下完）
             "tail_patched": patched,
             "bars": out,
+        })
+
+    def _serve_select_summary(self):
+        """GET /api/select/summary — 汇总各选股方法选出的标的
+
+        **约定**（新增选股方法时照此输出即可自动出现在汇总里）：
+        每个方法把自己的结果写成一个 JSON 文件到 `logs/selection/<方法ID>.json`：
+            {
+              "method": "0amv_long",                  # 方法 ID（缺省取文件名）
+              "method_name": "0AMV 多头区间",           # 给人看的方法名
+              "generated_at": "2026-11-29 15:35:00",   # 本次运行时间
+              "trade_date": 20261128,                  # 选股依据的交易日
+              "stocks": [
+                {"code": "600519.SH", "name": "贵州茅台",
+                 "reason": "0AMV 多头区间 + 主力净流入 12.3 亿",
+                 "extra": {...}}                     # 可选，方法自有字段
+              ]
+            }
+        汇总接口自动扫描该目录，按股票去重后给出"哪些方法选中了同一只"。
+        """
+        sel_dir = os.path.join(LOG_DIR, "selection")
+        methods = []
+        by_stock = {}
+        try:
+            names = sorted(n for n in os.listdir(sel_dir) if n.endswith(".json"))
+        except FileNotFoundError:
+            names = []
+        except OSError as e:
+            logger.warning("读取选股目录失败: %s", e)
+            names = []
+
+        for fname in names:
+            path = os.path.join(sel_dir, fname)
+            try:
+                with open(path, encoding="utf-8") as f:
+                    d = json.load(f)
+            except Exception as e:
+                logger.warning("读取选股结果失败 %s: %s", fname, e)
+                continue
+            if not isinstance(d, dict):
+                continue
+            mid = str(d.get("method") or os.path.splitext(fname)[0])
+            stocks = d.get("stocks") or []
+            if not isinstance(stocks, list):
+                stocks = []
+            methods.append({
+                "method": mid,
+                "method_name": d.get("method_name") or mid,
+                "generated_at": d.get("generated_at"),
+                "trade_date": d.get("trade_date"),
+                "count": len(stocks),
+                "stocks": stocks,
+            })
+            for s in stocks:
+                if not isinstance(s, dict):
+                    continue
+                code = str(s.get("code") or "").strip()
+                if not code:
+                    continue
+                hit = by_stock.setdefault(code, {
+                    "code": code,
+                    "name": s.get("name") or "",
+                    "methods": [],
+                    "reasons": [],
+                })
+                if not hit["name"] and s.get("name"):
+                    hit["name"] = s["name"]
+                if mid not in hit["methods"]:
+                    hit["methods"].append(mid)
+                reason = s.get("reason")
+                if reason and reason not in hit["reasons"]:
+                    hit["reasons"].append(reason)
+
+        # 被越多方法选中越靠前（"共振"标的），同数按代码排
+        merged = sorted(by_stock.values(),
+                        key=lambda x: (-len(x["methods"]), x["code"]))
+
+        self._send_json_response(200, {
+            "ok": True,
+            "method_count": len(methods),
+            "stock_count": len(merged),
+            "methods": methods,
+            "by_stock": merged,
+            "source_dir": sel_dir,
         })
 
     def _serve_oamv_bands(self):

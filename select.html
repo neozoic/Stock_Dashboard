@@ -114,6 +114,32 @@
     background: rgba(255, 255, 255, .012);
   }
   .placeholder b { color: var(--text); font-weight: 600; }
+  /* ============ 选股汇总表 ============ */
+  .sel-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .sel-table th {
+    text-align: left; font-weight: 500; color: var(--muted);
+    font-size: 10.5px; letter-spacing: .05em; padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  .sel-table td {
+    padding: 8px 10px; border-bottom: 1px solid rgba(255, 255, 255, .04);
+    vertical-align: top;
+  }
+  .sel-table tr:hover td { background: rgba(255, 255, 255, .025); }
+  .sel-table tr.is-hot td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+  .sel-code { font-variant-numeric: tabular-nums; color: var(--muted); }
+  .sel-name { color: var(--text); font-weight: 600; }
+  .sel-tag {
+    display: inline-block; padding: 1px 8px; border-radius: 999px;
+    font-size: 10.5px; background: rgba(79, 156, 249, .14);
+    color: #7fb3ff; margin: 0 4px 3px 0; white-space: nowrap;
+  }
+  .sel-tag.hot { background: rgba(246, 70, 93, .14); color: var(--up-soft); }
+  .sel-reason { color: var(--muted); font-size: 11px; line-height: 1.65; }
+  .sel-empty {
+    padding: 26px 10px; text-align: center; color: var(--muted);
+    font-size: 12px; line-height: 1.9;
+  }
   .topnav { display: inline-flex; gap: 12px; align-items: center; }
   .topnav-link {
     font-size: 11.5px; color: var(--muted); text-decoration: none;
@@ -154,6 +180,18 @@
 </header>
 
 <main class="wrap">
+  <div class="sec-title">选股汇总</div>
+  <div class="card">
+    <h2>选股汇总
+      <span class="meta" id="sel-meta">加载中…</span>
+    </h2>
+    <p class="hint">
+      各选股方法选出的标的自动汇总在这里；<b>被多个方法同时选中的靠前显示</b>（共振）。
+    </p>
+    <div class="ov-stats" id="sel-stats"></div>
+    <div id="sel-body"></div>
+  </div>
+
   <div class="sec-title">大盘概览</div>
   <div class="card">
     <h2>指数 K 线
@@ -184,10 +222,11 @@
     <div id="ov-chart" class="chart-box"></div>
   </div>
 
-  <div class="sec-title">综合选股</div>
-  <div class="placeholder">
-    <b>布局稍后设计</b><br>
-    开盘时间指示器（距 A 股 / 美股开盘倒计时）已在顶部就位。
+  <div class="sec-title">选股方法</div>
+  <div class="placeholder" id="sel-methods">
+    <b>后续各选股方法放在这一区域</b><br>
+    每个方法把结果写成 <code>logs/selection/&lt;方法ID&gt;.json</code>，
+    就会自动出现在上面的「选股汇总」里。
   </div>
 </main>
 
@@ -758,6 +797,75 @@
       });
   }
 
+  // ============ 选股汇总 ============
+  // 数据来自 /api/select/summary —— 它扫描 logs/selection/*.json 聚合各方法结果
+  function esc(s) {
+    return String(s === null || s === undefined ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function renderSelectSummary(d) {
+    var meta = document.getElementById("sel-meta");
+    var stats = document.getElementById("sel-stats");
+    var body = document.getElementById("sel-body");
+    if (!d || !d.ok) {
+      meta.textContent = "加载失败";
+      body.innerHTML = '<div class="sel-empty">选股汇总加载失败</div>';
+      return;
+    }
+    if (!d.stock_count) {
+      meta.textContent = "暂无结果";
+      stats.innerHTML = "";
+      body.innerHTML = '<div class="sel-empty">' +
+        "暂无选股结果<br>各选股方法运行后会自动汇总到这里" +
+        (d.method_count ? "" : "（当前还没有任何方法输出）") + "</div>";
+      return;
+    }
+    meta.textContent = d.method_count + " 个方法 · " + d.stock_count + " 只标的";
+
+    // 统计条：方法名 + 命中数
+    var items = [];
+    (d.methods || []).forEach(function (m) {
+      items.push('<div class="ov-stat"><span class="k">' + esc(m.method_name) +
+                 '</span><span class="v mute">' + m.count + " 只</span></div>");
+    });
+    stats.innerHTML = items.join("");
+
+    // 表格：按"被几个方法选中"降序（后端已排好）
+    var rows = (d.by_stock || []).map(function (s) {
+      var hot = (s.methods || []).length >= 2;
+      var tags = (s.methods || []).map(function (mid) {
+        // 把方法 ID 换成可读名
+        var label = mid;
+        (d.methods || []).forEach(function (m) {
+          if (m.method === mid) label = m.method_name;
+        });
+        return '<span class="sel-tag' + (hot ? " hot" : "") + '">' + esc(label) + "</span>";
+      }).join("");
+      var reasons = (s.reasons || []).map(esc).join("；");
+      return '<tr class="' + (hot ? "is-hot" : "") + '">' +
+        '<td class="sel-code">' + esc(s.code) + "</td>" +
+        '<td class="sel-name">' + esc(s.name || "--") + "</td>" +
+        "<td>" + tags + "</td>" +
+        '<td class="sel-reason">' + (reasons || "--") + "</td></tr>";
+    }).join("");
+
+    body.innerHTML = '<table class="sel-table"><thead><tr>' +
+      "<th style=\"width:110px\">代码</th><th style=\"width:110px\">名称</th>" +
+      "<th style=\"width:220px\">命中方法</th><th>理由</th>" +
+      "</tr></thead><tbody>" + rows + "</tbody></table>";
+  }
+
+  function loadSelectSummary() {
+    fetch("/api/select/summary", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(renderSelectSummary)
+      .catch(function () {
+        document.getElementById("sel-meta").textContent = "加载失败";
+      });
+  }
+
   function loadBands() {
     return fetch("/api/oamv/bands", { cache: "no-store" })
       .then(function (r) { return r.json(); })
@@ -781,6 +889,7 @@
       cur.period = this.value; load();
     });
     window.addEventListener("resize", function () { chart.resize({ silent: true }); });
+    loadSelectSummary();
     loadBands();
   });
 })();
