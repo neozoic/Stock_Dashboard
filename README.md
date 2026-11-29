@@ -131,6 +131,30 @@ python stock_dashboard.py
 
 汇总规则：同一只股票被多个方法选中时合并成一行，**命中方法越多越靠前**（共振）。
 
+**已注册的方法**（骨架，规则待补全）：
+
+| ID | 名称 | 状态 |
+|---|---|---|
+| `quant` | 量化战法 | 待实现 |
+| `b1` | B1 战法 | 待实现 |
+| `b2` | B2 战法 | 待实现 |
+| `single_needle` | 单针战法 | 待实现 |
+| `brick` | 搬砖战法 | 待实现 |
+
+补全某个方法：在 `tools/selection/methods.py` 里实现 `run_<id>(ctx)`，
+并把 `run_selection.py` 的 `METHODS` 里该方法的 status 从 `"stub"` 改成 `"ok"`。
+
+**自动运行**：计划任务 `Stock_Dashboard_Selection`，工作日北京时间 15:30
+（与 0AMV 每日任务同一时间点）。
+
+```bash
+python tools/selection/run_selection.py            # 手动跑全部
+python tools/selection/run_selection.py --only b1  # 只跑一个
+python tools/selection/run_selection.py --list     # 列出方法
+python tools/selection/install_task.py --bj-time 15:30   # 注册/改时间
+python tools/selection/install_task.py --remove    # 卸载
+```
+
 ### 飞书推送
 
 异动告警与看板/看门狗的系统事件会推成**飞书卡片**。

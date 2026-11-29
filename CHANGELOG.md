@@ -55,6 +55,13 @@
   - 收盘后到日线源更新前（约 15:30~16:00）继续用快照顶住，避免当天 K 线闪烁消失
 - **akshare 进度条污染 stderr 日志** —— 指数接口内部用 tqdm 往 stderr 打进度条，
   盘中每分钟一次会把 `dashboard.stderr.log` 撑大。调用期间临时屏蔽（加锁串行）
+- **选股方法框架 + 5 个方法骨架 + 每日自动运行**
+  - 新增 `tools/selection/`：`methods.py`（各方法实现）、`run_selection.py`（调度器）、
+    `install_task.py`（计划任务）
+  - 已注册：**量化战法 / B1 战法 / B2 战法 / 单针战法 / 搬砖战法**（规则待补全，status=stub）
+  - 计划任务 `Stock_Dashboard_Selection`：**工作日北京时间 15:30**（与 0AMV 每日任务同点）
+  - 单个方法抛异常不影响其他方法（独立 try/except，写 status=error）
+  - 页面底部「选股方法」区展示 5 张卡片：待实现 / 今日 N 只 / 出错
 - **综合选股页新增「选股汇总」**（用户要求：汇总后续各方法选出的标的）
   - 页面结构：选股汇总（顶部）→ 大盘概览（中部）→ 选股方法（底部，留给后续方法）
   - 新端点 `GET /api/select/summary`：扫描 `logs/selection/*.json` 自动聚合

@@ -2038,6 +2038,9 @@ class Handler(BaseHTTPRequestHandler):
             methods.append({
                 "method": mid,
                 "method_name": d.get("method_name") or mid,
+                "order": d.get("order", 999),
+                "status": d.get("status") or ("ok" if stocks else "empty"),
+                "note": d.get("note") or "",
                 "generated_at": d.get("generated_at"),
                 "trade_date": d.get("trade_date"),
                 "count": len(stocks),
@@ -2062,6 +2065,9 @@ class Handler(BaseHTTPRequestHandler):
                 reason = s.get("reason")
                 if reason and reason not in hit["reasons"]:
                     hit["reasons"].append(reason)
+
+        # 方法按注册顺序排（前端卡片用这个顺序）
+        methods.sort(key=lambda m: (m.get("order", 999), m["method"]))
 
         # 被越多方法选中越靠前（"共振"标的），同数按代码排
         merged = sorted(by_stock.values(),
