@@ -137,9 +137,9 @@ python stock_dashboard.py
 |---|---|---|---|---|
 | `quant` | 量化战法 | python | — | 待实现（多因子打分的因子与权重待定） |
 | `b1` | B1 战法 | tdx_formula | `B1大叔版本` | ✅ 已跑通 |
-| `b2` | B2 战法 | tdx_formula | `砖型图选股` | ✅ 已跑通 |
+| `b2` | B2 战法 | tdx_formula | — | ⏸ 待指定（**已确认不是「砖型图选股」**） |
 | `single_needle` | 单针战法 | tdx_formula | `单针下30` | ⚠️ 客户端里它是**指标**不是选股公式 |
-| `brick` | 搬砖战法 | tdx_formula | `砖型图选股-原` | ✅ 已跑通 |
+| `brick` | 搬砖战法 | tdx_formula | `砖型图选股-原` | ✅ 已跑通（待确认） |
 
 **改规则不用改代码** —— 公式名、方法启停都在 `tools/selection/strategies.json`：
 

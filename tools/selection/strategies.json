@@ -30,9 +30,9 @@
       "id": "b2",
       "name": "B2 战法",
       "engine": "tdx_formula",
-      "formula": "砖型图选股",
+      "formula": "",
       "count": 250,
-      "note": "旧脚本 zxt_filter_20260331.py 写的就是 B2-日期 板块"
+      "note": "待用户指定。用户已确认：**B2 不是「砖型图选股」**（那是搬砖那边的）；原暂定归属已撤掉"
     },
     {
       "id": "single_needle",
