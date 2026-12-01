@@ -631,6 +631,180 @@ def _patch_index_tail(bars, code):
     return merged, True
 
 
+# ============================================================
+# 个股图表（选股预览侧栏）
+# ============================================================
+# 数据源分工（2026-12-01 实测）：
+#   日/周/月 K → 通达信本地缓存（get_market_data）。个股的日线本地是齐的
+#                （实测 000635/002557/002714/300498/600519 都更新到当天），
+#                本地没有的股票回退新浪 stock_zh_a_daily。
+#   分时       → 新浪 stock_zh_a_minute。通达信的 1 分钟线是**本地缓存**，
+#                实测停在 2026-04-28（7 个月前的旧数据），不能用来画分时。
+#
+# ⚠️ 量纲：**个股**成交量 TDX 与新浪都是"股"，不用换算（实测
+#   000635 新浪分时合计 48,961,300 == TDX 日线 48,961,300）。
+#   **指数**才是"手"（TDX 手 / 新浪 股），别把两边的换算搞混。
+_STOCK_CHART_TDX_PERIOD = {"day": "1d", "week": "1w", "month": "1mon"}
+_STOCK_CHART_COUNT = {"day": 250, "week": 120, "month": 60}
+_STOCK_CHART_PERIODS = ("day", "week", "month", "minute")
+
+_SINA_PREFIX = {"SH": "sh", "SZ": "sz", "BJ": "bj"}
+
+# 新浪分钟线拉一次要 5 秒，缓存 60 秒（同一天同一只股票反复切日期时用得上）
+_STOCK_MINUTE_CACHE = {}
+_STOCK_MINUTE_LOCK = threading.Lock()
+_STOCK_MINUTE_TTL = 60.0
+# 新浪日线兜底缓存（TDX 没有本地数据时用）
+_STOCK_DAILY_CACHE = {}
+_STOCK_DAILY_TTL = 300.0
+
+
+def _sina_symbol(code):
+    """600519.SH -> sh600519；BJ 交易所新浪支持有限，返回 None。"""
+    try:
+        num, mkt = code.split(".")
+    except Exception:
+        return None
+    p = _SINA_PREFIX.get(mkt.upper())
+    return (p + num) if p else None
+
+
+def _fetch_stock_minute_sina(code):
+    """新浪 1 分钟线（全历史）。返回 [{date, open, high, low, close, volume, amount}]，失败返回 []。
+
+    ⚠️ akshare 这个接口回来的**所有列都是字符串**，直接 sum() 会得到天文数字
+    （字符串拼接），必须逐列 astype(float)。
+    """
+    symbol = _sina_symbol(code)
+    if not symbol or not AK_OK:
+        return []
+    now = time.time()
+    with _STOCK_MINUTE_LOCK:
+        hit = _STOCK_MINUTE_CACHE.get(code)
+        if hit and now - hit["ts"] < _STOCK_MINUTE_TTL:
+            return hit["bars"]
+    bars = []
+    try:
+        df = _call_akshare_silent(ak.stock_zh_a_minute, symbol=symbol,
+                                  period="1", adjust="")
+        if df is not None and len(df):
+            for c in ("day", "open", "high", "low", "close", "volume", "amount"):
+                if c in df.columns:
+                    df[c] = df[c].astype(str).astype(float) if c != "day" else df[c].astype(str)
+            for _, row in df.iterrows():
+                bars.append({
+                    "date": str(row.get("day"))[:19],
+                    "open": _fnum(row.get("open")),
+                    "high": _fnum(row.get("high")),
+                    "low": _fnum(row.get("low")),
+                    "close": _fnum(row.get("close")),
+                    "volume": _fnum(row.get("volume")),
+                    "amount": _fnum(row.get("amount")),
+                })
+    except Exception as e:
+        logger.warning("新浪分时拉取失败(%s): %s", code, type(e).__name__)
+        return []
+    if bars:
+        with _STOCK_MINUTE_LOCK:
+            _STOCK_MINUTE_CACHE[code] = {"ts": now, "bars": bars}
+    return bars
+
+
+_STOCK_NAME_MAP = {}
+_STOCK_NAME_LOCK = threading.Lock()
+
+
+def _stock_name(code):
+    """股票名称（代码 -> 简称）。取不到返回 ""。
+
+    用 tdx_client.get_a_share_list()（内部有 1 小时缓存），
+    这里再缓存成 dict，避免每次请求都遍历 5000+ 条。
+    """
+    with _STOCK_NAME_LOCK:
+        if code in _STOCK_NAME_MAP:
+            return _STOCK_NAME_MAP[code]
+    name = ""
+    try:
+        for it in (tdx_client.get_a_share_list() or []):
+            c = it.get("Code")
+            n = it.get("Name") or ""
+            if c:
+                with _STOCK_NAME_LOCK:
+                    _STOCK_NAME_MAP[c] = n
+                if c == code:
+                    name = n
+    except Exception as e:
+        logger.debug("取股票名称失败(%s): %s", code, type(e).__name__)
+        return ""
+    return name
+
+
+def _fetch_stock_daily_sina(code, count=250):
+    """新浪日线（TDX 本地没有该股时兜底）。返回 bars 列表。"""
+    symbol = _sina_symbol(code)
+    if not symbol or not AK_OK:
+        return []
+    now = time.time()
+    with _STOCK_MINUTE_LOCK:
+        hit = _STOCK_DAILY_CACHE.get(code)
+        if hit and now - hit["ts"] < _STOCK_DAILY_TTL:
+            return hit["bars"]
+    end = bj_now_naive()
+    start = end - timedelta(days=int(count * 1.9) + 40)
+    bars = []
+    try:
+        df = _call_akshare_silent(
+            ak.stock_zh_a_daily, symbol=symbol,
+            start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"),
+            adjust="qfq")
+        if df is not None and len(df):
+            for _, row in df.iterrows():
+                bars.append({
+                    "date": str(row.get("date"))[:10],
+                    "open": _fnum(row.get("open")),
+                    "high": _fnum(row.get("high")),
+                    "low": _fnum(row.get("low")),
+                    "close": _fnum(row.get("close")),
+                    # 个股成交量：新浪与 TDX 同为"股"，不换算
+                    "volume": _fnum(row.get("volume")),
+                    "amount": _fnum(row.get("amount")),
+                })
+    except Exception as e:
+        logger.warning("新浪日线拉取失败(%s): %s", code, type(e).__name__)
+        return []
+    if bars:
+        with _STOCK_MINUTE_LOCK:
+            _STOCK_DAILY_CACHE[code] = {"ts": now, "bars": bars}
+    return bars
+
+
+def _stock_prev_close(code, bars, period):
+    """取"昨收"（分时图要拿它画基准线）。
+
+    日/周/月：上一根 bar 的收盘。分时：目标日期之前那个交易日的收盘。
+    """
+    if period in ("day", "week", "month"):
+        return bars[-2]["close"] if len(bars) >= 2 else None
+    # 分时：目标日之前最近一个交易日的日线收盘
+    day_bars = _fetch_stock_daily_sina(code, 30)
+    if not day_bars:
+        try:
+            raw = tdx_client.get_minute_bars([code], period="1d", count=5)
+            day_bars = _normalize_bars((raw or {}).get(code) or {})
+        except Exception:
+            day_bars = []
+    if not day_bars:
+        return None
+    target = (bars[0]["date"] or "")[:10] if bars else ""
+    prev = None
+    for b in day_bars:
+        if b.get("date") and target and b["date"] < target:
+            prev = b.get("close")
+    if prev is None:
+        prev = day_bars[0].get("close")
+    return prev
+
+
 def _aggregate_by_year(bars):
     """日K -> 年K（开=首日开/高=期间最高/低=期间最低/收=末日收/量=合计）"""
     groups = {}
@@ -1823,6 +1997,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_minute()
         elif route.startswith("/api/index/kline"):
             self._serve_index_kline()
+        elif route.startswith("/api/stock/chart"):
+            self._serve_stock_chart()
         elif route.startswith("/api/oamv/intraday"):
             self._serve_oamv_intraday()
         elif route.startswith("/api/oamv/bands"):
@@ -1990,6 +2166,93 @@ class Handler(BaseHTTPRequestHandler):
             # True = 尾部几根是用实时源补的（TDX 本地日线还没下完）
             "tail_patched": patched,
             "bars": out,
+        })
+
+    def _serve_stock_chart(self):
+        """GET /api/stock/chart?code=000635.SZ&period=day|week|month|minute&date=2026-12-01
+
+        选股预览侧栏用。period=minute 时 date 指定某一天（留空=最近有数据的一天）。
+
+        数据源：
+        - day/week/month → 通达信本地日线/周线/月线；本地没有该股则回退新浪日线
+        - minute         → 新浪 1 分钟线（通达信的 1 分钟本地缓存停在几个月前，不能用）
+        """
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        code = (qs.get("code", [""])[0] or "").strip().upper()
+        period = (qs.get("period", ["day"])[0] or "day").strip().lower()
+        raw_date = (qs.get("date", [""])[0] or "").strip()
+        if not code or not _CODE_PATTERN.match(code):
+            self._send_json_response(400, {"ok": False, "code": 400, "error": "invalid_code",
+                                           "message": "code 需形如 600519.SH / 000001.SZ"})
+            return
+        if period not in _STOCK_CHART_PERIODS:
+            self._send_json_response(400, {"ok": False, "code": 400, "error": "invalid_period",
+                                           "message": "period 仅支持 %s" % list(_STOCK_CHART_PERIODS)})
+            return
+
+        bars = []
+        source = "tdx"
+        note = ""
+        avail_dates = []
+        prev_close = None
+
+        if period in ("day", "week", "month"):
+            count = _STOCK_CHART_COUNT[period]
+            if TDX_OK:
+                try:
+                    raw = tdx_client.get_minute_bars(
+                        [code], period=_STOCK_CHART_TDX_PERIOD[period], count=count)
+                except Exception as e:
+                    logger.warning("个股 %s %s K线异常: %s", code, period, type(e).__name__)
+                    raw = None
+                if raw:
+                    bars = _normalize_bars((raw or {}).get(code) or {})
+            if not bars:
+                # 通达信本地没有这只票（从没被客户端下载过）→ 新浪日线兜底
+                bars = _fetch_stock_daily_sina(code, count)
+                source = "sina"
+                if bars:
+                    note = "通达信本地无该股数据，已改用新浪日线"
+            prev_close = bars[-2]["close"] if len(bars) >= 2 else None
+        else:
+            all_min = _fetch_stock_minute_sina(code)
+            if not all_min:
+                self._send_json_response(503, {"ok": False, "code": 503,
+                                               "error": "minute_unavailable",
+                                               "message": "分时数据获取失败（新浪接口不通或该股无数据）"})
+                return
+            source = "sina"
+            avail = sorted({b["date"][:10] for b in all_min})
+            avail_dates = list(reversed(avail))[:30]
+            # 日期统一成 YYYY-MM-DD 再比对（前端可能传 2026-12-01 或 20261201）
+            target = (raw_date or "").strip()
+            if target:
+                t = target.replace("-", "")
+                target = ("%s-%s-%s" % (t[:4], t[4:6], t[6:8])) if len(t) == 8 else ""
+            if not target and avail:
+                target = avail[-1]
+            bars = [b for b in all_min if b["date"][:10] == target] if target else []
+            if not bars and avail:
+                # 所选日期没有分时（周末/节假日/还没开盘）→ 显示最近有数据的一天
+                target = avail[-1]
+                bars = [b for b in all_min if b["date"][:10] == target]
+                note = "所选日期 %s 无分时数据，显示最近有数据的一天 %s" % (
+                    (raw_date or "（未指定）"), target)
+            prev_close = _stock_prev_close(code, bars, period)
+
+        self._send_json_response(200, {
+            "ok": True,
+            "code": code,
+            "name": _stock_name(code),
+            "period": period,
+            "count": len(bars),
+            "data_date": bars[-1]["date"][:10] if bars else None,
+            "prev_close": prev_close,
+            "source": source,
+            "note": note,
+            "available_dates": avail_dates,
+            "bars": bars,
         })
 
     def _serve_select_summary(self):

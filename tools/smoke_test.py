@@ -337,6 +337,43 @@ def main() -> int:
     else:
         check("GET /api/select/summary 返回 200", False, f"status={st2}")
 
+    # ---------- 12. 标的预览侧栏 ----------
+    print("\n[12] 标的预览（个股图表）")
+    # 日K/周K/月K 走通达信本地缓存；分时走新浪（通达信 1 分钟本地缓存停在几个月前）
+    st3, b3, _ms3, _h3 = http(f"{base}/api/stock/chart?code=600519.SH&period=day")
+    if st3 == 200:
+        try:
+            d3 = json.loads(b3.decode("utf-8", "replace"))
+            check("/api/stock/chart 日K 返回 200", d3.get("ok") is True, "")
+            check("日K 有 bars", isinstance(d3.get("bars"), list) and len(d3["bars"]) > 0,
+                  f"{len(d3.get('bars') or [])} 根")
+            first = (d3.get("bars") or [{}])[0]
+            check("bar 字段齐全（date/o/h/l/c/volume）",
+                  all(k in first for k in ("date", "open", "high", "low", "close", "volume")),
+                  f"{sorted(first.keys())}")
+            check("返回股票名称", bool(d3.get("name")), f"name={d3.get('name')}")
+        except Exception as e:
+            check("/api/stock/chart 日K 可解析", False, str(e)[:120])
+    else:
+        check("/api/stock/chart 日K 返回 200", False, f"status={st3}")
+
+    # 非法参数要挡掉
+    st4, _b4, _m4, _h4 = http(f"{base}/api/stock/chart?code=600519.SH&period=xxx")
+    check("非法 period 返回 400", st4 == 400, f"status={st4}")
+    st5, _b5, _m5, _h5 = http(f"{base}/api/stock/chart?code=bad-code")
+    check("非法 code 返回 400", st5 == 400, f"status={st5}")
+
+    # 前端：侧栏 DOM 与行点击挂钩
+    st6, b6, _m6, _h6 = http(f"{base}/select")
+    if st6 == 200:
+        html = b6.decode("utf-8", "replace")
+        check("select.html 含侧栏容器", 'id="drawer"' in html, "")
+        check("select.html 含周期切换", 'id="dr-period"' in html, "")
+        check("select.html 含指标开关（成交量/MACD/KDJ）",
+              all(x in html for x in ("dr-i-vol", "dr-i-macd", "dr-i-kdj")), "")
+        check("select.html 汇总行带 data-code（可点开预览）",
+              'data-code=' in html, "")
+
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
     failed = len(_results) - passed
