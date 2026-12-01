@@ -1,0 +1,54 @@
+{
+  "_说明": [
+    "选股方法注册表。run_selection.py 读这个文件决定跑哪些方法、怎么跑。",
+    "engine=tdx_formula : 跑通达信客户端里的「条件选股公式」，formula 填公式名",
+    "engine=python      : 走 methods.py 里的同名函数（自己算，不依赖通达信公式）",
+    "formula 留空       → 该方法视为「待实现」(stub)，前端显示待实现、不参与汇总",
+    "改公式名不用改代码，改这个文件就行。"
+  ],
+
+  "tdx_mode": 3,
+  "method_timeout_sec": 600,
+  "batch_size": 100,
+
+  "methods": [
+    {
+      "id": "quant",
+      "name": "量化战法",
+      "engine": "python",
+      "note": "多因子打分（资金流/量价/趋势），规则待用户确认"
+    },
+    {
+      "id": "b1",
+      "name": "B1 战法",
+      "engine": "tdx_formula",
+      "formula": "B1大叔版本",
+      "count": 250,
+      "note": "通达信公式；另有纯 Python 版 KDJ(9,3,3) J<=13"
+    },
+    {
+      "id": "b2",
+      "name": "B2 战法",
+      "engine": "tdx_formula",
+      "formula": "砖型图选股",
+      "count": 250,
+      "note": "旧脚本 zxt_filter_20260331.py 写的就是 B2-日期 板块"
+    },
+    {
+      "id": "single_needle",
+      "name": "单针战法",
+      "engine": "tdx_formula",
+      "formula": "单针下30",
+      "count": 250,
+      "note": "原名「单针下」，2026-11 后改名「单针下30」"
+    },
+    {
+      "id": "brick",
+      "name": "搬砖战法",
+      "engine": "tdx_formula",
+      "formula": "砖型图选股-原",
+      "count": 250,
+      "note": "砖型图=搬砖；另有「知砖型图短期」"
+    }
+  ]
+}

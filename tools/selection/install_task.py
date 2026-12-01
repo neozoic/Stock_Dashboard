@@ -58,11 +58,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bj-time", default="15:30", help="北京时间（默认 15:30）")
     ap.add_argument("--remove", action="store_true")
+    ap.add_argument("--task-name", default=TASK_NAME,
+                    help="任务名（默认 %s）" % TASK_NAME)
+    ap.add_argument("--args", default="",
+                    help="传给 run_selection.py 的额外参数，例如 --skip-if-done")
     args = ap.parse_args()
 
+    task_name = args.task_name
+
     if args.remove:
-        ok, out = run_schtasks(["/delete", "/tn", TASK_NAME, "/f"])
-        print("[%s] 卸载 %s" % ("OK" if ok else "FAIL", TASK_NAME))
+        ok, out = run_schtasks(["/delete", "/tn", task_name, "/f"])
+        print("[%s] 卸载 %s" % ("OK" if ok else "FAIL", task_name))
         return 0 if ok else 1
 
     script = os.path.join(HERE, "run_selection.py")
@@ -70,14 +76,16 @@ def main():
         print("[FAIL] 找不到 %s" % script)
         return 1
     action = '"%s" "%s"' % (find_pythonw(), script)
+    if args.args:
+        action += " " + args.args
     local_time = bj_to_local(args.bj_time)
 
     ok, out = run_schtasks([
-        "/create", "/tn", TASK_NAME, "/tr", action,
+        "/create", "/tn", task_name, "/tr", action,
         "/sc", "weekly", "/d", "MON,TUE,WED,THU,FRI",
         "/st", local_time, "/f",
     ])
-    print("[%s] 注册计划任务 %s" % ("OK" if ok else "FAIL", TASK_NAME))
+    print("[%s] 注册计划任务 %s" % ("OK" if ok else "FAIL", task_name))
     print("  执行时间: 北京时间 %s = 本机时间 %s（工作日）" % (args.bj_time, local_time))
     print("  动作    : %s" % action)
     if out:
@@ -85,11 +93,11 @@ def main():
     if not ok:
         return 1
 
-    ok2, out2 = run_schtasks(["/query", "/tn", TASK_NAME, "/fo", "LIST", "/v"])
+    ok2, out2 = run_schtasks(["/query", "/tn", task_name, "/fo", "LIST", "/v"])
     for line in (out2 or "").splitlines():
         if any(k in line for k in ("TaskName", "Status", "Next Run", "Task To Run", "Last Result")):
             print("  " + line.strip())
-    print("\n立即试跑: schtasks /run /tn %s" % TASK_NAME)
+    print("\n立即试跑: schtasks /run /tn %s" % task_name)
     print("注意: 夏令时/冬令时切换后时差变 1 小时，需要重跑本脚本")
     return 0
 

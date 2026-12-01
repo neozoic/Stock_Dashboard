@@ -131,18 +131,40 @@ python stock_dashboard.py
 
 汇总规则：同一只股票被多个方法选中时合并成一行，**命中方法越多越靠前**（共振）。
 
-**已注册的方法**（骨架，规则待补全）：
+**已注册的方法**（注册表在 `tools/selection/strategies.json`）：
 
-| ID | 名称 | 状态 |
-|---|---|---|
-| `quant` | 量化战法 | 待实现 |
-| `b1` | B1 战法 | 待实现 |
-| `b2` | B2 战法 | 待实现 |
-| `single_needle` | 单针战法 | 待实现 |
-| `brick` | 搬砖战法 | 待实现 |
+| ID | 名称 | 引擎 | 通达信公式 | 状态 |
+|---|---|---|---|---|
+| `quant` | 量化战法 | python | — | 待实现（多因子打分的因子与权重待定） |
+| `b1` | B1 战法 | tdx_formula | `B1大叔版本` | ✅ 已跑通 |
+| `b2` | B2 战法 | tdx_formula | `砖型图选股` | ✅ 已跑通 |
+| `single_needle` | 单针战法 | tdx_formula | `单针下30` | ⚠️ 客户端里它是**指标**不是选股公式 |
+| `brick` | 搬砖战法 | tdx_formula | `砖型图选股-原` | ✅ 已跑通 |
 
-补全某个方法：在 `tools/selection/methods.py` 里实现 `run_<id>(ctx)`，
-并把 `run_selection.py` 的 `METHODS` 里该方法的 status 从 `"stub"` 改成 `"ok"`。
+**改规则不用改代码** —— 公式名、方法启停都在 `tools/selection/strategies.json`：
+
+```json
+{
+  "id": "b1", "name": "B1 战法",
+  "engine": "tdx_formula",        // tdx_formula=跑通达信公式；python=走 methods.py 自己算
+  "formula": "B1大叔版本",         // 留空 → 该方法视为「待实现」，不参与汇总
+  "count": 250
+}
+```
+
+公式不存在时**不会**误报成"今日无标的" —— 跑之前先探测，探不到就记 `status=error`
+并把原因写进 `note`（tqcenter 对"公式不存在"只 print 一行中文并返回空，不抛异常，
+不探测就会静默当成"今天没信号"）。
+
+自己写方法：在 `tools/selection/methods.py` 里实现 `run_<id>(ctx)`，
+登记到文件末尾的 `PY_METHODS`，配置里把 `engine` 改成 `"python"`。
+
+**TQ 槽位纪律**：选股任务用**独立 run_mode**（默认 3；看板占 1，用户手动策略占 0），
+全程只开一个连接、结束统一 close 归还槽位 —— 烧光 4 个槽位后通达信就再也起不来。
+**绝不要 import `tdx_client`**：它 import 阶段就会 init+close 一个槽位。
+
+**数据新鲜度**：通达信日线是盘后才下载的，15:30 跑选股可能还停在 T-1。
+选完会校验日线最后一天，不一致时在每条 `reason` 里显式标出来，不静默用旧数据。
 
 **自动运行**：计划任务 `Stock_Dashboard_Selection`，工作日北京时间 15:30
 （与 0AMV 每日任务同一时间点）。
@@ -151,6 +173,8 @@ python stock_dashboard.py
 python tools/selection/run_selection.py            # 手动跑全部
 python tools/selection/run_selection.py --only b1  # 只跑一个
 python tools/selection/run_selection.py --list     # 列出方法
+python tools/selection/run_selection.py --probe    # 只探测公式在不在（不扫全市场）
+python tools/selection/run_selection.py --limit 300  # 试跑：只扫前 300 只
 python tools/selection/install_task.py --bj-time 15:30   # 注册/改时间
 python tools/selection/install_task.py --remove    # 卸载
 ```

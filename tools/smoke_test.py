@@ -17,6 +17,7 @@ Stock_Dashboard 端到端冒烟测试。
     python tools/smoke_test.py --url http://127.0.0.1:8765
 """
 import argparse
+import glob
 import json
 import os
 import shutil
@@ -260,6 +261,81 @@ def main() -> int:
             check("GET /api/feishu/status 返回通道信息", False, str(e)[:120])
     elif st == 404:
         print("       (跳过：看板未重启到含 /api/feishu/status 的版本)")
+
+    # ---------- 11. 选股框架 ----------
+    # 全离线：不开通达信连接、不跑全市场扫描，只查配置/模块/产物/接口契约。
+    # 特别注意：import methods 必须**没有副作用**（不能顺手 init 一个 TQ 槽位）。
+    print("\n[11] 选股框架")
+    sel_dir = os.path.join(PROJECT_DIR, "tools", "selection")
+    if sel_dir not in sys.path:
+        sys.path.insert(0, sel_dir)
+
+    # ① strategies.json
+    cfg_path = os.path.join(sel_dir, "strategies.json")
+    cfg = {}
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        check("strategies.json 可解析", True, f"{len(cfg.get('methods', []))} 个方法")
+        mids = [m.get("id") for m in cfg.get("methods", [])]
+        check("5 个方法都在注册表里",
+              set(mids) >= {"quant", "b1", "b2", "single_needle", "brick"},
+              f"{mids}")
+        bad = [m.get("id") for m in cfg.get("methods", [])
+               if not m.get("id") or not m.get("name")
+               or m.get("engine") not in ("tdx_formula", "python")]
+        check("每条配置字段齐全（id/name/engine）", not bad, f"缺字段: {bad}")
+    except Exception as e:
+        check("strategies.json 可解析", False, str(e)[:120])
+
+    # ② 导入无副作用
+    try:
+        import methods as _m
+        check("methods 可导入", True)
+        check("导入不加载 tqcenter（不开 TQ 槽位）",
+              "tqcenter" not in sys.modules,
+              f"tqcenter已加载={'tqcenter' in sys.modules}")
+        check("方法注册表与配置一致",
+              set(_m.PY_METHODS) <= {m.get("id") for m in cfg.get("methods", [])},
+              f"PY_METHODS={list(_m.PY_METHODS)}")
+    except Exception as e:
+        check("methods 可导入", False, str(e)[:120])
+
+    # ③ 产物契约（logs/selection/*.json）
+    out_dir = os.path.join(PROJECT_DIR, "logs", "selection")
+    jsons = sorted(glob.glob(os.path.join(out_dir, "*.json")))
+    check("logs/selection 下有产物", len(jsons) > 0, f"{len(jsons)} 个文件")
+    ok_files, bad_files = 0, []
+    for p in jsons:
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            need = ("method", "method_name", "order", "status", "note",
+                    "generated_at", "trade_date", "stocks")
+            if all(k in d for k in need) and d.get("status") in ("stub", "ok", "error"):
+                ok_files += 1
+            else:
+                bad_files.append(os.path.basename(p))
+        except Exception:
+            bad_files.append(os.path.basename(p))
+    check("产物字段符合前端契约", not bad_files,
+          f"合格 {ok_files}/{len(jsons)}" + (f" 异常={bad_files}" if bad_files else ""))
+
+    # ④ 接口
+    st2, b2, _ms2, _h2 = http(f"{base}/api/select/summary")
+    if st2 == 200:
+        try:
+            d2 = json.loads(b2.decode("utf-8", "replace"))
+            check("GET /api/select/summary 返回方法列表",
+                  isinstance(d2.get("methods"), list) and len(d2["methods"]) > 0,
+                  f"{len(d2.get('methods') or [])} 个方法")
+            check("GET /api/select/summary 返回 by_stock 聚合",
+                  isinstance(d2.get("by_stock"), list),
+                  f"{len(d2.get('by_stock') or [])} 只")
+        except Exception as e:
+            check("GET /api/select/summary 可解析", False, str(e)[:120])
+    else:
+        check("GET /api/select/summary 返回 200", False, f"status={st2}")
 
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
