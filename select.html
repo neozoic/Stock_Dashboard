@@ -1000,10 +1000,12 @@
     }
     meta.textContent = d.method_count + " 个方法 · " + d.stock_count + " 只标的";
 
-    // 统计条：方法名 + 命中数
+    // 统计条：方法名（带方法色圆点）+ 命中数
     var items = [];
     (d.methods || []).forEach(function (m) {
-      items.push('<div class="ov-stat"><span class="k">' + esc(m.method_name) +
+      var c = methodColor(m.method, d.methods);
+      var dot = c ? '<span class="sel-dot" style="background:' + c.dot + '"></span>' : "";
+      items.push('<div class="ov-stat"><span class="k">' + dot + esc(m.method_name) +
                  '</span><span class="v mute">' + m.count + " 只</span></div>");
     });
     stats.innerHTML = items.join("");
@@ -1019,8 +1021,11 @@
         });
         return label;
       });
-      var tags = labels.map(function (label) {
-        return '<span class="sel-tag' + (hot ? " hot" : "") + '">' + esc(label) + "</span>";
+      // 每个方法一个固定颜色（共振的提示交给行首红竖条）
+      var mids = s.methods || [];
+      var tags = labels.map(function (label, i) {
+        return '<span class="sel-tag"' + methodTagStyle(mids[i], d.methods) + ">" +
+          esc(label) + "</span>";
       }).join("");
       var reasons = (s.reasons || []).map(esc).join("；");
       // 行上挂 data-*：点击行 → 打开预览侧栏
@@ -1028,6 +1033,7 @@
         ' data-code="' + esc(s.code) + '"' +
         ' data-name="' + esc(s.name || "") + '"' +
         ' data-tags="' + esc(JSON.stringify(labels)) + '"' +
+        ' data-tag-ids="' + esc(JSON.stringify(mids)) + '"' +
         ' data-reasons="' + esc(JSON.stringify(s.reasons || [])) + '">' +
         '<td class="sel-code">' + esc(s.code) + "</td>" +
         '<td class="sel-name">' + esc(s.name || "--") + "</td>" +
@@ -1129,6 +1135,17 @@
       if (m.method === mid) label = m.method_name;
     });
     return label;
+  }
+
+  // 侧栏/汇总里的方法标签 —— 每个方法一个固定颜色
+  function renderMethodTags(tagList, methodsArr) {
+    // tagList: [{id, label}] 或 [label]（没有 id 时按顺序兜底）
+    return (tagList || []).map(function (t, i) {
+      var id = (t && typeof t === "object") ? t.id : null;
+      var label = (t && typeof t === "object") ? t.label : t;
+      var style = id ? methodTagStyle(id, methodsArr) : "";
+      return '<span class="sel-tag"' + style + ">" + esc(label) + "</span>";
+    }).join("");
   }
 
   // 侧栏的标题/标签/理由 —— 数据来自汇总表
