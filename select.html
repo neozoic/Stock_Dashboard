@@ -1272,9 +1272,8 @@
     document.getElementById("dr-code").textContent = code;
     document.getElementById("dr-period").value = dr.period;
     document.getElementById("dr-date").style.display = "none";
-    document.getElementById("dr-tags").innerHTML = dr.tags.map(function (t) {
-      return '<span class="sel-tag hot">' + esc(t) + "</span>";
-    }).join("");
+    document.getElementById("dr-tags").innerHTML = renderMethodTags(
+      dr.tags, (drSummary && drSummary.methods) || []);
     document.getElementById("dr-foot").innerHTML = dr.reasons.map(esc).join("<br>");
     var d = document.getElementById("drawer");
     d.classList.add("open");
