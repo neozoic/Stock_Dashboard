@@ -569,6 +569,7 @@ def _call_with_timeout(func, *args, timeout=None, default=None, label="", **kwar
 _A_SHARE_CACHE: Optional[List[Dict]] = None
 _A_SHARE_CACHE_TS = 0.0
 _A_SHARE_CACHE_TTL = 3600  # 1 小时
+_A_SHARE_LOCK = threading.Lock()   # 缓存读写（TDX 与 akshare 两条路都可能写）
 
 
 def get_a_share_list(refresh: bool = False) -> List[Dict]:
@@ -592,10 +593,39 @@ def get_a_share_list(refresh: bool = False) -> List[Dict]:
             _A_SHARE_CACHE = sl
             _A_SHARE_CACHE_TS = now
         logger.info("加载 A 股列表: %d 只", len(sl))
-        return sl or _A_SHARE_CACHE or []
+        if sl:
+            return sl
     except Exception as e:
         logger.error("get_a_share_list 失败: %s", e)
-        return _A_SHARE_CACHE or []
+    # ---- 兜底：akshare 新浪全市场快照 ----
+    # 通达信客户端没登录 / TQ 槽位耗尽时 TDX 这条路是空的，
+    # 候选池、股票名称、板块聚合全靠它撑着
+    # （2026-12-02 实测：TDX 卡在登录框 → 全市场列表 0 只 → 页面全空）
+    try:
+        import contextlib
+        import io as _io
+        import akshare as ak
+        with contextlib.redirect_stderr(_io.StringIO()):   # akshare 的 tqdm 会刷 stderr
+            df = ak.stock_zh_a_spot()
+        sl = []
+        for _, row in df.iterrows():
+            raw = str(row.get("代码") or "").strip().lower()
+            if len(raw) != 8:
+                continue
+            mkt = raw[:2].upper()
+            if mkt not in ("SH", "SZ", "BJ"):
+                continue
+            sl.append({"Code": "%s.%s" % (raw[2:], mkt),
+                       "Name": str(row.get("名称") or "").strip()})
+        if sl:
+            with _A_SHARE_LOCK:
+                _A_SHARE_CACHE = sl
+                _A_SHARE_CACHE_TS = now
+            logger.info("加载 A 股列表(akshare 新浪快照): %d 只", len(sl))
+            return sl
+    except Exception as e:
+        logger.warning("akshare 全市场快照失败: %s", e)
+    return _A_SHARE_CACHE or []
 
 
 _SECTOR_CACHE: Optional[List[Dict]] = None

@@ -1069,8 +1069,24 @@ async function fetchData() {
 
     const errEl = document.getElementById("err");
     const isFallback = source === "daily_snapshot";
+    // 通达信不可用（客户端没登录 / TQ 槽位耗尽）→ 资金流全空，
+    // 页面必须**说清楚原因**，否则用户只看到一片空白（2026-12-02 实测）
+    let tdxDown = false;
+    try {
+      const hr = await fetch("/api/health", { cache: "no-store" });
+      if (hr.ok) {
+        const hd = await hr.json();
+        tdxDown = (hd.tdx_health === "fail" || hd.tdx_health === "unknown");
+      }
+    } catch (_) { }
     if (d.error) {
       errEl.textContent = "错误: " + d.error;
+      errEl.classList.add("show");
+      errEl.classList.add("is-error");
+    } else if (tdxDown) {
+      errEl.textContent = "⚠ 通达信客户端未登录或 TQ 接口不可用 —— 实时资金流数据为空。"
+        + "请在通达信客户端重新登录（凭据过期会弹「请输入用户名和密码」）；"
+        + "指数 K 线等已自动改用新浪源，「综合选股」页的大盘概览不受影响。";
       errEl.classList.add("show");
       errEl.classList.add("is-error");
     } else if (isFallback) {
