@@ -134,7 +134,14 @@
     font-size: 10.5px; background: rgba(79, 156, 249, .14);
     color: #7fb3ff; margin: 0 4px 3px 0; white-space: nowrap;
   }
+  /* .sel-tag.hot 不再表示"多方法命中"—— 颜色改成**按方法区分**，
+     共振的提示交给行首的红色竖条（tr.is-hot td:first-child）。 */
   .sel-tag.hot { background: rgba(246, 70, 93, .14); color: var(--up-soft); }
+  /* 方法名旁边的色点（统计条里用） */
+  .sel-dot {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    margin-right: 5px; vertical-align: middle;
+  }
   .sel-reason { color: var(--muted); font-size: 11px; line-height: 1.65; }
   .sel-empty {
     padding: 26px 10px; text-align: center; color: var(--muted);
