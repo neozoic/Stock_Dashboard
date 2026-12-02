@@ -1055,9 +1055,14 @@
       body.addEventListener("click", function (e) {
         var tr = e.target && e.target.closest ? e.target.closest("tr[data-code]") : null;
         if (!tr) return;
-        var tags = [], reasons = [];
-        try { tags = JSON.parse(tr.getAttribute("data-tags") || "[]"); } catch (x) {}
+        var labels = [], ids = [], reasons = [];
+        try { labels = JSON.parse(tr.getAttribute("data-tags") || "[]"); } catch (x) {}
+        try { ids = JSON.parse(tr.getAttribute("data-tag-ids") || "[]"); } catch (x) {}
         try { reasons = JSON.parse(tr.getAttribute("data-reasons") || "[]"); } catch (x) {}
+        // 标签带上方法 ID —— 颜色靠 ID 在注册表里的位置定位
+        var tags = labels.map(function (lb, i) {
+          return { id: ids[i] || "", label: lb };
+        });
         openDrawer(tr.getAttribute("data-code"), tr.getAttribute("data-name"), tags, reasons);
       });
     }
