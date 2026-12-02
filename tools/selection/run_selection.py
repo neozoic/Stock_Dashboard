@@ -184,11 +184,13 @@ def run_one(mid, cfg, order, trade_date, log, runner_box, timeout_sec, limit=0,
         status = "error"
         note = "超时（超过 %ds）：%s" % (timeout_sec, e)
         log("  [ERROR] %s 超时" % name)
+        _backup_last_ok(mid)
     except Exception as e:
         status = "error"
         note = "%s: %s" % (type(e).__name__, e)
         log("  [ERROR] %s 抛异常: %s" % (name, e))
         log("  " + traceback.format_exc().replace("\n", "\n  ")[:1500])
+        _backup_last_ok(mid)
 
     _write_result(mid, name, order, status, note, trade_date, started, stocks, cfg)
     log("  %-14s %-6s %3d 只  %s" % (mid, status, len(stocks), note))
@@ -206,6 +208,23 @@ def _already_done(mid, trade_date):
     return (d.get("status") == "ok"
             and str(d.get("trade_date")) == trade_date
             and bool(d.get("stocks")))
+
+
+def _backup_last_ok(mid):
+    """出错覆盖之前，把**上次成功**的结果另存一份。
+
+    页面在本次运行失败时退回显示它（后端读 <id>.last_ok.json），
+    而不是让"选股汇总"整个空掉。
+    """
+    src = os.path.join(OUT_DIR, mid + ".json")
+    try:
+        with io.open(src, "r", encoding="utf-8") as f:
+            old = json.load(f)
+        if old.get("status") == "ok" and old.get("stocks"):
+            dst = os.path.join(OUT_DIR, mid + ".last_ok.json")
+            _atomic_write(dst, old)
+    except Exception:
+        pass
 
 
 def _write_result(mid, name, order, status, note, trade_date, started, stocks, cfg):

@@ -437,6 +437,72 @@ _INDEX_AKSHARE_SYMBOL = {
 }
 
 
+def _fetch_index_full_sina(code, count=250):
+    """取指数最近 N 根日线（新浪源，带缓存）。失败返回 []。
+
+    通达信客户端没登录 / TQ 槽位耗尽时，指数 K 线要靠这个兜底 ——
+    否则整个大盘概览会白屏（2026-12-02 实测：TDX 卡在登录框，
+    /api/index/kline 直接 503，页面只剩一片空白）。
+    """
+    symbol = _INDEX_AKSHARE_SYMBOL.get(code)
+    if not symbol or not AK_OK:
+        return []
+    now = time.time()
+    with _INDEX_TAIL_LOCK:
+        hit = _INDEX_FULL_CACHE.get(code)
+        if hit and now - hit["ts"] < _INDEX_TAIL_TTL:
+            return hit["bars"]
+    bars = []
+    try:
+        df = _call_akshare_silent(ak.stock_zh_index_daily, symbol=symbol)
+        if df is not None and len(df):
+            tail = df.tail(int(count))
+            for _, row in tail.iterrows():
+                vol = _fnum(row.get("volume"))
+                bars.append({
+                    "date": str(row.get("date"))[:10],
+                    "open": _fnum(row.get("open")),
+                    "high": _fnum(row.get("high")),
+                    "low": _fnum(row.get("low")),
+                    "close": _fnum(row.get("close")),
+                    # 指数的成交量：新浪是"股"、TDX 是"手" —— 统一换算成手
+                    "volume": round(vol / 100.0, 4) if vol is not None else None,
+                })
+    except Exception as e:
+        logger.warning("指数全量补数失败(%s): %s", code, type(e).__name__)
+        return []
+    if bars:
+        with _INDEX_TAIL_LOCK:
+            _INDEX_FULL_CACHE[code] = {"ts": now, "bars": bars}
+    return bars
+
+
+def _aggregate_by_period(bars, period):
+    """日K -> 周K/月K/年K（开=首日开/高=期间最高/低=期间最低/收=末日收/量=合计）"""
+    groups = {}
+    order = []
+    for b in bars:
+        k = _period_key(b.get("date"), period)
+        if k not in groups:
+            groups[k] = []
+            order.append(k)
+        groups[k].append(b)
+    out = []
+    for k in order:
+        g = groups[k]
+        highs = [x["high"] for x in g if x.get("high") is not None]
+        lows = [x["low"] for x in g if x.get("low") is not None]
+        out.append({
+            "date": g[-1]["date"],
+            "open": g[0].get("open"),
+            "high": max(highs) if highs else None,
+            "low": min(lows) if lows else None,
+            "close": g[-1].get("close"),
+            "volume": round(sum((x.get("volume") or 0) for x in g), 4),
+        })
+    return out
+
+
 def _fetch_index_tail_akshare(code):
     """取指数最近 10 根日线（新浪源，带缓存）。失败返回 []。"""
     symbol = _INDEX_AKSHARE_SYMBOL.get(code)
@@ -475,6 +541,7 @@ def _fetch_index_tail_akshare(code):
 
 _INDEX_SPOT_CACHE = {}
 _INDEX_SPOT_TTL = 60.0
+_INDEX_FULL_CACHE = {}      # 新浪全量日线（TDX 不可用时的兜底）
 
 
 def _fetch_index_spot_today(code):
@@ -2120,47 +2187,60 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json_response(400, {"ok": False, "code": 400, "error": "invalid_period",
                                            "message": "period 仅支持 %s" % list(INDEX_PERIODS)})
             return
-        if not TDX_OK:
-            self._send_json_response(503, {"ok": False, "code": 503, "error": "tdx_unavailable",
-                                           "message": "tdx_client 不可用"})
-            return
         tdx_period, count = _INDEX_PERIOD_SPEC[period]
-        try:
-            bars = tdx_client.get_minute_bars([code], period=tdx_period, count=count)
-        except Exception as e:
-            logger.warning("指数K线获取异常: %s", e)
-            self._send_json_response(503, {"ok": False, "code": 503, "error": "tdx_error",
-                                           "message": "指数K线获取失败"})
-            return
-        if bars is None:
-            self._send_json_response(503, {"ok": False, "code": 503, "error": "tdx_unavailable",
-                                           "message": "通达信 TQ 调用失败或超时"})
-            return
-        raw = bars.get(code) or {}
-        out = _normalize_bars(raw)
+        source = "tdx"
+        out = []
         patched = False
-        # y/n 都要补：year 本身就是按日线聚合的，先把日线尾部补齐再聚合；
-        # week/month 走 TDX 的原生周期数据，末根同样停在本地日线最后一天，
-        # 需要用补过的日线重算末根
-        if period in ("day", "year"):
-            out, patched = _patch_index_tail(out, code)
-        elif period in ("week", "month"):
+        if TDX_OK:
             try:
-                day_raw = tdx_client.get_minute_bars([code], period="1d", count=400)
-                day_bars = _normalize_bars((day_raw or {}).get(code) or {})
-                day_bars, patched = _patch_index_tail(day_bars, code)
-                if patched:
-                    out, _ = _merge_last_period(out, day_bars, period)
+                bars = tdx_client.get_minute_bars([code], period=tdx_period, count=count)
             except Exception as e:
-                logger.warning("周期K线末根重算失败(%s/%s): %s", code, period, e)
-        if period == "year":
-            out = _aggregate_by_year(out)
+                logger.warning("指数K线获取异常: %s", e)
+                bars = None
+            if bars is None:
+                logger.warning("指数K线 TQ 调用失败(%s/%s)，改用新浪兜底", code, period)
+            else:
+                raw = bars.get(code) or {}
+                out = _normalize_bars(raw)
+        if not out:
+            # TDX 没登录 / 槽位耗尽 / 客户端崩了 —— 用新浪全量日线兜底，
+            # 页面不至于整个空白（2026-12-02 实测踩到）
+            source = "sina"
+            day_bars = _fetch_index_full_sina(code, 400)
+            if not day_bars:
+                self._send_json_response(503, {"ok": False, "code": 503,
+                                               "error": "tdx_unavailable",
+                                               "message": "通达信 TQ 不可用，且新浪兜底也失败"})
+                return
+            if period == "day":
+                out = day_bars
+            else:
+                out = _aggregate_by_period(day_bars, period)
+        else:
+            # y/n 都要补：year 本身就是按日线聚合的，先把日线尾部补齐再聚合；
+            # week/month 走 TDX 的原生周期数据，末根同样停在本地日线最后一天，
+            # 需要用补过的日线重算末根
+            if period in ("day", "year"):
+                out, patched = _patch_index_tail(out, code)
+            elif period in ("week", "month"):
+                try:
+                    day_raw = tdx_client.get_minute_bars([code], period="1d", count=400)
+                    day_bars = _normalize_bars((day_raw or {}).get(code) or {})
+                    day_bars, patched = _patch_index_tail(day_bars, code)
+                    if patched:
+                        out, _ = _merge_last_period(out, day_bars, period)
+                except Exception as e:
+                    logger.warning("周期K线末根重算失败(%s/%s): %s", code, period, e)
+            if period == "year":
+                out = _aggregate_by_year(out)
         self._send_json_response(200, {
             "ok": True,
             "code": code,
             "name": INDEX_CODES[code],
             "period": period,
             "count": len(out),
+            # 数据源（tdx / sina）—— 前端提示用
+            "source": source,
             # K 线自己的最后日期 —— 前端要单独显示，不能跟 0AMV 的日期混用
             "data_date": out[-1]["date"] if out else None,
             # True = 尾部几根是用实时源补的（TDX 本地日线还没下完）
@@ -2277,7 +2357,8 @@ class Handler(BaseHTTPRequestHandler):
         methods = []
         by_stock = {}
         try:
-            names = sorted(n for n in os.listdir(sel_dir) if n.endswith(".json"))
+            names = sorted(n for n in os.listdir(sel_dir)
+                           if n.endswith(".json") and not n.endswith(".last_ok.json"))
         except FileNotFoundError:
             names = []
         except OSError as e:
@@ -2298,12 +2379,29 @@ class Handler(BaseHTTPRequestHandler):
             stocks = d.get("stocks") or []
             if not isinstance(stocks, list):
                 stocks = []
+            status = d.get("status") or ("ok" if stocks else "empty")
+            note = d.get("note") or ""
+            # 降级：本次运行失败时，退回显示**上次成功**的结果，
+            # 别让页面因为一次失败就空空如也（2026-12-02 实测：
+            # 通达信卡在登录框 → 选股全失败 → 页面"暂无结果"）
+            if status == "error" and not stocks:
+                prev_path = os.path.join(sel_dir, mid + ".last_ok.json")
+                try:
+                    with open(prev_path, encoding="utf-8") as f:
+                        prev = json.load(f)
+                    prev_stocks = prev.get("stocks") or []
+                    if prev_stocks:
+                        stocks = prev_stocks
+                        note = (note + "；" if note else "") + \
+                            "显示上次成功结果（%s）" % (prev.get("trade_date") or "?")
+                except Exception:
+                    pass
             methods.append({
                 "method": mid,
                 "method_name": d.get("method_name") or mid,
                 "order": d.get("order", 999),
-                "status": d.get("status") or ("ok" if stocks else "empty"),
-                "note": d.get("note") or "",
+                "status": status,
+                "note": note,
                 "generated_at": d.get("generated_at"),
                 "trade_date": d.get("trade_date"),
                 "count": len(stocks),
