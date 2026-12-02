@@ -945,21 +945,55 @@ def default_watchlist(monitor_instance: 'RealtimeAlertMonitor'):
         tdx_client.init()
         sl = tdx_client.get_a_share_list()
         normal_codes, names = _collect(sl)
-        logger.info("非 ST A 股候选池: %d 只 (via tdx_client)", len(normal_codes))
-        hot = sorted(normal_codes)[:MAX_HOT_SUBSCRIBE]
-        monitor_instance.set_watchlist(normal_codes, names=names, hot_codes=hot)
+        if normal_codes:
+            logger.info("非 ST A 股候选池: %d 只 (via tdx_client)", len(normal_codes))
+            hot = sorted(normal_codes)[:MAX_HOT_SUBSCRIBE]
+            monitor_instance.set_watchlist(normal_codes, names=names, hot_codes=hot)
+            return
+        logger.warning("tdx_client 候选池为空（客户端没登录/槽位耗尽），走 akshare 兜底")
     except Exception as e:
-        logger.exception("default_watchlist 失败: %s", e)
-        # 回退：用固定热门股
-        hot_defaults = [
-            '600519.SH', '000001.SZ', '600036.SH', '601318.SH', '000858.SZ',
-            '601398.SH', '601988.SH', '600028.SH', '600030.SH', '600276.SH',
-            '601012.SH', '600887.SH', '601888.SH', '002594.SZ', '300750.SZ',
-            '002475.SZ', '002714.SZ', '600900.SH', '601166.SH', '600050.SH',
-            '300015.SZ', '000333.SZ', '000568.SZ', '002230.SZ', '600196.SH',
-            '603259.SH', '600436.SH', '601633.SH', '601995.SH', '600585.SH',
-        ]
-        monitor_instance.set_watchlist(hot_defaults, hot_codes=hot_defaults)
+        logger.warning("tdx_client 拿全 A 股列表失败: %s", e)
+
+    # ---- 兜底：akshare 新浪全市场快照 ----
+    # 通达信客户端没登录 / TQ 槽位耗尽时，TDX 两条路都是空的，
+    # 候选池 0 只 → akshare 兜底扫描没东西可扫 → 资金流看板整页空白
+    # （2026-12-02 实测：TDX 卡在登录框，/api/data 全空）
+    try:
+        import contextlib
+        import io as _io
+        import akshare as ak
+        with contextlib.redirect_stderr(_io.StringIO()):   # akshare 的 tqdm 会刷 stderr
+            df = ak.stock_zh_a_spot()
+        sl = []
+        for _, row in df.iterrows():
+            raw = str(row.get("代码") or "").strip().lower()
+            if len(raw) != 8:
+                continue
+            mkt = raw[:2].upper()
+            if mkt not in ("SH", "SZ", "BJ"):
+                continue
+            sl.append({"Code": "%s.%s" % (raw[2:], mkt),
+                       "Name": str(row.get("名称") or "").strip()})
+        normal_codes, names = _collect(sl)
+        if normal_codes:
+            logger.info("非 ST A 股候选池: %d 只 (via akshare 新浪快照)", len(normal_codes))
+            hot = sorted(normal_codes)[:MAX_HOT_SUBSCRIBE]
+            monitor_instance.set_watchlist(normal_codes, names=names, hot_codes=hot)
+            return
+        logger.warning("akshare 全市场快照也没拿到股票")
+    except Exception as e2:
+        logger.warning("akshare 拿全 A 股列表失败: %s", e2)
+
+    # 最后回退：用固定热门股
+    hot_defaults = [
+        '600519.SH', '000001.SZ', '600036.SH', '601318.SH', '000858.SZ',
+        '601398.SH', '601988.SH', '600028.SH', '600030.SH', '600276.SH',
+        '601012.SH', '600887.SH', '601888.SH', '002594.SZ', '300750.SZ',
+        '002475.SZ', '002714.SZ', '600900.SH', '601166.SH', '600050.SH',
+        '300015.SZ', '000333.SZ', '000568.SZ', '002230.SZ', '600196.SH',
+        '603259.SH', '600436.SH', '601633.SH', '601995.SH', '600585.SH',
+    ]
+    monitor_instance.set_watchlist(hot_defaults, hot_codes=hot_defaults)
 
 
 # ============================================================
