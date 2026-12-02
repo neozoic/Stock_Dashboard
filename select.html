@@ -1157,12 +1157,13 @@
     });
     if (!hit) return;
     dr.name = hit.name || dr.name;
-    dr.tags = (hit.methods || []).map(drMethodLabel);
+    dr.tags = (hit.methods || []).map(function (mid) {
+      return { id: mid, label: drMethodLabel(mid) };
+    });
     dr.reasons = hit.reasons || [];
     document.getElementById("dr-name").textContent = dr.name;
-    document.getElementById("dr-tags").innerHTML = dr.tags.map(function (t) {
-      return '<span class="sel-tag hot">' + esc(t) + "</span>";
-    }).join("");
+    document.getElementById("dr-tags").innerHTML = renderMethodTags(
+      dr.tags, (drSummary && drSummary.methods) || []);
     document.getElementById("dr-foot").innerHTML = dr.reasons.map(esc).join("<br>");
   }
 
