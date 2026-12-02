@@ -1089,6 +1089,40 @@
   var drSummary = null;      // 最近一次汇总数据（按代码取名称/标签用）
   var drSeq = 0;             // 请求序号（丢弃过期响应）
 
+  // ============ 方法配色 ============
+  // 每个选股方法一个固定颜色，命中标签/统计条/侧栏统一用它，
+  // 一眼能分清"哪几个方法同时命中了"。
+  // 颜色按**注册顺序**分配（strategies.json 里的次序）——
+  // 在末尾新增方法不会打乱已有方法的颜色。
+  // 刻意避开纯红/纯绿：那俩是 K 线的涨跌色，混用会误读。
+  var METHOD_COLORS = [
+    { bg: "rgba(79,156,249,.17)",  fg: "#7fb3ff", dot: "#4f9cf9" },  // 蓝
+    { bg: "rgba(255,159,67,.17)",  fg: "#ffb066", dot: "#ff9f43" },  // 橙
+    { bg: "rgba(198,120,221,.17)", fg: "#d494e6", dot: "#c678dd" },  // 紫
+    { bg: "rgba(64,201,196,.17)",  fg: "#5fd6d1", dot: "#40c9c4" },  // 青
+    { bg: "rgba(240,185,11,.17)",  fg: "#f5c63f", dot: "#f0b90b" },  // 黄
+    { bg: "rgba(255,111,181,.17)", fg: "#ff8fc4", dot: "#ff6fb5" },  // 粉
+    { bg: "rgba(124,140,248,.17)", fg: "#97a6fb", dot: "#7c8cf8" },  // 靛
+    { bg: "rgba(201,138,91,.17)",  fg: "#d9a179", dot: "#c98a5b" }   // 棕
+  ];
+
+  // 方法 ID -> 颜色。idx 取该方法在汇总 methods 数组里的位置（= 注册顺序）
+  function methodColor(mid, methodsArr) {
+    var idx = -1;
+    (methodsArr || []).forEach(function (m, i) {
+      if (m.method === mid && idx < 0) idx = i;
+    });
+    if (idx < 0) return null;
+    return METHOD_COLORS[idx % METHOD_COLORS.length];
+  }
+
+  // 标签的内联样式（背景+文字色）
+  function methodTagStyle(mid, methodsArr) {
+    var c = methodColor(mid, methodsArr);
+    if (!c) return "";
+    return ' style="background:' + c.bg + ';color:' + c.fg + '"';
+  }
+
   function drMethodLabel(mid) {
     var label = mid;
     ((drSummary && drSummary.methods) || []).forEach(function (m) {
