@@ -396,6 +396,32 @@ def main() -> int:
         except Exception as e:
             check("/api/select/summary 可解析", False, str(e)[:120])
 
+    # ---------- 13. 开盘指示器时段逻辑 ----------
+    print("\n[13] 开盘指示器（美股 23/5 时段）")
+    clock_js = os.path.join(PROJECT_DIR, "tools", "test_clock.js")
+    if os.path.exists(clock_js):
+        try:
+            r = subprocess.run(["node", clock_js], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=60)
+            check("美股 23/5 时段逻辑用例全过",
+                  r.returncode == 0,
+                  (r.stdout or r.stderr).strip().splitlines()[-1][:80]
+                  if (r.stdout or r.stderr).strip() else "")
+        except FileNotFoundError:
+            check("美股 23/5 时段逻辑用例全过", False, "找不到 node")
+        except Exception as e:
+            check("美股 23/5 时段逻辑用例全过", False, str(e)[:120])
+    else:
+        check("美股 23/5 时段逻辑用例全过", False, "缺少 tools/test_clock.js")
+
+    # 切换时点常量：必须是 2026-12-04 20:00 ET（周五交易日结束后）
+    try:
+        csrc = open(os.path.join(PROJECT_DIR, "clock.js"), encoding="utf-8").read()
+        check("clock.js 含 23/5 切换时点（12-04 20:00 ET）",
+              "US_235_SWITCH_MS" in csrc and "Date.UTC(2026, 11, 5, 1, 0)" in csrc, "")
+    except Exception as e:
+        check("clock.js 含 23/5 切换时点", False, str(e)[:120])
+
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
     failed = len(_results) - passed

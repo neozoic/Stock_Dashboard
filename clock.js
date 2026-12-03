@@ -190,6 +190,8 @@ const STATE_LABEL = {
   open:      { cn: "CN 交易中", us: "US 交易中", open: true },
   after:     { cn: "CN 盘后", us: "US 盘后", open: false },
   overnight: { cn: "CN 已收盘", us: "US 夜盘", open: false },
+  // 23/5 制度下的夜盘是**正式交易时段**（与旧制度的盘后 ATS 区分）
+  night:     { cn: "CN 已收盘", us: "US 夜盘", open: true },
   between:   { cn: "CN 午休", us: "US 午休", open: false },
 };
 
@@ -200,6 +202,7 @@ const CN_CFG = {
   workdays: [1, 2, 3, 4, 5],
 };
 
+// ---- 美股旧时段（23/5 之前）----
 const US_CFG = {
   tz: "America/New_York", openHour: 9, openMinute: 30,
   sessions: [[9, 30, 16, 0]],
@@ -209,10 +212,137 @@ const US_CFG = {
   workdays: [1, 2, 3, 4, 5],
 };
 
+// ============================================================
+// 美股 23/5 交易时段（2026-12-06 周日 21:00 ET 起，Nasdaq/NYSE Arca）
+//
+//   夜盘（新增） 21:00 → 次日 04:00
+//   盘前        04:00 → 09:30
+//   盘中        09:30 → 16:00
+//   盘后        16:00 → 20:00
+//   每日休市    20:00 → 21:00（清算/维护窗口）
+//   一个交易日 = 周日 21:00 → 周五 20:00（周六周日白天不开盘）
+//
+// 切换时点：**本周五（12-04）交易日结束后** = 美东 12-04 20:00
+//            = UTC 2026-12-05 01:00（EST = UTC-5）
+// ============================================================
+const US_235_SWITCH_MS = Date.UTC(2026, 11, 5, 1, 0);
+
+function _weekdayOf(y, mo, d) {
+  return new Date(Date.UTC(y, mo, d)).getUTCDay();   // 0=周日
+}
+
+function _addDays(y, mo, d, n) {
+  const t = new Date(Date.UTC(y, mo, d));
+  t.setUTCDate(t.getUTCDate() + n);
+  return [t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()];
+}
+
+// 该时刻在目标时区的 UTC 偏移（ms）
+function _tzOffsetMs(date, tz) {
+  const p = _getDtf(tz).formatToParts(date).reduce((a, x) => {
+    if (x.type !== "literal") a[x.type] = x.value;
+    return a;
+  }, {});
+  const asUTC = Date.UTC(+p.year, +p.month - 1, +p.day,
+    p.hour === "24" ? 0 : +p.hour, +p.minute, +p.second);
+  return date.getTime() - asUTC;
+}
+
+// 美东"某年某月某日 某时:某分" → UTC 毫秒
+function _etWallToUtc(y, mo, d, hour, minute) {
+  const wall = Date.UTC(y, mo, d, hour, minute);
+  // _tzOffsetMs 返回"本地时间比 UTC 快多少"（纽约冬令时 = +5h），
+  // 所以 UTC 时刻 = 本地墙钟 + 偏移（符号别搞反，否则差 5~6 小时）
+  const off = _tzOffsetMs(new Date(wall), "America/New_York");
+  return wall + off;
+}
+
+// 下一个夜盘开始时刻（夜盘属于**下一个交易日**，起点在交易日前一天 21:00）
+function _usNextNightStart(nowMs, y, mo, d) {
+  for (let n = 0; n <= 8; n++) {
+    const [yy, mm, dd] = _addDays(y, mo, d, n);
+    const w = _weekdayOf(yy, mm, dd);
+    if (w >= 1 && w <= 5) {                 // 周一~周五才是交易日
+      const [py, pm, pd] = _addDays(yy, mm, dd, -1);
+      const t = _etWallToUtc(py, pm, pd, 21, 0);
+      if (t > nowMs) return t;
+    }
+  }
+  return null;
+}
+
+// 23/5 制度下的美股状态
+function _us235Status(now) {
+  const TZ = "America/New_York";
+  const p = _getDtf(TZ).formatToParts(now).reduce((a, x) => {
+    if (x.type !== "literal") a[x.type] = x.value;
+    return a;
+  }, {});
+  const y = +p.year, mo = +p.month - 1, d = +p.day;
+  const h = p.hour === "24" ? 0 : +p.hour;
+  const mi = +p.minute;
+  const curMin = h * 60 + mi;
+  const wd = _weekdayOf(y, mo, d);
+  const isWeekday = wd >= 1 && wd <= 5;     // 周一~周五
+  const nowMs = now.getTime();
+
+  const closed = () => {
+    const t = _usNextNightStart(nowMs, y, mo, d);
+    if (t === null) return { state: "closed", text: "已收盘" };
+    return { state: "closed", text: `距开盘 ${fmtDuration(t - nowMs)}` };
+  };
+
+  // 00:00-04:00：属于"今天"这个交易日的夜盘（今天必须是工作日）
+  if (curMin < 240) {
+    if (!isWeekday) return closed();
+    return { state: "night",
+      text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 4, 0) - nowMs)}` };
+  }
+  // 04:00-09:30 盘前
+  if (curMin < 570) {
+    if (!isWeekday) return closed();
+    return { state: "pre",
+      text: `盘前 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 9, 30) - nowMs)}` };
+  }
+  // 09:30-16:00 盘中
+  if (curMin < 960) {
+    if (!isWeekday) return closed();
+    return { state: "open",
+      text: `盘中 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 16, 0) - nowMs)}` };
+  }
+  // 16:00-20:00 盘后
+  if (curMin < 1200) {
+    if (!isWeekday) return closed();
+    return { state: "after",
+      text: `盘后 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 20, 0) - nowMs)}` };
+  }
+  // 20:00-21:00 每日休市窗口 → 今晚 21:00 开夜盘
+  if (curMin < 1260) {
+    const t = _usNextNightStart(nowMs, y, mo, d);
+    if (t === null) return { state: "closed", text: "已收盘" };
+    return { state: "closed", text: `距夜盘开盘 ${fmtDuration(t - nowMs)}` };
+  }
+  // 21:00-24:00：夜盘，属于**明天**这个交易日（明天必须是工作日）
+  const [ny2, nm2, nd2] = _addDays(y, mo, d, 1);
+  const nwd = _weekdayOf(ny2, nm2, nd2);
+  if (nwd >= 1 && nwd <= 5) {
+    return { state: "night",
+      text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(ny2, nm2, nd2, 4, 0) - nowMs)}` };
+  }
+  return closed();
+}
+
+// 统一的取状态入口：按切换时点选新旧制度
+function usStatus(now) {
+  if (now.getTime() >= US_235_SWITCH_MS) return _us235Status(now);
+  return nextOpenCountdown(now, US_CFG.tz, US_CFG.openHour, US_CFG.openMinute,
+    US_CFG.sessions, US_CFG);
+}
+
 function updateOpenCountdown() {
   const now = new Date();
   const cn = nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute, CN_CFG.sessions, CN_CFG);
-  const us = nextOpenCountdown(now, US_CFG.tz, US_CFG.openHour, US_CFG.openMinute, US_CFG.sessions, US_CFG);
+  const us = usStatus(now);
 
   const cnEl = document.getElementById("cn-open");
   const usEl = document.getElementById("us-open");
@@ -229,7 +359,7 @@ function updateOpenCountdown() {
 function updateTradingStates() {
   const now = new Date();
   const cn = nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute, CN_CFG.sessions, CN_CFG);
-  const us = nextOpenCountdown(now, US_CFG.tz, US_CFG.openHour, US_CFG.openMinute, US_CFG.sessions, US_CFG);
+  const us = usStatus(now);
 
   const apply = (id, info) => {
     const wrap = document.getElementById(id);
