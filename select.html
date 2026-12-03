@@ -116,6 +116,14 @@
   .placeholder b { color: var(--text); font-weight: 600; }
   /* ============ 选股汇总表 ============ */
   .sel-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  /* 日期选择（看历史某天的选股结果） */
+  .sel-date {
+    background: var(--card-hover); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px;
+    padding: 4px 9px; font-size: 11.5px; font-family: inherit;
+    cursor: pointer; outline: none; margin-left: 10px;
+  }
+  .sel-date:hover { border-color: var(--border-hover); }
   .sel-table th {
     text-align: left; font-weight: 500; color: var(--muted);
     font-size: 10.5px; letter-spacing: .05em; padding: 6px 10px;
@@ -295,6 +303,7 @@
   <div class="sec-title">选股汇总</div>
   <div class="card">
     <h2>选股汇总
+      <select id="sel-date" class="sel-date" title="选择日期查看当天的选股结果">加载中…</select>
       <span class="meta" id="sel-meta">加载中…</span>
     </h2>
     <p class="hint">
@@ -394,6 +403,7 @@
 
   var chart = null;
   var bands = [];       // 0AMV 多/空头区间
+  var curSelDate = "";  // 选股汇总当前查看的日期（空 = 最新）
   var state = null;     // 当前区间状态
   var latest = null;    // 最新一天的 活跃/死筹/活跃占比
   var stateDays = null; // 当前区间已持续几个交易日
@@ -975,10 +985,29 @@
     }).join("");
   }
 
+  function renderDateOptions(d) {
+    // 日期下拉：可选的历史归档日期 + "最新"
+    var dsel = document.getElementById("sel-date");
+    if (!dsel) return;
+    var dates = (d && d.dates) || [];
+    var opts = ['<option value="">最新</option>'];
+    dates.forEach(function (x) {
+      var label = x.slice(0, 4) + "-" + x.slice(4, 6) + "-" + x.slice(6, 8);
+      opts.push('<option value="' + esc(x) + '">' + esc(label) + "</option>");
+    });
+    dsel.innerHTML = opts.join("");
+    dsel.value = (d && d.date) || "";
+    dsel.disabled = dates.length === 0;
+    dsel.title = dates.length
+      ? "共 " + dates.length + " 天可选"
+      : "还没有历史归档（选股任务跑过一次就会有）";
+  }
+
   function renderSelectSummary(d) {
     var meta = document.getElementById("sel-meta");
     var stats = document.getElementById("sel-stats");
     var body = document.getElementById("sel-body");
+    renderDateOptions(d);
     if (!d || !d.ok) {
       meta.textContent = "加载失败";
       body.innerHTML = '<div class="sel-empty">选股汇总加载失败</div>';
@@ -986,18 +1015,22 @@
       return;
     }
     drSummary = d;
+    curSelDate = d.date || "";
     // 侧栏已经打开时（?code= 直达），汇总到达后补上名称/标签
     if (document.getElementById("drawer").classList.contains("open")) fillDrawerMeta();
     renderMethodCards(d);
     if (!d.stock_count) {
-      meta.textContent = "暂无结果";
+      meta.textContent = (d.date ? d.date + " · " : "") + "暂无结果";
       stats.innerHTML = "";
       body.innerHTML = '<div class="sel-empty">' +
         "暂无选股结果<br>各选股方法运行后会自动汇总到这里" +
-        (d.method_count ? "" : "（当前还没有任何方法输出）") + "</div>";
+        (d.method_count ? "" : "（当前还没有任何方法输出）") +
+        (d.date ? "<br>（该日期没有归档结果）" : "") + "</div>";
       return;
     }
-    meta.textContent = d.method_count + " 个方法 · " + d.stock_count + " 只标的";
+    meta.textContent = (d.date
+        ? d.date.slice(0, 4) + "-" + d.date.slice(4, 6) + "-" + d.date.slice(6, 8) + " · "
+        : "") + d.method_count + " 个方法 · " + d.stock_count + " 只标的";
 
     // 统计条：方法名（带方法色圆点）+ 命中数
     var items = [];
@@ -1046,7 +1079,9 @@
       "</tr></thead><tbody>" + rows + "</tbody></table>";
   }
 
-  function loadSelectSummary() {
+  function loadSelectSummary(date) {
+    // 传了日期就切到那天（date="" 表示回到"最新"）
+    if (date !== undefined) curSelDate = date || "";
     // 事件委托：点汇总表里的任意一行 → 打开预览侧栏
     var body = document.getElementById("sel-body");
     if (body && !body._drBound) {
@@ -1065,7 +1100,17 @@
         openDrawer(tr.getAttribute("data-code"), tr.getAttribute("data-name"), tags, reasons);
       });
     }
-    fetch("/api/select/summary", { cache: "no-store" })
+    // 日期切换
+    var dsel = document.getElementById("sel-date");
+    if (dsel && !dsel._drBound) {
+      dsel._drBound = true;
+      dsel.addEventListener("change", function () {
+        loadSelectSummary(this.value);
+      });
+    }
+    var url = "/api/select/summary";
+    if (curSelDate) url += "?date=" + encodeURIComponent(curSelDate);
+    fetch(url, { cache: "no-store" })
       .then(function (r) { return r.json(); })
       .then(renderSelectSummary)
       .catch(function () {
@@ -1630,6 +1675,11 @@
       cur.period = this.value; load();
     });
     window.addEventListener("resize", function () { chart.resize({ silent: true }); });
+    // 深链接：/select?date=20261202 直接看那天的选股结果
+    try {
+      var qd = (new URLSearchParams(location.search)).get("date") || "";
+      if (qd) curSelDate = qd;
+    } catch (e) {}
     loadSelectSummary();
     loadBands();
     initDrawer();

@@ -2352,8 +2352,32 @@ class Handler(BaseHTTPRequestHandler):
               ]
             }
         汇总接口自动扫描该目录，按股票去重后给出"哪些方法选中了同一只"。
+
+        **按日期查看**：?date=YYYYMMDD 读 logs/selection/archive/<日期>/ 下的归档；
+        不带 date 则读最新的 logs/selection/*.json。
+        响应里的 dates 字段给出所有可选日期（倒序）。
         """
-        sel_dir = os.path.join(LOG_DIR, "selection")
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        want_date = (qs.get("date", [""])[0] or "").strip()
+
+        sel_root = os.path.join(LOG_DIR, "selection")
+        arch_root = os.path.join(sel_root, "archive")
+
+        # 可选日期（有归档的交易日，倒序）
+        avail_dates = []
+        try:
+            for d in os.listdir(arch_root):
+                if len(d) == 8 and d.isdigit():
+                    avail_dates.append(d)
+        except OSError:
+            pass
+        avail_dates.sort(reverse=True)
+
+        if want_date:
+            sel_dir = os.path.join(arch_root, want_date)
+        else:
+            sel_dir = sel_root
         methods = []
         by_stock = {}
         try:
@@ -2441,6 +2465,10 @@ class Handler(BaseHTTPRequestHandler):
             "methods": methods,
             "by_stock": merged,
             "source_dir": sel_dir,
+            # 当前查看的日期（空 = 最新）
+            "date": want_date,
+            # 所有可选日期（倒序，最新在前）
+            "dates": avail_dates,
         })
 
     def _serve_oamv_bands(self):

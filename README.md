@@ -134,6 +134,10 @@ python stock_dashboard.py
 颜色按注册顺序分配，一眼能分清是哪几个方法命中了。
 共振的行首有一条红色竖条。
 
+**按日期查看**：标题旁的日期下拉可以切换到历史某天的选股结果
+（选股任务每次跑完会把当天结果归档到 `logs/selection/archive/<YYYYMMDD>/`，
+默认保留 60 天）。也可以直接访问 `/select?date=20261202`。
+
 **已注册的方法**（注册表在 `tools/selection/strategies.json`）：
 
 | ID | 名称 | 引擎 | 通达信公式 | 状态 |

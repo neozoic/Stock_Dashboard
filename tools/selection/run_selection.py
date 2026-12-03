@@ -227,6 +227,51 @@ def _backup_last_ok(mid):
         pass
 
 
+def _archive_results(trade_date, keep_days=60):
+    """把当天的各方法结果归档到 logs/selection/archive/<trade_date>/。
+
+    归档目录是「按日期查看历史选股结果」的数据源 ——
+    logs/selection/<id>.json 只留最新一份（每天被覆盖）。
+    """
+    dst_dir = os.path.join(OUT_DIR, "archive", trade_date)
+    try:
+        os.makedirs(dst_dir, exist_ok=True)
+    except Exception as e:
+        log("  [ERROR] 建归档目录失败: %s" % e)
+        return
+    n = 0
+    for fname in os.listdir(OUT_DIR):
+        if not fname.endswith(".json"):
+            continue
+        src = os.path.join(OUT_DIR, fname)
+        try:
+            with io.open(src, "r", encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            continue
+        # 只归档属于这一天的结果（最新的那份文件可能是昨天的）
+        if str(d.get("trade_date")) != trade_date:
+            continue
+        try:
+            _atomic_write(os.path.join(dst_dir, fname), d)
+            n += 1
+        except Exception as e:
+            log("  [ERROR] 归档 %s 失败: %s" % (fname, e))
+    log("  已归档 %d 个方法结果 -> %s" % (n, os.path.join("archive", trade_date)))
+
+    # 只保留最近 keep_days 天
+    arch_root = os.path.join(OUT_DIR, "archive")
+    try:
+        days = sorted(d for d in os.listdir(arch_root)
+                      if len(d) == 8 and d.isdigit())
+        for old in days[:-keep_days] if len(days) > keep_days else []:
+            import shutil
+            shutil.rmtree(os.path.join(arch_root, old), ignore_errors=True)
+            log("  清理旧归档: %s" % old)
+    except Exception:
+        pass
+
+
 def _write_result(mid, name, order, status, note, trade_date, started, stocks, cfg):
     payload = {
         "method": mid,
@@ -324,6 +369,9 @@ def main():
                          cfg.get("method_timeout_sec", 600), limit=args.limit,
                          skip_if_done=args.skip_if_done)
             all_ok = all_ok and ok
+        # 归档当天的结果（供「按日期查看历史选股」用）
+        if not args.probe:
+            _archive_results(trade_date)
     finally:
         # 槽位必须归还 —— 只有进程被强杀才会漏，4 个烧光后通达信再也起不来
         runner = runner_box.get("runner")

@@ -373,6 +373,28 @@ def main() -> int:
               all(x in html for x in ("dr-i-vol", "dr-i-macd", "dr-i-kdj")), "")
         check("select.html 汇总行带 data-code（可点开预览）",
               'data-code=' in html, "")
+        check("select.html 含选股日期下拉", 'id="sel-date"' in html, "")
+
+    # 选股汇总：按日期查看
+    st7, b7, _m7, _h7 = http(f"{base}/api/select/summary")
+    if st7 == 200:
+        try:
+            d7 = json.loads(b7.decode("utf-8", "replace"))
+            check("/api/select/summary 返回可选日期列表",
+                  isinstance(d7.get("dates"), list), f"dates={d7.get('dates')}")
+            # 挑一个归档日期试读
+            dates = d7.get("dates") or []
+            if dates:
+                st8, b8, _m8, _h8 = http(
+                    f"{base}/api/select/summary?date={dates[0]}")
+                d8 = json.loads(b8.decode("utf-8", "replace")) if st8 == 200 else {}
+                check("按 date 取当天结果",
+                      st8 == 200 and d8.get("date") == dates[0],
+                      f"date={d8.get('date')} 标的={d8.get('stock_count')}")
+            else:
+                check("按 date 取当天结果（无归档日期，跳过）", True, "暂无归档")
+        except Exception as e:
+            check("/api/select/summary 可解析", False, str(e)[:120])
 
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
