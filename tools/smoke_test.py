@@ -422,6 +422,18 @@ def main() -> int:
     except Exception as e:
         check("clock.js 含 23/5 切换时点", False, str(e)[:120])
 
+    # 三个页面都要有开盘指示器 + 时段色条
+    for pg, url in (("/", "/"), ("/fund", "/fund"), ("/select", "/select")):
+        sp, bp, _mp, _hp = http(f"{base}{url}")
+        if sp == 200:
+            h = bp.decode("utf-8", "replace")
+            check(f"{pg} 引入 clock.js", 'clock.js' in h, "")
+            check(f"{pg} 有 CN/US 时钟与色条",
+                  all(x in h for x in ('id="cn-tl"', 'id="us-tl"', 'id="cn-state"', 'id="us-state"')),
+                  "")
+        else:
+            check(f"{pg} 页面可访问", False, f"status={sp}")
+
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
     failed = len(_results) - passed
