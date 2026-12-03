@@ -34,14 +34,31 @@ function runAt(isoEt) {
   function mkEl(id) {
     const own = new Set();
     const stateText = { textContent: "" };
-    return {
+    const el = {
       id, textContent: "", _cls: own, _stateText: stateText,
+      style: {}, className: "", title: "",
       classList: mkCls(own),
       parentElement: { classList: mkCls(new Set()), _cls: new Set() },
       querySelector: () => stateText,
+      _children: [],
+      set innerHTML(v) { if (v === "") this._children = []; },
+      get innerHTML() { return ""; },
+      appendChild(c) { this._children.push(c); return c; },
+      _find(sel) {
+        return this._children.find(c => sel === "." + c.className) || null;
+      },
     };
+    // querySelector 有两种用途：取 .state-text（时钟状态）/ 取 .tl-mark（色条指针）
+    el.querySelector = function (sel) {
+      if (sel === ".state-text") return stateText;
+      return el._find(sel);
+    };
+    return el;
   }
-  global.document = { getElementById: (id) => (els[id] = els[id] || mkEl(id)) };
+  global.document = {
+    getElementById: (id) => (els[id] = els[id] || mkEl(id)),
+    createElement: (tag) => mkEl(tag),
+  };
   global.setInterval = () => 0;
   global.window = {};
 
@@ -52,44 +69,69 @@ function runAt(isoEt) {
     global.Date = realDate;
   }
   const wrap = els["us-open"] ? els["us-open"].parentElement : null;
+  const tl = els["us-tl"];
+  const mark = tl ? tl._find(".tl-mark") : null;
   return {
     text: els["us-open"] ? els["us-open"].textContent : "",
     state: els["us-state"] ? els["us-state"]._stateText.textContent.trim() : "",
     lit: wrap ? wrap.classList.contains("is-open") : null,
+    // 色条：段数 + 三角位置(%)
+    tlSegs: tl ? tl._children.filter(c => c.className === "tl-seg").length : 0,
+    tlMark: mark ? parseFloat(mark.style.left) : null,
   };
 }
 
-// [说明, 美东时刻(ISO), 期望文案片段, 期望状态灯亮?]
+// [说明, 美东时刻(ISO), 期望文案片段, 期望状态灯亮?, 期望色条段数]
 const CASES = [
-  // ---- 切换前：旧制度 ----
-  ["切换前·周五盘中",      "2026-12-04T15:00:00-05:00", "盘中", true],
-  ["切换前·周五盘后",      "2026-12-04T19:00:00-05:00", "盘后", false],
-  // ---- 切换后：23/5 制度 ----
-  ["切换后·周五20:30(周末前)", "2026-12-04T20:30:00-05:00", "距夜盘开盘", false],
-  ["切换后·周五21:30",     "2026-12-04T21:30:00-05:00", "距开盘", false],
-  ["切换后·周六02:00",     "2026-12-05T02:00:00-05:00", "距开盘", false],
-  ["切换后·周日20:00",     "2026-12-06T20:00:00-05:00", "距夜盘开盘", false],
-  ["切换后·周日21:30夜盘开", "2026-12-06T21:30:00-05:00", "夜盘", true],
-  ["切换后·周一02:00夜盘续", "2026-12-07T02:00:00-05:00", "夜盘", true],
-  ["切换后·周一08:00盘前",  "2026-12-07T08:00:00-05:00", "盘前", false],
-  ["切换后·周一15:00盘中",  "2026-12-07T15:00:00-05:00", "盘中", true],
-  ["切换后·周一17:00盘后",  "2026-12-07T17:00:00-05:00", "盘后", false],
-  ["切换后·周一20:30休市窗口", "2026-12-07T20:30:00-05:00", "距夜盘开盘", false],
-  ["切换后·周二10:00盘中",  "2026-12-08T10:00:00-05:00", "盘中", true],
+  // ---- 切换前：旧制度（色条 5 段）----
+  ["切换前·周五盘中",      "2026-12-04T15:00:00-05:00", "盘中", true, 5],
+  ["切换前·周五盘后",      "2026-12-04T19:00:00-05:00", "盘后", false, 5],
+  // ---- 切换后：23/5（色条 6 段，多一个 20:00-21:00 休市窗口）----
+  ["切换后·周五20:30(周末前)", "2026-12-04T20:30:00-05:00", "距夜盘开盘", false, 6],
+  ["切换后·周五21:30",     "2026-12-04T21:30:00-05:00", "距开盘", false, 6],
+  ["切换后·周六02:00",     "2026-12-05T02:00:00-05:00", "距开盘", false, 6],
+  ["切换后·周日20:00",     "2026-12-06T20:00:00-05:00", "距夜盘开盘", false, 6],
+  ["切换后·周日21:30夜盘开", "2026-12-06T21:30:00-05:00", "夜盘", true, 6],
+  ["切换后·周一02:00夜盘续", "2026-12-07T02:00:00-05:00", "夜盘", true, 6],
+  ["切换后·周一08:00盘前",  "2026-12-07T08:00:00-05:00", "盘前", false, 6],
+  ["切换后·周一15:00盘中",  "2026-12-07T15:00:00-05:00", "盘中", true, 6],
+  ["切换后·周一17:00盘后",  "2026-12-07T17:00:00-05:00", "盘后", false, 6],
+  ["切换后·周一20:30休市窗口", "2026-12-07T20:30:00-05:00", "距夜盘开盘", false, 6],
+  ["切换后·周二10:00盘中",  "2026-12-08T10:00:00-05:00", "盘中", true, 6],
 ];
 
 let bad = 0;
-for (const [desc, iso, want, wantLit] of CASES) {
+for (const [desc, iso, want, wantLit, wantSegs] of CASES) {
   const r = runAt(iso);
   const okText = r.text.indexOf(want) >= 0;
   const okLit = r.lit === wantLit;
-  const ok = okText && okLit;
+  const okSegs = r.tlSegs === wantSegs;
+  const ok = okText && okLit && okSegs;
   if (!ok) bad++;
   console.log(
     `${ok ? "PASS" : "FAIL"}  ${desc.padEnd(26)} ${r.text.padEnd(22)} ` +
-    `状态:${(r.state || "--").padEnd(8)} 灯:${r.lit ? "亮" : "灭"}` +
-    (ok ? "" : `  ← 期望 "${want}" 灯:${wantLit ? "亮" : "灭"}`)
+    `状态:${(r.state || "--").padEnd(8)} 灯:${r.lit ? "亮" : "灭"} ` +
+    `色条:${r.tlSegs}段 三角:${r.tlMark === null ? "--" : r.tlMark.toFixed(2) + "%"}` +
+    (ok ? "" : `  ← 期望 "${want}" 灯:${wantLit ? "亮" : "灭"} 段:${wantSegs}`)
   );
 }
+
+// 色条三角位置：00:00→0%，12:00→50%，23:59→~100%
+const TL_MARK = [
+  ["2026-12-08T00:00:00-05:00", 0],
+  ["2026-12-08T06:00:00-05:00", 25],
+  ["2026-12-08T12:00:00-05:00", 50],
+  ["2026-12-08T18:00:00-05:00", 75],
+];
+for (const [iso, wantPct] of TL_MARK) {
+  const r = runAt(iso);
+  const ok = r.tlMark !== null && Math.abs(r.tlMark - wantPct) < 0.2;
+  if (!ok) bad++;
+  console.log(
+    `${ok ? "PASS" : "FAIL"}  三角位置 ${iso.slice(11, 16)}  ` +
+    `期望 ${wantPct}% 实际 ${r.tlMark === null ? "--" : r.tlMark.toFixed(2) + "%"}`
+  );
+}
+
 console.log(bad === 0 ? "\n全部通过" : `\n${bad} 项不符`);
 process.exit(bad === 0 ? 0 : 1);

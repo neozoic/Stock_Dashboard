@@ -339,6 +339,107 @@ function usStatus(now) {
     US_CFG.sessions, US_CFG);
 }
 
+// ============================================================
+// 时段色条（挂在时钟下方）
+//   一条 24 小时轴，按时段切成不同颜色的段；小三角指出"现在"的位置。
+//   跨午夜的段（夜盘 21:00→04:00）拆成两段：00:00-04:00 与 21:00-24:00。
+// ============================================================
+const TL_KINDS = {
+  night:  { c: "rgba(64,201,196,.42)",  s: "#40c9c4", t: "夜盘" },
+  pre:    { c: "rgba(124,140,248,.42)", s: "#7c8cf8", t: "盘前" },
+  open:   { c: "rgba(246,70,93,.5)",    s: "#f6465d", t: "盘中" },
+  after:  { c: "rgba(255,159,67,.4)",   s: "#ff9f43", t: "盘后" },
+  lunch:  { c: "rgba(139,148,167,.22)", s: "#8b94a7", t: "午休" },
+  closed: { c: "rgba(255,255,255,.055)",s: "#5b6373", t: "休市" },
+};
+
+// 分段（分钟，24 小时轴；跨午夜已切分好）
+const CN_TL = [
+  { s: 0,    e: 570,  kind: "closed" },   // 00:00-09:30
+  { s: 570,  e: 690,  kind: "open"   },   // 09:30-11:30
+  { s: 690,  e: 780,  kind: "lunch"  },   // 11:30-13:00
+  { s: 780,  e: 900,  kind: "open"   },   // 13:00-15:00
+  { s: 900,  e: 1440, kind: "closed" },   // 15:00-24:00
+];
+
+// 美股旧制度：夜盘 20:00→04:00（ATS）
+const US_TL_OLD = [
+  { s: 0,    e: 240,  kind: "night"  },
+  { s: 240,  e: 570,  kind: "pre"    },
+  { s: 570,  e: 960,  kind: "open"   },
+  { s: 960,  e: 1200, kind: "after"  },
+  { s: 1200, e: 1440, kind: "night"  },
+];
+
+// 美股 23/5：夜盘 21:00→04:00，20:00-21:00 是每日休市窗口
+const US_TL_NEW = [
+  { s: 0,    e: 240,  kind: "night"  },
+  { s: 240,  e: 570,  kind: "pre"    },
+  { s: 570,  e: 960,  kind: "open"   },
+  { s: 960,  e: 1200, kind: "after"  },
+  { s: 1200, e: 1260, kind: "closed" },
+  { s: 1260, e: 1440, kind: "night"  },
+];
+
+function _fmtHM(min) {
+  const h = Math.floor(min / 60) % 24;
+  const m = min % 60;
+  return String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
+}
+
+function _localMinutes(tz, now) {
+  const p = _getDtf(tz).formatToParts(now).reduce((a, x) => {
+    if (x.type !== "literal") a[x.type] = x.value;
+    return a;
+  }, {});
+  const h = p.hour === "24" ? 0 : parseInt(p.hour, 10);
+  return h * 60 + parseInt(p.minute, 10);
+}
+
+function _kindAt(segs, curMin) {
+  for (const sg of segs) {
+    if (curMin >= sg.s && curMin < sg.e) return sg.kind;
+  }
+  return "closed";
+}
+
+function buildTimeline(el, segs) {
+  if (!el) return;
+  el.innerHTML = "";
+  segs.forEach(function (sg) {
+    const d = document.createElement("span");
+    d.className = "tl-seg";
+    d.style.left = (sg.s / 1440 * 100) + "%";
+    d.style.width = ((sg.e - sg.s) / 1440 * 100) + "%";
+    const k = TL_KINDS[sg.kind] || TL_KINDS.closed;
+    d.style.background = k.c;
+    d.title = k.t + " " + _fmtHM(sg.s) + "-" + _fmtHM(sg.e);
+    el.appendChild(d);
+  });
+  const mk = document.createElement("span");
+  mk.className = "tl-mark";
+  el.appendChild(mk);
+  el._segs = segs;
+}
+
+function updateTimeline(el, segs, curMin) {
+  if (!el) return;
+  if (el._segs !== segs) buildTimeline(el, segs);
+  const mk = el.querySelector(".tl-mark");
+  if (!mk) return;
+  mk.style.left = (curMin / 1440 * 100) + "%";
+  const kind = _kindAt(segs, curMin);
+  const k = TL_KINDS[kind] || TL_KINDS.closed;
+  mk.style.borderTopColor = k.s;
+  mk.title = "现在：" + k.t + " " + _fmtHM(curMin);
+}
+
+function updateTimelines(now) {
+  updateTimeline(document.getElementById("cn-tl"), CN_TL, _localMinutes(CN_CFG.tz, now));
+  const usSegs = now.getTime() >= US_235_SWITCH_MS ? US_TL_NEW : US_TL_OLD;
+  updateTimeline(document.getElementById("us-tl"), usSegs, _localMinutes(US_CFG.tz, now));
+}
+
 function updateOpenCountdown() {
   const now = new Date();
   const cn = nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute, CN_CFG.sessions, CN_CFG);
@@ -377,9 +478,12 @@ function updateTradingStates() {
   updateClocks();
   updateOpenCountdown();
   updateTradingStates();
+  updateTimelines(new Date());
   setInterval(function () {
+    const now = new Date();
     updateClocks();
     updateOpenCountdown();
     updateTradingStates();
+    updateTimelines(now);
   }, 1000);
 })();
