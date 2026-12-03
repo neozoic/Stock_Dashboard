@@ -440,6 +440,19 @@ function updateTimelines(now) {
   updateTimeline(document.getElementById("us-tl"), usSegs, _localMinutes(US_CFG.tz, now));
 }
 
+// 往上找真正的时钟组（.clock-group）。
+// ⚠️ 不能直接用 element.parentElement —— 2026-12-03 加时段色条时给时钟内容
+//    包了一层 .clock-row，父元素变成了 .clock-row，
+//    "is-open" 加错地方 → 状态圆点不变色、倒计时不高亮。
+function _clockGroupOf(el) {
+  let n = el;
+  while (n && n !== document.body) {
+    if (n.classList && n.classList.contains("clock-group")) return n;
+    n = n.parentElement;
+  }
+  return null;
+}
+
 function updateOpenCountdown() {
   const now = new Date();
   const cn = nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute, CN_CFG.sessions, CN_CFG);
@@ -449,11 +462,11 @@ function updateOpenCountdown() {
   const usEl = document.getElementById("us-open");
   if (cnEl) {
     cnEl.textContent = cn.text;
-    cnEl.parentElement.classList.toggle("is-open", STATE_LABEL[cn.state]?.open ?? false);
+    _clockGroupOf(cnEl)?.classList.toggle("is-open", STATE_LABEL[cn.state]?.open ?? false);
   }
   if (usEl) {
     usEl.textContent = us.text;
-    usEl.parentElement.classList.toggle("is-open", STATE_LABEL[us.state]?.open ?? false);
+    _clockGroupOf(usEl)?.classList.toggle("is-open", STATE_LABEL[us.state]?.open ?? false);
   }
 }
 
@@ -467,7 +480,7 @@ function updateTradingStates() {
     if (!wrap) return;
     const textEl = wrap.querySelector(".state-text");
     if (textEl) textEl.textContent = ` ${info.label}`;
-    wrap.parentElement?.classList.toggle("is-open", STATE_LABEL[info.state]?.open ?? false);
+    _clockGroupOf(wrap)?.classList.toggle("is-open", STATE_LABEL[info.state]?.open ?? false);
   };
 
   apply("cn-state", { state: cn.state, label: STATE_LABEL[cn.state]?.cn || "CN 休市" });

@@ -109,6 +109,16 @@
 - 冒烟测试 33 → **45 项**（新增第 11 组：选股框架，全离线）
 
 ### 修复
+- **「US 交易中」的圆点不变色**（用户 2026-12-03 反馈）
+  - 根因：加时段色条时把时钟内容包进了 `.clock-row`，
+    而 JS 里 `is-open` 是加在 `#us-state` 的**直接父元素**上 ——
+    那层现在是 `.clock-row` 而不是 `.clock-group`，
+    CSS 选择器 `.clock-group.is-open .clock-state .dot` 匹配不上
+    → 圆点不变色、倒计时不高亮（CN 同样受影响）
+  - 修法：加 `_clockGroupOf()` 往上找真正的 `.clock-group` 再切 `is-open`
+  - `tools/test_clock.js` 的桩还原了真实层级（`#us-state` → `.clock-row` → `.clock-group`），
+    状态灯断言直接查组上的 class —— 修之前这组断言会失败
+  - 补 CN 时钟断言（北京时间 13:00 亮 / 21:00 灭）
 - **股票名取不到** —— `get_stock_list(market="SH", list_type=1)` 在这版客户端里
   只回 1 条（上证指数），market 参数对 list_type=1 不起作用；
   改用 `market="沪深A股"` 一次拿全 5226 条

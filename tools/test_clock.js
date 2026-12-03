@@ -58,9 +58,30 @@ function runAt(isoEt) {
   global.document = {
     getElementById: (id) => (els[id] = els[id] || mkEl(id)),
     createElement: (tag) => mkEl(tag),
+    body: mkEl("body"),
   };
   global.setInterval = () => 0;
   global.window = {};
+
+  // 还原真实层级：#us-state → .clock-row → .clock-group
+  // （加了时段色条后内容被包在 .clock-row 里，
+  //   "is-open" 必须加到 .clock-group 上，否则状态圆点不变色 —— 2026-12-03 踩过）
+  function wire(prefix) {
+    const row = mkEl(prefix + "-row");
+    row.className = "clock-row";
+    const grp = mkEl(prefix + "-grp");
+    grp.className = "clock-group";
+    grp.classList.add("clock-group");
+    row.parentElement = grp;
+    ["state", "open", "tl"].forEach(function (k) {
+      const id = prefix + "-" + k;
+      els[id] = els[id] || mkEl(id);
+      els[id].parentElement = row;
+    });
+    return grp;
+  }
+  const cnGrp = wire("cn");
+  const usGrp = wire("us");
 
   try {
     // eslint-disable-next-line no-eval
@@ -74,7 +95,9 @@ function runAt(isoEt) {
   return {
     text: els["us-open"] ? els["us-open"].textContent : "",
     state: els["us-state"] ? els["us-state"]._stateText.textContent.trim() : "",
-    lit: wrap ? wrap.classList.contains("is-open") : null,
+    // 状态灯/高亮要看 .clock-group 上的 is-open（不是 .clock-row）
+    lit: usGrp ? usGrp.classList.contains("is-open") : null,
+    litCn: cnGrp ? cnGrp.classList.contains("is-open") : null,
     // 色条：段数 + 三角位置(%)
     tlSegs: tl ? tl._children.filter(c => c.className === "tl-seg").length : 0,
     tlMark: mark ? parseFloat(mark.style.left) : null,
@@ -130,6 +153,21 @@ for (const [iso, wantPct] of TL_MARK) {
   console.log(
     `${ok ? "PASS" : "FAIL"}  三角位置 ${iso.slice(11, 16)}  ` +
     `期望 ${wantPct}% 实际 ${r.tlMark === null ? "--" : r.tlMark.toFixed(2) + "%"}`
+  );
+}
+
+// CN 时钟的"交易中"也要点亮（北京 13:00 = 下午盘；北京 21:00 = 休市）
+const CN_CASES = [
+  ["CN 盘中（北京13:00）", "2026-12-07T13:00:00+08:00", true],
+  ["CN 休市（北京21:00）", "2026-12-07T21:00:00+08:00", false],
+];
+for (const [desc, iso, wantLit] of CN_CASES) {
+  const r = runAt(iso);
+  const ok = r.litCn === wantLit;
+  if (!ok) bad++;
+  console.log(
+    `${ok ? "PASS" : "FAIL"}  ${desc.padEnd(26)} CN 灯:${r.litCn ? "亮" : "灭"}` +
+    (ok ? "" : `  ← 期望 ${wantLit ? "亮" : "灭"}`)
   );
 }
 
