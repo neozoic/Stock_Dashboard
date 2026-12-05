@@ -998,6 +998,16 @@ _SECTOR_STOCKS_CACHE = {
 }
 _CACHE_TTL = 240       # 行情缓存 4 分钟（通达信全 A 股拉一次 ~80s）
 
+# 看板复用共享缓存时的可接受年龄（秒）。
+# 看板的排榜/板块聚合本来就是 240s 粒度，用同一个值最自然；
+# 告警侧要求更严（60s，见 tdx_client.MARKET_FLOW_TTL）。
+_MARKET_FLOW_MAX_AGE = 240
+# 单轮最多自己补拉多少只 —— 补拉发生在 TQ 优先锁里，
+# 一次拉几千只会把锁占住 ~80s，告警扫描插不进来
+# （2026-11-23 01:00 实测：告警被饿死 → 健康缓存 fail → 交易时段重启看板）。
+# 宁可这一轮少几只，下一轮再补。
+_MARKET_FLOW_MAX_PULL = 800
+
 
 def _get_full_market_data():
     """
@@ -1019,8 +1029,28 @@ def _get_full_market_data():
         codes = [s["Code"] for s in sl if s["Code"].endswith((".SH", ".SZ"))]
         names = {s["Code"]: s["Name"] for s in sl}
 
-        # 一次拉所有 fund_flow（并发调低+串行重试避免触发通达信连接数限制）
-        flows = tdx_client.batch_fund_flow(codes, max_workers=4, timeout=240)
+        # 全 A 股资金流：**优先复用共享缓存**。
+        # 告警监控为了做异动检测，拉的是同一批 get_more_info 结果
+        # （同一只股票的 Zjl/ZAF/现价），两边各拉一遍就是白翻一倍 TQ 调用，
+        # 还互相抢 TQ 锁（2026-12-05 长尾清理）。
+        # 这里只对"缓存里没有 / 已经过期"的 code 发 TQ 调用。
+        hits, stale = tdx_client.market_flow_cache_get(
+            codes, max_age=_MARKET_FLOW_MAX_AGE)
+        flows = list(hits.values())
+        if stale:
+            # 缓存全冷（刚启动）→ 一次拉全，和以前的做法一样；
+            # 缓存是热的、只有一部分过期 → 只补拉一小批，
+            # 免得在 TQ 优先锁里一待就是 80s，把告警扫描饿死
+            # （告警扫描自己也在拉全市场并写进同一份缓存，下一轮就补齐了）。
+            cache_stats = tdx_client.market_flow_cache_stats()
+            cold = cache_stats.get("total", 0) == 0
+            if not cold and len(stale) > _MARKET_FLOW_MAX_PULL:
+                logger.info("全市场缓存过期 %d 只，本轮只补拉前 %d 只（其余下轮）",
+                            len(stale), _MARKET_FLOW_MAX_PULL)
+                stale = stale[:_MARKET_FLOW_MAX_PULL]
+            pulled = tdx_client.batch_fund_flow(stale, max_workers=4, timeout=240)
+            tdx_client.market_flow_cache_put(pulled)
+            flows.extend(pulled)
         # 原来这里还批量拉一遍全市场 snapshot（5226 次 TQ 调用），
         # 但结果只写进 _PERIOD_CACHE["stock_snaps"]、**从来没有被读过**
         # （_format_stock_row 的 snapshot 参数也没人传）—— 纯浪费：
@@ -1035,7 +1065,8 @@ def _get_full_market_data():
             "stock_names": names,
             "all_codes": codes,
         })
-        logger.info("全 A 股数据缓存刷新: flows=%d", len(flows))
+        logger.info("全 A 股数据缓存刷新: flows=%d（复用 %d / 现拉 %d）",
+                    len(flows), len(hits), len(flows) - len(hits))
     except Exception as e:
         logger.exception("_get_full_market_data 失败")
     return _PERIOD_CACHE
@@ -1123,9 +1154,18 @@ def fetch_sector_aggregate_tdx(prefix_filter=None, top_n=15, max_sectors=500):
         missing = all_codes - cache_codes
         if missing:
             logger.info("板块 %s 缺 %d 只, 单独补拉", prefix_filter, len(missing))
-            extra = tdx_client.batch_fund_flow(list(missing), max_workers=4, timeout=90)
-            for f in extra:
+            # 同样走共享缓存：先看告警扫描是不是已经拉过了
+            hits, stale = tdx_client.market_flow_cache_get(
+                list(missing), max_age=_MARKET_FLOW_MAX_AGE)
+            for f in hits.values():
                 flow_by_code[f["code"]] = f
+            if stale:
+                if len(stale) > _MARKET_FLOW_MAX_PULL:
+                    stale = stale[:_MARKET_FLOW_MAX_PULL]
+                extra = tdx_client.batch_fund_flow(stale, max_workers=4, timeout=90)
+                tdx_client.market_flow_cache_put(extra)
+                for f in extra:
+                    flow_by_code[f["code"]] = f
 
         # 3) 聚合
         rows = []
@@ -2181,6 +2221,7 @@ class Handler(BaseHTTPRequestHandler):
                 "index.html": "text/html; charset=utf-8",
                 "select.html": "text/html; charset=utf-8",
                 "common.css": "text/css; charset=utf-8",
+                "common.js": "application/javascript; charset=utf-8",
                 "clock.js": "application/javascript; charset=utf-8",
                 "echarts.min.js": "application/javascript; charset=utf-8",
                 "mock_data.js": "application/javascript; charset=utf-8",
@@ -2964,6 +3005,11 @@ class Handler(BaseHTTPRequestHandler):
             health["a_share_source"] = tdx_client.get_a_share_source()
         except Exception:
             health["a_share_source"] = "unknown"
+        # 全市场资金流共享缓存的状态（看板与告警监控共用同一份）
+        try:
+            health["market_flow_cache"] = tdx_client.market_flow_cache_stats()
+        except Exception:
+            health["market_flow_cache"] = {"error": "unavailable"}
         self._send_json_response(200, health)
 
     def _serve_alerts(self):
@@ -2983,6 +3029,9 @@ class Handler(BaseHTTPRequestHandler):
                 "alerts_sent": m.stats.get("alerts_sent", 0),
                 "warn_sent": m.stats.get("warn_sent", 0),
                 "events_received": m.stats.get("events_received", 0),
+                "events_coalesced": m.stats.get("events_coalesced", 0),
+                "events_dropped": m.stats.get("events_dropped", 0),
+                "event_queue_size": m._event_queue.qsize(),
                 "scans_done": m.stats.get("scans_done", 0),
                 "started_at": m.stats.get("started_at"),
                 "scan_interval_sec": getattr(m, "scan_interval_sec", None),

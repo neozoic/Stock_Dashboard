@@ -25,7 +25,7 @@ import logging
 import threading
 from typing import Dict, List, Set, Optional
 from datetime import datetime, timedelta, timezone, time as dtime
-from queue import Queue
+from queue import Queue, Full
 
 import feishu_push
 
@@ -56,6 +56,12 @@ TDX_SEND_WARN = os.environ.get("TDX_SEND_WARN", "1").strip() != "0"
 
 # 实时订阅（hot）上限 — tq.subscribe_hq 单连接订阅数上限
 MAX_HOT_SUBSCRIBE = 100
+
+# 行情推送事件队列上限（背压）。
+# 队列里做按 code 合并，同一只股票在队列中最多占 1 个位置，
+# 所以实际上限 ≈ 订阅只数（≤100）+ 控制消息；这个值只是兜底防线，
+# 防止合并逻辑失效时队列无限涨。
+EVENT_QUEUE_MAXSIZE = 1000
 
 # 涨跌停检测：zaf 绝对值 ≥ LIMIT_TRIGGER_PCT 视为触及涨跌停，记录阈值 ±LIMIT_FULL_PCT
 LIMIT_TRIGGER_PCT = 9.9
@@ -538,7 +544,10 @@ class RealtimeAlertMonitor:
         self._stop_event = threading.Event()  # stop() 时唤醒扫描线程，不用等满一个间隔
         self._thread: Optional[threading.Thread] = None
         self._scan_thread: Optional[threading.Thread] = None
-        self._event_queue: Queue = Queue()
+        self._event_queue: Queue = Queue(maxsize=EVENT_QUEUE_MAXSIZE)
+        # 队列里待处理的行情 code（用于按 code 合并重复推送）
+        self._pending_codes: Set[str] = set()
+        self._queue_lock = threading.Lock()
         self._initialized = False
 
         # 轮询配置
@@ -556,6 +565,8 @@ class RealtimeAlertMonitor:
             'alerts_sent': 0,
             'warn_sent': 0,          # send_warn 回推成功数
             'events_received': 0,   # 订阅推送
+            'events_coalesced': 0,  # 按 code 合并掉的重复推送
+            'events_dropped': 0,     # 队列满被丢弃的推送
             'scans_done': 0,         # 兜底扫描次数
             'started_at': None,
         }
@@ -641,7 +652,57 @@ class RealtimeAlertMonitor:
         logger.info("设置候选池: 全集 %d 只, 实时订阅 %d 只",
                     len(self._full_watchlist), len(self._hot_watchlist))
         # 通知订阅线程更新
-        self._event_queue.put(('resubscribe', None))
+        self._enqueue_control('resubscribe')
+
+    def _enqueue_control(self, event_type: str) -> bool:
+        """控制消息入队（目前只有 resubscribe）。
+
+        与行情推送不同：控制消息**不能被合并**（合并两次重订阅没有意义，
+        但**丢一次**会让实时订阅迟迟建立不起来），
+        所以队列满时短暂等待，而不是直接丢。
+        """
+        try:
+            self._event_queue.put((event_type, None), timeout=2.0)
+            return True
+        except Full:
+            self._bump_stat('events_dropped')
+            logger.warning("事件队列已满(%d)，丢弃控制消息 %s",
+                           EVENT_QUEUE_MAXSIZE, event_type)
+            return False
+
+    def _enqueue_update(self, code: str) -> bool:
+        """把一次行情推送入队。
+
+        **按 code 合并（去重）**：同一只股票在队列里还没轮到时又推了一次 ——
+        直接丢弃这一条。队列里存的只是"代码"，真正的行情数据是**处理时现拉的**
+        （`_handle_update` → `tdx_client.get_more_info`），
+        所以合并掉重复项**不丢信息**：处理一次拿到的就是最新值。
+        附带效果是 TQ 调用量跟着降 —— 原来一次推送 = 一次 TQ 往返，
+        行情风暴时同一只股票会被反复拉取。
+
+        **背压**：队列有上限，满了就丢弃并计数。
+        绝不能阻塞生产者 —— `on_data` 是 tqcenter 的 DLL 回调线程，
+        在那里阻塞会卡住整个行情分发（连带影响通达信客户端）。
+        """
+        with self._queue_lock:
+            if code in self._pending_codes:
+                merged = True
+            else:
+                merged = False
+                self._pending_codes.add(code)
+        if merged:
+            self._bump_stat('events_coalesced')
+            return False
+        try:
+            self._event_queue.put_nowait(('update', code))
+        except Full:
+            with self._queue_lock:
+                self._pending_codes.discard(code)
+            self._bump_stat('events_dropped')
+            logger.warning("事件队列已满(%d)，丢弃行情推送 %s",
+                           EVENT_QUEUE_MAXSIZE, code)
+            return False
+        return True
 
     def add_to_watchlist(self, codes: List[str], names: Optional[Dict[str, str]] = None):
         """动态添加股票到完整候选池（不会自动加入 hot 实时订阅）"""
@@ -676,7 +737,7 @@ class RealtimeAlertMonitor:
                 code = obj.get('Code')
                 # ErrorId 可能是 str '0' 或 int 0（取决于 tqcenter 版本），统一转 str 比较
                 if code and str(obj.get('ErrorId')) == '0':
-                    self._event_queue.put(('update', code))
+                    self._enqueue_update(code)
                     self._bump_stat('events_received')
             except Exception:
                 pass
@@ -768,10 +829,14 @@ class RealtimeAlertMonitor:
                     event_type, payload = self._event_queue.get(timeout=1)
                 except Exception:
                     event_type = None
+                    payload = None
 
                 if event_type == 'update':
-                    code = payload
-                    self._handle_update(code)
+                    # 出队即解除"待处理"标记：处理期间到达的新推送可以重新入队，
+                    # 不会因为上一轮处理慢（一次 TQ 往返最多 8s）而漏掉更新的行情。
+                    with self._queue_lock:
+                        self._pending_codes.discard(payload)
+                    self._handle_update(payload)
                 elif event_type == 'resubscribe':
                     with self._lock:
                         codes = list(self._hot_watchlist)
@@ -840,6 +905,54 @@ class RealtimeAlertMonitor:
         # 改成每批（500 只）持一次锁，批与批之间释放 —— 看板最多等 1~2 秒就能插进来。
         self._scan_full_market_once_batched(to_scan)
 
+    def _pull_chunk(self, chunk: List[str]) -> tuple:
+        """拉一批股票的资金流。
+
+        **先查共享缓存**（看板拉过的、还新鲜的直接复用），
+        只对过期/缺失的 code 发 TQ 调用 ——
+        看板和告警要的是同一批 get_more_info 结果，不该拉两遍
+        （2026-12-05 长尾清理）。
+
+        Returns:
+            (flows, aborted) —— flows 是本批可用的 flow 列表；
+            aborted=True 表示 TQ 锁一直拿不到，本轮应就此收手。
+        """
+        import tdx_client
+        hits, stale = tdx_client.market_flow_cache_get(
+            chunk, max_age=tdx_client.MARKET_FLOW_TTL)
+        flows = list(hits.values())
+        if not stale:
+            return flows, False
+
+        # 每批独立持锁：拿不到就等一小会儿再试（看板正在拉数就让路），
+        # 批与批之间释放锁 —— 看板最多等 1~2 秒就能插进来
+        got = tdx_client.acquire_tq(priority=False)
+        if not got:
+            for _ in range(12):        # 最多等 ~12s
+                if not self._running:
+                    return flows, True
+                time.sleep(1)
+                if tdx_client.acquire_tq(priority=False):
+                    got = True
+                    break
+        if not got:
+            return flows, True
+        try:
+            try:
+                pulled = tdx_client.batch_get_more_info(
+                    stale, max_workers=4, timeout=45,
+                )
+            except Exception as e:
+                logger.warning("扫描 batch 失败: %s", e)
+                pulled = []
+        finally:
+            tdx_client.release_tq()
+            time.sleep(0.3)   # 批间让行，让看板的拉数有机会插进来
+        # 写回共享缓存 —— 看板下一次刷新可以复用这批数据
+        tdx_client.market_flow_cache_put(pulled)
+        flows.extend(pulled)
+        return flows, False
+
     def _scan_full_market_once_batched(self, to_scan: List[str]):
         """按批扫描，每批独立持 TQ 锁，批间让行给看板"""
         import tdx_client
@@ -857,32 +970,10 @@ class RealtimeAlertMonitor:
                 logger.info("本轮扫描终止（stop 或超过每轮时限）: %d/%d", i, len(ordered))
                 break
             chunk = ordered[i:i + self.scan_chunk_size]
-            # 每批独立持锁：拿不到就等一小会儿再试（看板正在拉数就让路），
-            # 批与批之间释放锁 —— 看板最多等 1~2 秒就能插进来
-            got = tdx_client.acquire_tq(priority=False)
-            if not got:
-                for _ in range(12):        # 最多等 ~12s
-                    if not self._running:
-                        return
-                    time.sleep(1)
-                    if tdx_client.acquire_tq(priority=False):
-                        got = True
-                        break
-            if not got:
+            flows, aborted = self._pull_chunk(chunk)
+            if aborted:
                 logger.info("TQ 一直被看板占用，本轮扫描到此为止: %d/%d", i, len(ordered))
                 break
-            try:
-                try:
-                    flows = tdx_client.batch_get_more_info(
-                        chunk, field_list=['Zjl', 'ZAF', 'Now', 'Fzhsl'],
-                        max_workers=4, timeout=45,
-                    )
-                except Exception as e:
-                    logger.warning("扫描 batch 失败: %s", e)
-                    flows = []
-            finally:
-                tdx_client.release_tq()
-                time.sleep(0.3)   # 批间让行，让看板的拉数有机会插进来
             by_code = {f.get("code"): f for f in flows if f and f.get("code")}
             scanned += len(chunk)
 

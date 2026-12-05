@@ -4,9 +4,11 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-neozoic%2FStock__Dashboard-181717?logo=github)](https://github.com/neozoic/Stock_Dashboard)
 [![Gitee](https://img.shields.io/badge/Gitee-neozoic%2Fstock__dashboard-c71d23?logo=gitee)](https://gitee.com/neozoic/stock_-dashboard)
-[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue?logo=python)](https://www.python.org)
 [![Status](https://img.shields.io/badge/status-active-brightgreen)]()
+
+> **许可**：本仓库暂未附带 `LICENSE` 文件，默认保留所有权利。
+> 需要使用、二次分发或二次开发，请先联系作者取得授权。
 
 通达信 TdxQuant 主源 + akshare 兜底的实时 A 股资金流看板，提供：
 

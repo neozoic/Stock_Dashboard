@@ -797,6 +797,8 @@ def get_snapshot(code: str) -> Dict:
 
 
 # 资金流关键字段（来自 get_more_info）
+# "Now"（现价）也要在里面 —— 告警的 send_warn 回推 TQ 信号窗口要用它，
+# 而看板与告警现在共用同一份全市场缓存，字段集必须一致。
 _FUND_FLOW_FIELDS = [
     "Zjl",          # 主力净流入
     "Zjl_HB",       # 主力净流入（后比）
@@ -808,6 +810,7 @@ _FUND_FLOW_FIELDS = [
     "FCb",          # 封单笔数
     "Fzhsl",        # 换手率
     "FzAmo",        # 成交额
+    "Now",          # 现价
     "ZAF",          # 当日涨跌幅
     "ZAFYesterday", # 昨日涨幅
     "ZAFPre2D",     # 2日涨幅
@@ -820,6 +823,32 @@ _FUND_FLOW_FIELDS = [
     "ZTPrice",      # 涨停价
     "DTPrice",      # 跌停价
 ]
+
+
+def _normalize_flow(code: str, raw: Dict) -> Dict:
+    """把 get_more_info 的原始返回归一成统一字段集。
+
+    看板（排榜/板块聚合）与告警监控（异动检测）现在共用同一份全市场缓存，
+    两边写进去的必须是**同一种形状** —— 否则缓存里会混着
+    "看板的过滤版"和"告警的原始版"，字段时有时无。
+    """
+    out = {"code": code}
+    if not raw:
+        return out
+    for f in _FUND_FLOW_FIELDS:
+        if f not in raw:
+            continue
+        v = raw[f]
+        # 通达信返回的数值有时是 str (如 '0.00'), 转 float
+        if isinstance(v, str):
+            try:
+                v = float(v)
+            except (ValueError, TypeError):
+                pass
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        out[f] = v
+    return out
 
 
 def get_fund_flow(code: str) -> Dict:
@@ -837,20 +866,7 @@ def get_fund_flow(code: str) -> Dict:
         more = _call_with_timeout(tq.get_more_info, code, default=None, label=f"get_more_info({code})")
         if not more:
             return {"code": code}
-        out = {"code": code}
-        for f in _FUND_FLOW_FIELDS:
-            if f in more:
-                v = more[f]
-                # 通达信返回的数值有时是 str (如 '0.00'), 转 float
-                if isinstance(v, str):
-                    try:
-                        v = float(v)
-                    except (ValueError, TypeError):
-                        pass
-                if isinstance(v, float) and v.is_integer():
-                    v = int(v)
-                out[f] = v
-        return out
+        return _normalize_flow(code, more)
     except Exception as e:
         logger.debug("get_fund_flow(%s) 失败: %s", code, e)
         return {"code": code}
@@ -1125,14 +1141,21 @@ def get_formula_indicator(formula_name: str, formula_arg: str = "",
 # ============================================================
 
 def _batch_run(func, codes, max_workers, timeout, result_timeout, label, require_code=False):
-    """批量并发的公共骨架：submit func → as_completed 收集 → 跳过失败。"""
+    """批量并发的公共骨架：submit func → as_completed 收集 → 跳过失败。
+
+    **超时是真的**：到点立刻返回已收集到的部分结果，排队中还没开始的任务
+    直接 cancel（它们一次 TQ 调用都不会发出去）。
+    已经在跑的任务不强杀（Python 杀不掉卡在 DLL 里的线程），但它们各自
+    有 8s 级别的内部超时（见 `_call_with_timeout`），会很快自己退出。
+    """
     if not codes:
         return []
     if not _ensure_ready_silent():
         return []
 
     results: List[Dict] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+    ex = ThreadPoolExecutor(max_workers=max_workers)
+    try:
         future_to_code = {ex.submit(func, c): c for c in codes}
         deadline = time.time() + timeout
         try:
@@ -1150,6 +1173,15 @@ def _batch_run(func, codes, max_workers, timeout, result_timeout, label, require
             # as_completed 整体超时会抛异常；返回已收集的部分结果，不穿透
             logger.warning("%s 整体超时（%.1fs），返回 %d/%d 条部分结果",
                            label, timeout, len(results), len(codes))
+    finally:
+        # 关键：**不能**写成 `with ThreadPoolExecutor(...) as ex:`。
+        # with 块退出时调 shutdown(wait=True)，会把排队里的任务一个不落地跑完
+        # —— as_completed 的 timeout 形同虚设（2026-12-05 长尾清理）。
+        # 全 A 股 5200+ 只、单个任务最坏 8s 时，"假超时"意味着这一轮要等 3 小时，
+        # 而看板上层传的是 timeout=240s。
+        # wait=False + cancel_futures=True：排队中的直接取消，
+        # 已在跑的最多再占 max_workers 个线程，各自内部超时后自己退出。
+        ex.shutdown(wait=False, cancel_futures=True)
     return results
 
 
@@ -1180,17 +1212,99 @@ def batch_get_more_info(codes: List[str], field_list=None,
     alert_monitor 原来调的是 `tq.get_more_info_batch(...)` —— tqcenter 里
     **没有这个方法**，每轮都 AttributeError 然后回退成逐只**串行**调用
     （巡检 P1-9）。这里走既有的并发骨架。
+
+    **field_list 默认 None** —— 不指定字段过滤，让 TQ 把整份返回给回来，
+    再用 `_normalize_flow` 归一成与看板那条路径**完全一致**的字段集。
+    两边共用同一份全市场缓存，形状必须一样（否则缓存里会混着两种版本）。
     """
     def _one(code: str) -> Dict:
         info = get_more_info(code, field_list)
         if not info:
             return {}
-        out = dict(info)
-        out.setdefault("code", code)
-        return out
+        return _normalize_flow(code, info)
 
     return _batch_run(_one, list(codes), max_workers, timeout,
                       result_timeout=10, label="batch_get_more_info")
+
+
+# ============================================================
+# 全市场资金流共享缓存
+# ============================================================
+# 看板（个股排榜 + 板块聚合）和告警监控（异动检测）都要"全 A 股的主力净流入 /
+# 涨跌幅 / 现价"。原来两边**各拉一遍**：
+#   看板    每 240s 一次，整轮持有 TQ 优先锁（约 80s）
+#   告警    每 60s 一次，200 只一批，批间让锁
+# 同一批 get_more_info 被 TQ 拉了两遍，两边还互相抢锁 ——
+# 2026-11-23 01:00 交易时段实测：告警扫描把看板饿死 → 健康缓存 fail
+# → keepalive 连续 3 次误判 → 交易时段重启看板。
+#
+# 现在只有一份缓存，谁发现数据过期谁拉，拉完共享：
+#   - 告警侧 max_age 60s（异动要跟得上盘面）
+#   - 看板侧 max_age 240s（排榜本来就是这个粒度）
+# 结果：告警先刷新 → 看板下次检查时数据还新鲜 → 看板不再重复拉，
+# 看板持有 TQ 优先锁的时间从 ~80s 降到接近 0，抢锁事故的根因被拆掉。
+
+MARKET_FLOW_TTL = 60.0        # 告警侧新鲜期（秒）
+
+_MARKET_FLOW_LOCK = threading.Lock()
+_MARKET_FLOW_DATA: Dict[str, Dict] = {}    # code -> 归一后的 flow dict
+_MARKET_FLOW_TS: Dict[str, float] = {}     # code -> 拉取时刻
+
+
+def market_flow_cache_get(codes: List[str],
+                          max_age: float = MARKET_FLOW_TTL
+                          ) -> tuple:
+    """从共享缓存取数据。
+
+    Returns:
+        (hits, stale) —— hits 是 {code: flow}（年龄在 max_age 内），
+        stale 是需要重新拉的 code 列表。
+    """
+    now = time.time()
+    hits: Dict[str, Dict] = {}
+    stale: List[str] = []
+    with _MARKET_FLOW_LOCK:
+        for c in codes:
+            ts = _MARKET_FLOW_TS.get(c)
+            if ts is not None and (now - ts) < max_age:
+                d = _MARKET_FLOW_DATA.get(c)
+                if d is not None:
+                    hits[c] = d
+                    continue
+            stale.append(c)
+    return hits, stale
+
+
+def market_flow_cache_put(flows) -> int:
+    """把一批 flow 结果写进共享缓存。返回写入条数。"""
+    now = time.time()
+    n = 0
+    with _MARKET_FLOW_LOCK:
+        for f in flows or ():
+            if not f:
+                continue
+            code = f.get("code")
+            if not code:
+                continue
+            _MARKET_FLOW_DATA[code] = f
+            _MARKET_FLOW_TS[code] = now
+            n += 1
+    return n
+
+
+def market_flow_cache_stats() -> Dict:
+    """共享缓存状态（给 /api/health 看）。"""
+    with _MARKET_FLOW_LOCK:
+        now = time.time()
+        total = len(_MARKET_FLOW_TS)
+        ages = [now - t for t in _MARKET_FLOW_TS.values()]
+    fresh = sum(1 for a in ages if a < MARKET_FLOW_TTL)
+    return {
+        "total": total,
+        "fresh": fresh,
+        "stale": total - fresh,
+        "oldest_sec": round(max(ages), 1) if ages else None,
+    }
 
 
 def batch_snapshot(

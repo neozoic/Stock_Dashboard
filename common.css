@@ -47,6 +47,11 @@
     text-transform: uppercase; white-space: nowrap;
   }
   .status { display: flex; gap: 8px; font-size: 12px; color: var(--muted); align-items: center; flex-wrap: wrap; }
+  /* 顶栏共享片段（common.js 注入的两个时钟组）的容器。
+     display:contents 让容器不生成盒子，里面的时钟组仍然是 .status 的
+     直接 flex item —— 布局与"三页各抄一份 HTML"时逐字一致
+     （包括换行时按单个时钟组折行，而不是整块折行）。 */
+  .clock-groups { display: contents; }
   .clock-group {
     display: inline-flex; align-items: center; gap: 10px;
     padding: 5px 12px; border-radius: 999px;

@@ -443,14 +443,27 @@ def main() -> int:
     except Exception as e:
         check("clock.js 含 23/5 切换时点", False, str(e)[:120])
 
-    # 三个页面都要有开盘指示器 + 时段色条
+    # 三个页面都要有开盘指示器 + 时段色条。
+    # 这段 HTML 现在由 common.js 统一注入（原来三页各抄一份，改一次要动三个文件），
+    # 页面里只剩占位元素，真正的 id 在 common.js 里 ——
+    # 两边都要查，否则"页面引了 common.js、但 common.js 里没那几段"会漏过去。
+    csp, cbp, _cm, _ch = http(f"{base}/common.js")
+    cjs = ""
+    if csp == 200:
+        cjs = cbp.decode("utf-8", "replace")
+        check("common.js 可访问", True, "")
+    else:
+        check("common.js 可访问", False, f"status={csp}")
     for pg, url in (("/", "/"), ("/fund", "/fund"), ("/select", "/select")):
         sp, bp, _mp, _hp = http(f"{base}{url}")
         if sp == 200:
             h = bp.decode("utf-8", "replace")
-            check(f"{pg} 引入 clock.js", 'clock.js' in h, "")
+            check(f"{pg} 引入 common.js 与 clock.js",
+                  'common.js' in h and 'clock.js' in h, "")
+            check(f"{pg} 有顶栏时钟占位元素", 'class="clock-groups"' in h, "")
             check(f"{pg} 有 CN/US 时钟与色条",
-                  all(x in h for x in ('id="cn-tl"', 'id="us-tl"', 'id="cn-state"', 'id="us-state"')),
+                  bool(cjs) and all(x in cjs for x in ('id="cn-tl"', 'id="us-tl"',
+                                                       'id="cn-state"', 'id="us-state"')),
                   "")
         else:
             check(f"{pg} 页面可访问", False, f"status={sp}")

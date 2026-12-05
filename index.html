@@ -50,26 +50,7 @@
     <span class="brand-sub">Quant Terminal</span>
   </div>
   <div class="status">
-    <span class="clock-group has-tl" title="北京时间 (UTC+8)">
-      <span class="clock-row">
-        <span class="clock-state" id="cn-state"><span class="dot"></span><span class="state-text">CN 检测中</span></span>
-        <span class="clock-col">
-          <span class="clock-time">CN <span id="bj">--:--:--</span></span>
-          <span class="clock-countdown" id="cn-open">距开盘 --</span>
-        </span>
-      </span>
-      <span class="tl" id="cn-tl" title="时段色条（24 小时轴）· 三角 = 当前时点"></span>
-    </span>
-    <span class="clock-group has-tl" title="纽约时间 (美东, 自动处理夏令时)&#10;23/5 交易制度：2026-12-06(周日) 21:00 ET 起&#10;夜盘 21:00-04:00 · 盘前 04:00-09:30 · 盘中 09:30-16:00 · 盘后 16:00-20:00&#10;每日 20:00-21:00 休市；一个交易日 = 周日 21:00 → 周五 20:00">
-      <span class="clock-row">
-        <span class="clock-state" id="us-state"><span class="dot"></span><span class="state-text">US 检测中</span></span>
-        <span class="clock-col">
-          <span class="clock-time">US <span id="ny">--:--:--</span></span>
-          <span class="clock-countdown" id="us-open">距开盘 --</span>
-        </span>
-      </span>
-      <span class="tl" id="us-tl" title="时段色条（24 小时轴）· 三角 = 当前时点"></span>
-    </span>
+    <span class="clock-groups"></span>
   </div>
 </header>
 
@@ -94,6 +75,7 @@
     </a>
   </div>
 </main>
+<script src="common.js"></script>
 <script src="clock.js"></script>
 </body>
 </html>
