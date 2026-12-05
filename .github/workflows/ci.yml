@@ -42,7 +42,8 @@ jobs:
         run: |
           # clock.js 是开盘指示器的全部逻辑（23/5 制度、时段色条），
           # 原来 CI 恰恰只检查了默认关闭的 mock_data.js
-          for f in clock.js mock_data.js tools/test_clock.js; do
+          # common.js 是三页共享的顶栏片段（2026-12-05 新增），同样要查
+          for f in clock.js common.js mock_data.js tools/test_clock.js; do
             node --check "$f" || exit 1
           done
           echo "✓ JS 语法通过"

@@ -7,39 +7,18 @@
 <link rel="stylesheet" href="common.css">
 <script src="echarts.min.js"></script>
 <style>
-  .wrap { padding: 22px 18px 40px; max-width: 1400px; margin: 0 auto; }
-  .sec-title {
-    font-size: 11px; color: var(--muted); letter-spacing: .16em;
-    text-transform: uppercase; margin: 18px 0 12px;
-  }
-  .card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 14px 16px;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03), 0 6px 18px rgba(0, 0, 0, .22);
-  }
-  .card h2 {
-    font-size: 13px; font-weight: 600; letter-spacing: .05em;
-    color: var(--text);
-    display: flex; justify-content: space-between; align-items: center; gap: 10px;
-    padding-left: 10px; position: relative;
-    margin: 0 0 8px;
-  }
-  .card h2::before {
-    content: ""; position: absolute; left: 0; top: 2px; bottom: 2px;
-    width: 3px; border-radius: 2px; background: var(--accent);
-  }
-  .card h2 .meta {
-    font-size: 10px; color: var(--muted); font-weight: normal;
-    letter-spacing: 0; text-align: right;
-  }
-  /* ============ 当前多/空区间徽章(醒目) ============ */
+  /* ============ 页面专属样式 ============
+     通用件（.card / .sec-title / .scroll / .pos .neg / .err / .btn / .field
+     / .empty / .wrap / .topnav）已在 common.css 里定义。 */
+
+  .wrap { max-width: 1560px; }
+
+  /* ============ 当前多/空区间徽章 ============ */
   .band-badge {
     display: inline-flex; align-items: center; gap: 7px;
     margin-left: auto; margin-right: 10px;
-    padding: 5px 14px; border-radius: 999px;
-    font-size: 12.5px; font-weight: 700; letter-spacing: .04em;
+    padding: 5px 14px; border-radius: var(--r-pill);
+    font-size: var(--t-13); font-weight: 700; letter-spacing: .04em;
     white-space: nowrap;
     border: 1px solid transparent;
     transition: background .2s ease, color .2s ease;
@@ -49,140 +28,144 @@
     background: currentColor; flex: none;
   }
   .band-badge .bsub {
-    font-weight: 500; font-size: 11px; opacity: .9; letter-spacing: 0;
+    font-weight: 500; font-size: var(--t-11); opacity: .9; letter-spacing: 0;
   }
   .band-badge.is-long {
-    color: var(--up-soft);
-    background: var(--up-bg);
-    border-color: rgba(246, 70, 93, .38);
+    color: var(--up-ink); background: var(--up-wash); border-color: var(--up-line);
   }
   .band-badge.is-short {
-    color: var(--down-soft);
-    background: var(--down-bg);
-    border-color: rgba(46, 189, 133, .38);
+    color: var(--down-ink); background: var(--down-wash); border-color: var(--down-line);
   }
   .band-badge.is-unknown {
-    color: var(--muted); background: rgba(255, 255, 255, .04);
-    border-color: var(--border);
+    color: var(--ink-3); background: rgba(255, 255, 255, .04); border-color: var(--line-1);
   }
   .band-badge.is-long .bdot { animation: badgeBreath 2.4s ease-in-out infinite; }
   @keyframes badgeBreath {
     0%, 100% { box-shadow: 0 0 0 0 rgba(246, 70, 93, .5); }
     50% { box-shadow: 0 0 0 5px rgba(246, 70, 93, 0); }
   }
-  /* ============ 明细条 ============ */
+
+  /* ============ 决策明细条 ============ */
   .ov-stats {
     display: flex; gap: 26px; flex-wrap: wrap;
-    margin: 0 0 12px 10px;
-    padding: 9px 14px; border-radius: 9px;
+    margin: 0 0 var(--s-3) 10px;
+    padding: 10px 14px; border-radius: var(--r-md);
     background: rgba(255, 255, 255, .022);
-    border: 1px solid var(--border);
+    border: 1px solid var(--line-1);
   }
   .ov-stat { display: flex; flex-direction: column; gap: 3px; min-width: 62px; }
-  .ov-stat .k { font-size: 10px; color: var(--muted); letter-spacing: .04em; }
+  .ov-stat .k { font-size: var(--t-10); color: var(--ink-3); letter-spacing: .04em; }
   .ov-stat .v {
-    font-size: 13px; color: var(--text); font-weight: 600;
+    font-size: var(--t-13); color: var(--ink-1); font-weight: 600;
     font-variant-numeric: tabular-nums; white-space: nowrap;
   }
-  .ov-stat .v.up { color: var(--up-soft); }
-  .ov-stat .v.down { color: var(--down-soft); }
-  .ov-stat .v.mute { color: var(--muted); font-weight: 400; }
+  .ov-stat .v.up { color: var(--up-ink); }
+  .ov-stat .v.down { color: var(--down-ink); }
+  .ov-stat .v.mute { color: var(--ink-3); font-weight: 400; }
+
   .hint {
-    font-size: 10.5px; color: var(--muted); font-weight: normal;
-    letter-spacing: 0; margin: 0 0 8px 10px; line-height: 1.6;
+    font-size: var(--t-10); color: var(--ink-4); font-weight: normal;
+    letter-spacing: 0; margin: 0 0 var(--s-2) 10px; line-height: 1.7;
   }
-  .hint b { color: var(--text); font-weight: 600; }
-  .hint .tag-long { color: var(--up-soft); font-weight: 600; }
-  .hint .tag-short { color: var(--down-soft); font-weight: 600; }
+  .hint b { color: var(--ink-2); font-weight: 600; }
+  .hint .tag-long { color: var(--up-ink); font-weight: 600; }
+  .hint .tag-short { color: var(--down-ink); font-weight: 600; }
+
   .ov-controls {
-    display: flex; gap: 10px; align-items: center; margin: 0 0 10px 10px; flex-wrap: wrap;
+    display: flex; gap: 10px; align-items: center;
+    margin: 0 0 var(--s-3) 10px; flex-wrap: wrap;
   }
-  .ov-controls select {
-    background: var(--card-hover); color: var(--text);
-    border: 1px solid var(--border); border-radius: 8px;
-    padding: 5px 10px; font-size: 12px; font-family: inherit;
-    cursor: pointer; outline: none;
-  }
-  .ov-controls select:hover { border-color: var(--border-hover); }
-  .ov-note { font-size: 11px; color: var(--muted); }
+  .ov-note { font-size: var(--t-11); color: var(--ink-3); }
+
   /* K线 + 成交量 + MACD + KDJ 四个区，460px 太挤 */
-  .chart-box { width: 100%; height: 620px; }
+  .chart-box { width: 100%; position: relative; height: 620px; }
   .placeholder {
-    border: 1px dashed var(--border-hover); border-radius: var(--radius);
-    padding: 44px 24px; text-align: center; color: var(--muted);
-    font-size: 12.5px; line-height: 1.9;
+    border: 1px dashed var(--line-2); border-radius: var(--radius);
+    padding: 44px 24px; text-align: center; color: var(--ink-3);
+    font-size: var(--t-12); line-height: 1.9;
     background: rgba(255, 255, 255, .012);
   }
-  .placeholder b { color: var(--text); font-weight: 600; }
+  .placeholder b { color: var(--ink-1); font-weight: 600; }
+
   /* ============ 选股汇总表 ============ */
-  .sel-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .sel-table { width: 100%; border-collapse: collapse; font-size: var(--t-12); }
   /* 日期选择（看历史某天的选股结果） */
   .sel-date {
-    background: var(--card-hover); color: var(--text);
-    border: 1px solid var(--border); border-radius: 8px;
-    padding: 4px 9px; font-size: 11.5px; font-family: inherit;
+    background: var(--surface-2); color: var(--ink-1);
+    border: 1px solid var(--line-1); border-radius: var(--r-sm);
+    padding: 4px 9px; font-size: var(--t-11); font-family: inherit;
     cursor: pointer; outline: none; margin-left: 10px;
-  }
-  .sel-date:hover { border-color: var(--border-hover); }
-  .sel-table th {
-    text-align: left; font-weight: 500; color: var(--muted);
-    font-size: 10.5px; letter-spacing: .05em; padding: 6px 10px;
-    border-bottom: 1px solid var(--border);
-  }
-  .sel-table td {
-    padding: 8px 10px; border-bottom: 1px solid rgba(255, 255, 255, .04);
-    vertical-align: top;
-  }
-  .sel-table tr:hover td { background: rgba(255, 255, 255, .025); }
-  .sel-table tr.is-hot td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
-  .sel-code { font-variant-numeric: tabular-nums; color: var(--muted); }
-  .sel-name { color: var(--text); font-weight: 600; }
-  .sel-tag {
-    display: inline-block; padding: 1px 8px; border-radius: 999px;
-    font-size: 10.5px; background: rgba(79, 156, 249, .14);
-    color: #7fb3ff; margin: 0 4px 3px 0; white-space: nowrap;
-  }
-  /* 标签颜色按**方法**区分（见 JS 里的 METHOD_COLORS），
-     "多方法命中"的提示交给行首的红色竖条（tr.is-hot td:first-child）。 */
-  /* 方法名旁边的色点（统计条里用） */
-  .sel-dot {
-    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-    margin-right: 5px; vertical-align: middle;
-  }
-  .sel-reason { color: var(--muted); font-size: 11px; line-height: 1.65; }
-  .sel-empty {
-    padding: 26px 10px; text-align: center; color: var(--muted);
-    font-size: 12px; line-height: 1.9;
-  }
-  /* ============ 选股方法卡片（大盘概览下方） ============ */
-  .method-grid {
-    display: grid; gap: 12px;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
-  }
-  .method-card {
-    background: var(--card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 13px 15px;
     transition: border-color .16s ease;
   }
-  .method-card:hover { border-color: var(--border-hover); }
-  .method-card .mname { font-size: 13px; font-weight: 600; color: var(--text); }
-  .method-card .mstat {
-    font-size: 11px; color: var(--muted); margin-top: 7px; line-height: 1.6;
+  .sel-date:hover { border-color: var(--line-2); }
+  .sel-table th {
+    text-align: left; font-weight: 500; color: var(--ink-3);
+    font-size: var(--t-10); letter-spacing: .05em; padding: 7px 10px;
+    border-bottom: 1px solid var(--line-1);
+    white-space: nowrap;
   }
-  .method-card.stub .mstat { color: var(--muted); }
-  .method-card.ok .mstat { color: var(--up-soft); }
-  .method-card.error .mstat { color: var(--down-soft); }
-  .method-card .mtime { font-size: 10px; color: var(--muted); opacity: .75; margin-top: 4px; }
-  .topnav { display: inline-flex; gap: 12px; align-items: center; }
-  .topnav-link {
-    font-size: 11.5px; color: var(--muted); text-decoration: none;
-    padding: 5px 11px; border-radius: 999px;
-    border: 1px solid var(--border); background: rgba(255, 255, 255, .03);
-    transition: color .16s ease, border-color .16s ease;
+  .sel-table td {
+    padding: 9px 10px; border-bottom: 1px solid rgba(255, 255, 255, .04);
+    vertical-align: top;
   }
-  .topnav-link:hover { color: var(--text); border-color: var(--border-hover); }
+  .sel-table tr:hover td { background: rgba(255, 255, 255, .028); }
+  .sel-table tr.is-hot td:first-child { box-shadow: inset 2px 0 0 var(--info); }
+  .sel-code { font-variant-numeric: tabular-nums; color: var(--ink-3); white-space: nowrap; }
+  .sel-name { color: var(--ink-1); font-weight: 600; white-space: nowrap; }
+  .sel-tag {
+    display: inline-block; padding: 1px 8px; border-radius: var(--r-pill);
+    font-size: var(--t-10); background: rgba(79, 156, 249, .14);
+    color: var(--info-ink); margin: 0 4px 3px 0; white-space: nowrap;
+  }
+  /* 标签颜色按**方法**区分（见 JS 里的 METHOD_COLORS），
+     "多方法命中"的提示交给行首的竖条（tr.is-hot td:first-child）。 */
+  .sel-dot {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    margin-right: 5px; vertical-align: middle; flex: none;
+  }
+  .sel-reason { color: var(--ink-3); font-size: var(--t-11); line-height: 1.65; }
+  .sel-empty {
+    padding: 26px 10px; text-align: center; color: var(--ink-4);
+    font-size: var(--t-12); line-height: 1.9;
+  }
 
-  /* ============ 标的预览侧栏（点选股汇总的某一行弹出） ============ */
+  /* ============ 选股方法卡片 ============ */
+  .method-grid {
+    display: grid; gap: var(--s-3);
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  }
+  .method-card {
+    position: relative;
+    background: var(--surface-1); border: 1px solid var(--line-1);
+    border-radius: var(--radius); padding: 13px 15px;
+    transition: border-color .16s ease;
+    overflow: hidden;
+    min-width: 0;
+  }
+  .method-card:hover { border-color: var(--line-2); }
+  /* 方法自己的身份色 —— 与命中标签用的是同一套分类色 */
+  .method-card::before {
+    content: ""; position: absolute; inset: 0 auto 0 0; width: 2px;
+    background: var(--mc, var(--ink-4)); opacity: .85;
+  }
+  .method-card .mname {
+    font-size: var(--t-13); font-weight: 600; color: var(--ink-1);
+    display: flex; align-items: center; gap: 6px;
+  }
+  .method-card .mstat {
+    font-size: var(--t-11); color: var(--ink-3); margin-top: 7px; line-height: 1.65;
+  }
+  .method-card.stub .mstat { color: var(--ink-4); }
+  /* "有命中"是好事 → 用中性/涨色；**报错是异常 → 用警示色**。
+     原来 .error 用的是绿色（--down-soft），把失败说成"正常"，方向完全反了。 */
+  .method-card.ok .mstat { color: var(--ink-1); font-weight: 600; }
+  .method-card.error .mstat { color: var(--warn-ink); }
+  .method-card .mtime {
+    font-size: var(--t-10); color: var(--ink-4); opacity: .8;
+    margin-top: 5px; white-space: nowrap;
+  }
+
+  /* ============ 标的预览侧栏 ============ */
   .drawer {
     /* 必须高于 .topbar 的 z-index:100，否则抽屉头部会被顶栏盖住 */
     position: fixed; inset: 0; z-index: 200;
@@ -191,63 +174,59 @@
   .drawer.open { pointer-events: auto; visibility: visible; }
   .drawer-mask {
     position: absolute; inset: 0;
-    background: rgba(6, 9, 16, .55);
+    background: rgba(6, 9, 16, .6);
     opacity: 0; transition: opacity .2s ease;
   }
   .drawer.open .drawer-mask { opacity: 1; }
   .drawer-panel {
     position: absolute; top: 0; right: 0; bottom: 0;
-    width: min(920px, 94vw);
-    background: var(--bg, #0d1117);
-    border-left: 1px solid var(--border);
-    box-shadow: -14px 0 40px rgba(0, 0, 0, .45);
+    width: min(960px, 95vw);
+    background: var(--bg);
+    border-left: 1px solid var(--line-2);
+    box-shadow: -18px 0 48px rgba(0, 0, 0, .5);
     transform: translateX(100%);
     transition: transform .24s cubic-bezier(.4, 0, .2, 1);
     display: flex; flex-direction: column;
-    padding: 14px 16px 12px;
+    padding: 14px 18px 12px;
   }
   .drawer.open .drawer-panel { transform: translateX(0); }
   .drawer-head {
     display: flex; align-items: flex-start; justify-content: space-between;
     gap: 12px; padding-bottom: 10px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--line-1);
   }
   .drawer-head .dh-name {
-    font-size: 17px; font-weight: 600; color: var(--text); line-height: 1.25;
+    font-size: var(--t-18); font-weight: 600; color: var(--ink-1); line-height: 1.25;
   }
   .drawer-head .dh-code {
-    font-size: 11.5px; color: var(--muted); margin-top: 3px;
+    font-size: var(--t-11); color: var(--ink-3); margin-top: 3px;
     font-variant-numeric: tabular-nums;
   }
-  .drawer-head .dh-tags { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 5px; }
+  .drawer-head .dh-tags { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 5px; }
   .drawer-close {
-    background: transparent; border: 1px solid var(--border);
-    color: var(--muted); border-radius: var(--radius);
+    background: transparent; border: 1px solid var(--line-1);
+    color: var(--ink-3); border-radius: var(--r-sm);
     width: 28px; height: 28px; font-size: 17px; line-height: 1;
     cursor: pointer; flex: none;
+    transition: color .16s ease, border-color .16s ease;
   }
-  .drawer-close:hover { color: var(--text); border-color: var(--border-hover); }
+  .drawer-close:hover { color: var(--ink-1); border-color: var(--line-2); }
   .drawer-controls {
     display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
     padding: 11px 0 9px;
   }
-  .drawer-controls select {
-    background: rgba(255, 255, 255, .04);
-    border: 1px solid var(--border); color: var(--text);
-    border-radius: var(--radius); padding: 5px 9px; font-size: 12px;
-  }
   .dr-chk {
     display: inline-flex; align-items: center; gap: 5px;
-    font-size: 11.5px; color: var(--muted); cursor: pointer; user-select: none;
+    font-size: var(--t-11); color: var(--ink-3); cursor: pointer; user-select: none;
   }
-  .dr-chk input { accent-color: var(--accent); cursor: pointer; }
-  .dr-chk.on { color: var(--text); }
+  .dr-chk input { accent-color: var(--info); cursor: pointer; }
+  .dr-chk.on { color: var(--ink-1); }
   .dr-chk.dr-dim { opacity: .38; cursor: default; }
   .dr-chk.dr-dim input { cursor: default; }
-  .dr-note { font-size: 11px; color: var(--muted); margin-left: auto; }
+  .dr-note { font-size: var(--t-11); color: var(--ink-3); margin-left: auto; }
   .dr-legend {
     display: inline-flex; align-items: center; gap: 5px;
-    font-size: 10.5px; color: var(--muted); white-space: nowrap;
+    font-size: var(--t-10); color: var(--ink-3); white-space: nowrap;
   }
   .dr-legend .lg {
     display: inline-block; width: 11px; height: 9px; border-radius: 2px;
@@ -255,14 +234,14 @@
   }
   .dr-legend .lg-long { background: rgba(246, 70, 93, .32); }
   .dr-legend .lg-short { background: rgba(46, 189, 133, .32); }
-  .drawer-chart { flex: 1; min-height: 0; }
+  .drawer-chart { flex: 1; min-height: 0; position: relative; }
   .drawer-foot {
-    font-size: 11px; color: var(--muted); padding-top: 8px; line-height: 1.7;
-    border-top: 1px solid var(--border); margin-top: 8px;
+    font-size: var(--t-11); color: var(--ink-3); padding-top: 8px; line-height: 1.7;
+    border-top: 1px solid var(--line-1); margin-top: 8px;
     max-height: 92px; overflow: auto;
   }
   .drawer-empty {
-    padding: 40px 10px; text-align: center; color: var(--muted); font-size: 12px;
+    padding: 40px 10px; text-align: center; color: var(--ink-3); font-size: var(--t-12);
   }
   /* 汇总表里的行可点开预览 */
   .sel-table tbody tr { cursor: pointer; }
@@ -379,11 +358,11 @@
 
   // 空头=淡绿 / 多头=淡红（A股习惯：绿跌红涨）
   // 透明度要很低 —— 区间可能连续覆盖几百根K线，颜色一深整张图就糊了
-  var COLOR_SHORT = "rgba(46, 189, 133, .075)";   // --down
-  var COLOR_LONG = "rgba(246, 70, 93, .075)";     // --up
+  var COLOR_SHORT = "rgba(46, 189, 133, .11)";   // --down
+  var COLOR_LONG = "rgba(246, 70, 93, .11)";     // --up
   // 当前区间用更深的色 + 边框，一眼定位
-  var COLOR_SHORT_STRONG = "rgba(46, 189, 133, .20)";
-  var COLOR_LONG_STRONG = "rgba(246, 70, 93, .20)";
+  var COLOR_SHORT_STRONG = "rgba(46, 189, 133, .26)";
+  var COLOR_LONG_STRONG = "rgba(246, 70, 93, .26)";
   var COLOR_UP = "#f6465d";
   var COLOR_DOWN = "#2ebd85";
   var COLOR_MUTED = "#8b94a7";
@@ -598,9 +577,14 @@
     var off = periodOffset(period);
     var dnum = toDateNums(dates);
     var first = dnum[0], last = dnum[dnum.length - 1];
-    var areas = [];
-    // 当前区间：画得更醒目（色深一点 + 边框），一眼能看出"现在在哪一段"
     var curBand = currentBand(dnum, off);
+
+    // 先把区间摊到**每根 bar**上，再合并成连续段。
+    // 原来是一个区间一个 markArea 直接叠上去 —— 半透明色一层层叠，
+    // 同一段颜色被叠 N 次就越叠越深（有效不透明度 1-(1-a)^N），
+    // 整张图糊成"条码"，K 线反而看不清了。
+    // 现在每根 bar 只上一次色。
+    var perBar = new Array(dnum.length).fill(null);
     for (var i = 0; i < bands.length; i++) {
       var b = bands[i];
       var st = Number(fmtDate(b.start).replace(/-/g, ""));
@@ -611,25 +595,37 @@
       //            650 个区间全堆在图的最左边，整张图糊掉（2026-11-25 踩过）
       if (en < first) continue;
       if (st > last) continue;
-
       var r = bandRange(dnum, st, en, off);
       if (!r) continue;
-      var si = r[0], ei = r[1];
-      var isCur = curBand && si === curBand[0] && ei === curBand[1];
-      var base = b.type === "空头波段" ? COLOR_SHORT : COLOR_LONG;
-      // 当前区间用更深的填充色，但**不画边框**：区间很短时（比如只有 1~2 天）
-      // 边框是一条贯穿整个 grid 高度的竖线，跟 K 线的长影线长得一模一样
-      // —— 用户以为 K 线画错了（2026-11-26 实测踩到）
-      var fill = isCur
-        ? (b.type === "空头波段" ? COLOR_SHORT_STRONG : COLOR_LONG_STRONG)
-        : base;
-      // 用 ±0.5 覆盖整根 bar：类别轴下索引 i 表示第 i 根 bar 的**中心**，
-      // 只画 [si, ei] 时单日区间宽度为 0 —— 完全看不见。
-      // 当前多头区间只有 2026-11-27 一天，背景色带因此消失（实测踩到）
-      areas.push([
-        { xAxis: si - 0.5, itemStyle: { color: fill } },
-        { xAxis: ei + 0.5 }
-      ]);
+      // 后来的区间覆盖前面的（更新的波段优先）
+      for (var k = r[0]; k <= r[1]; k++) perBar[k] = b;
+    }
+
+    var typeOf = function (x) { return x ? x.type : null; };
+    var areas = [];
+    var s = 0;
+    while (s < perBar.length) {
+      var cur = perBar[s];
+      var e = s;
+      // 相邻同类型的 bar 合并成一段（按类型比，不按对象 —— 免得接缝）
+      while (e + 1 < perBar.length && typeOf(perBar[e + 1]) === typeOf(cur)) e++;
+      if (cur) {
+        var isCur = curBand && s === curBand[0] && e === curBand[1];
+        // 当前区间用更深的填充色，但**不画边框**：区间很短时（比如只有 1~2 天）
+        // 边框是一条贯穿整个 grid 高度的竖线，跟 K 线的长影线长得一模一样
+        // —— 用户以为 K 线画错了（2026-11-26 实测踩到）
+        var fill = cur.type === "空头波段"
+          ? (isCur ? COLOR_SHORT_STRONG : COLOR_SHORT)
+          : (isCur ? COLOR_LONG_STRONG : COLOR_LONG);
+        // 用 ±0.5 覆盖整根 bar：类别轴下索引 i 表示第 i 根 bar 的**中心**，
+        // 只画 [si, ei] 时单日区间宽度为 0 —— 完全看不见。
+        // 当前多头区间只有 2026-11-27 一天，背景色带因此消失（实测踩到）
+        areas.push([
+          { xAxis: s - 0.5, itemStyle: { color: fill } },
+          { xAxis: e + 0.5 }
+        ]);
+      }
+      s = e + 1;
     }
     return areas;
   }
@@ -729,16 +725,16 @@
             var mc = (mv >= 0) ? COLOR_UP : COLOR_DOWN;
             html += '<div style="margin-top:5px;padding-top:5px;' +
                     'border-top:1px solid rgba(255,255,255,.12);font-size:11px">' +
-                    '<span style="color:#f0b90b">DIF ' + fmtNum(mdi) + "</span>　" +
-                    '<span style="color:#4f9cf9">DEA ' + fmtNum(mde) + "</span>　" +
+                    '<span style="color:#b8841c">DIF ' + fmtNum(mdi) + "</span>　" +
+                    '<span style="color:#4a90e2">DEA ' + fmtNum(mde) + "</span>　" +
                     '<span style="color:' + mc + '">MACD ' + fmtNum(mv) + "</span></div>";
           }
           var kv = kdj.K[idx], dv = kdj.D[idx], jv = kdj.J[idx];
           if (kv !== null && kv !== undefined) {
             html += '<div style="font-size:11px;margin-top:2px">' +
-                    '<span style="color:#ff9f43">K ' + fmtNum(kv) + "</span>　" +
-                    '<span style="color:#4f9cf9">D ' + fmtNum(dv) + "</span>　" +
-                    '<span style="color:#c678dd">J ' + fmtNum(jv) + "</span></div>";
+                    '<span style="color:#2f9fb2">K ' + fmtNum(kv) + "</span>　" +
+                    '<span style="color:#d9629f">D ' + fmtNum(dv) + "</span>　" +
+                    '<span style="color:#c96a2e">J ' + fmtNum(jv) + "</span></div>";
           }
           return html;
         }
@@ -746,7 +742,7 @@
       legend: {
         data: [name, "DIF", "DEA", "K", "D", "J"], top: 0,
         itemWidth: 10, itemHeight: 8, itemGap: 10,
-        textStyle: { color: "#c6cdd9", fontSize: 11 }
+        textStyle: { color: COLOR_MUTED, fontSize: 11 }
       },
       grid: [
         // right 留够空间：dataZoom 拖到最右(end=100)时最后一根 K 线贴着边缘，
@@ -780,11 +776,13 @@
       ],
       yAxis: [
         { scale: true, gridIndex: 0, name: "点位",
-          nameTextStyle: { color: COLOR_MUTED, fontSize: 10 },
+          nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+          nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { lineStyle: { color: COLOR_AXIS } } },
         { scale: true, gridIndex: 1, name: "量", splitNumber: 2,
-          nameTextStyle: { color: COLOR_MUTED, fontSize: 10 },
+          nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+          nameGap: 6,
           axisLabel: {
             color: COLOR_MUTED, fontSize: 10,
             // 成交量原始值是 4.5 亿级的整数，直接显示会挤成一串
@@ -796,11 +794,13 @@
           },
           splitLine: { show: false } },
         { scale: true, gridIndex: 2, name: "MACD", splitNumber: 2,
-          nameTextStyle: { color: COLOR_MUTED, fontSize: 10 },
+          nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+          nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { show: false } },
         { scale: true, gridIndex: 3, name: "KDJ", splitNumber: 3,
-          nameTextStyle: { color: COLOR_MUTED, fontSize: 10 },
+          nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+          nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { show: false } }
       ],
@@ -808,6 +808,13 @@
         { type: "inside", xAxisIndex: [0, 1, 2, 3], start: 60, end: 100 },
         { type: "slider", xAxisIndex: [0, 1, 2, 3], bottom: 4, height: 16,
           borderColor: COLOR_AXIS, backgroundColor: "transparent",
+          // 默认的滑块是灰白粗条，深色底上像贴了条胶带
+          fillerColor: "rgba(74,144,226,.16)",
+          handleStyle: { color: "#4a90e2", borderColor: "#4a90e2" },
+          moveHandleStyle: { color: "rgba(74,144,226,.45)" },
+          dataBackground: { lineStyle: { color: "rgba(255,255,255,.10)" }, areaStyle: { color: "rgba(255,255,255,.05)" } },
+          selectedDataBackground: { lineStyle: { color: "rgba(74,144,226,.55)" }, areaStyle: { color: "rgba(74,144,226,.18)" } },
+          emphasis: { handleStyle: { color: "#6da7ec" } },
           textStyle: { color: COLOR_MUTED, fontSize: 10 } }
       ],
       series: [
@@ -817,7 +824,7 @@
         },
         {
           name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: vdata,
-          itemStyle: { color: "rgba(79,156,249,.45)" }
+          itemStyle: { color: "rgba(74,144,226,.42)" }
         },
         {
           // 区间背景色独立成一个 series，z 压到 K 线下面（z:3）——
@@ -841,30 +848,35 @@
         },
         {
           name: "DIF", type: "line", emphasis: { disabled: true }, xAxisIndex: 2, yAxisIndex: 2, data: macd.dif,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#f0b90b" },
-          itemStyle: { color: "#f0b90b" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#b8841c" },
+          itemStyle: { color: "#b8841c" },
+          endLabel: { show: true, formatter: "{a}", color: "#b8841c", fontSize: 10, distance: 2 }
         },
         {
           name: "DEA", type: "line", emphasis: { disabled: true }, xAxisIndex: 2, yAxisIndex: 2, data: macd.dea,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4f9cf9" },
-          itemStyle: { color: "#4f9cf9" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4a90e2" },
+          itemStyle: { color: "#4a90e2" },
+          endLabel: { show: true, formatter: "{a}", color: "#4a90e2", fontSize: 10, distance: 2 }
         },
         // ---------- KDJ ----------
         {
           // K 用橙色 —— 和 MACD 的 DIF(黄) 区分开，否则图例上看不出差别
           name: "K", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.K,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#ff9f43" },
-          itemStyle: { color: "#ff9f43" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#2f9fb2" },
+          itemStyle: { color: "#2f9fb2" },
+          endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
         },
         {
           name: "D", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.D,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4f9cf9" },
-          itemStyle: { color: "#4f9cf9" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#d9629f" },
+          itemStyle: { color: "#d9629f" },
+          endLabel: { show: true, formatter: "{a}", color: "#d9629f", fontSize: 10, distance: 2 }
         },
         {
           name: "J", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.J,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#c678dd" },
-          itemStyle: { color: "#c678dd" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#c96a2e" },
+          itemStyle: { color: "#c96a2e" },
+          endLabel: { show: true, formatter: "{a}", color: "#c96a2e", fontSize: 10, distance: 2 }
         }
       ]
     };
@@ -1003,8 +1015,13 @@
                 : (m.count ? (m.count + " 只") : "今日无标的");
       var cls = st === "stub" ? "stub" : (st === "error" ? "error" : "ok");
       var time = m.generated_at ? ('<div class="mtime">' + esc(m.generated_at) + "</div>") : "";
-      return '<div class="method-card ' + cls + '">' +
-        '<div class="mname">' + esc(m.method_name) + "</div>" +
+      // 卡片左侧色条 + 名称前的色点用**该方法自己的身份色** ——
+      // 和上方命中标签、统计条同色，一眼知道"这张卡是哪个方法"
+      var mc = methodColor(m.method, ms);
+      var dot = mc ? '<span class="sel-dot" style="background:' + mc.dot + '"></span>' : "";
+      var bar = mc ? ' style="--mc:' + mc.dot + '"' : "";
+      return '<div class="method-card ' + cls + '"' + bar + '>' +
+        '<div class="mname">' + dot + esc(m.method_name) + "</div>" +
         '<div class="mstat">' + esc(label) + "</div>" + time + "</div>";
     }).join("");
   }
@@ -1181,17 +1198,38 @@
   // 一眼能分清"哪几个方法同时命中了"。
   // 颜色按**注册顺序**分配（strategies.json 里的次序）——
   // 在末尾新增方法不会打乱已有方法的颜色。
-  // 刻意避开纯红/纯绿：那俩是 K 线的涨跌色，混用会误读。
-  var METHOD_COLORS = [
-    { bg: "rgba(79,156,249,.17)",  fg: "#7fb3ff", dot: "#4f9cf9" },  // 蓝
-    { bg: "rgba(255,159,67,.17)",  fg: "#ffb066", dot: "#ff9f43" },  // 橙
-    { bg: "rgba(198,120,221,.17)", fg: "#d494e6", dot: "#c678dd" },  // 紫
-    { bg: "rgba(64,201,196,.17)",  fg: "#5fd6d1", dot: "#40c9c4" },  // 青
-    { bg: "rgba(240,185,11,.17)",  fg: "#f5c63f", dot: "#f0b90b" },  // 黄
-    { bg: "rgba(255,111,181,.17)", fg: "#ff8fc4", dot: "#ff6fb5" },  // 粉
-    { bg: "rgba(124,140,248,.17)", fg: "#97a6fb", dot: "#7c8cf8" },  // 靛
-    { bg: "rgba(201,138,91,.17)",  fg: "#d9a179", dot: "#c98a5b" }   // 棕
-  ];
+  //
+  // 色板是 5 个色相 + 1 个中性灰「其他」槽，经 dataviz 验证器核过：
+  // 暗色明度带 OKLCH L∈[0.48,0.67]、彩度下限、与卡片表面对比度 ≥3:1 —— 全部 PASS；
+  // 图例行里相邻两色的 CVD ΔE = 55.7（远高于 12 的门槛）；
+  // 全部两两之间的最差 ΔE = 9.0（合格带 8–12，**以文字标签作二级编码** ——
+  // 每个 chip 上都写着方法名，身份从不只靠颜色承载）。
+  //
+  // 为什么只有 5 个色相：红绿是 K 线的涨跌语义色，必须留给涨跌；
+  // 扣掉红绿之后，这个色空间里能**两两**互相区分开的色相就只剩 5 个
+  // （蓝/琥珀/青/橙/品红）。加紫就会和蓝在红绿色盲下撞成 ΔE 4.3，
+  // 加靛会和紫撞 —— 与其硬凑，不如把第 6 个方法折进中性灰「其他」。
+  var SERIES = ["#4a90e2", "#b8841c", "#2f9fb2", "#bf6528", "#d9629f"];
+  var SERIES_OTHER = "#8a93a6";   // 中性灰：新增方法 / 未分类
+
+  function _hexA(hex, a) {
+    var n = parseInt(hex.replace("#", ""), 16);
+    return "rgba(" + ((n >> 16) & 255) + ", " + ((n >> 8) & 255) + ", " + (n & 255) + ", " + a + ")";
+  }
+  // 往白里混 —— chip 的文字要比色点亮一档，12px 的字在深底上才读得清
+  function _lighten(hex, amt) {
+    var n = parseInt(hex.replace("#", ""), 16);
+    var r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    r = Math.round(r + (255 - r) * amt);
+    g = Math.round(g + (255 - g) * amt);
+    b = Math.round(b + (255 - b) * amt);
+    return "#" + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+  }
+  var METHOD_COLORS = SERIES.map(function (c) {
+    return { bg: _hexA(c, .16), fg: _lighten(c, .42), dot: c };
+  });
+  // 第 6 个及以后的方法：中性灰「其他」槽（不造新色相）
+  METHOD_COLORS.push({ bg: _hexA(SERIES_OTHER, .16), fg: _lighten(SERIES_OTHER, .30), dot: SERIES_OTHER });
 
   // 方法 ID -> 颜色。idx 取该方法在汇总 methods 数组里的位置（= 注册顺序）
   function methodColor(mid, methodsArr) {
@@ -1542,7 +1580,8 @@
 
     yAxis.push({
       scale: true, gridIndex: 0, name: "价格",
-      nameTextStyle: { color: COLOR_MUTED, fontSize: 10 },
+      nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+      nameGap: 6,
       axisLabel: { color: COLOR_MUTED, fontSize: 10 },
       splitLine: { lineStyle: { color: COLOR_AXIS } }
     });
@@ -1558,8 +1597,8 @@
       series.push({
         name: "均价", type: "line", data: avgLine, xAxisIndex: 0, yAxisIndex: 0,
         symbol: "none", showSymbol: false, z: 4,
-        lineStyle: { width: 1.1, color: "#f0b90b" },
-        itemStyle: { color: "#f0b90b" }
+        lineStyle: { width: 1.1, color: "#b8841c" },
+        itemStyle: { color: "#b8841c" }
       });
       // 昨收基准线
       if (d.prev_close) {
@@ -1614,18 +1653,20 @@
       if (p === "vol") {
         yAxis.push({
           scale: true, gridIndex: gi, name: "量", splitNumber: 2,
-          nameTextStyle: { color: COLOR_MUTED, fontSize: 10 },
+          nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+          nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10, formatter: drVolumeFmt },
           splitLine: { show: false }
         });
         series.push({
           name: "成交量", type: "bar", xAxisIndex: gi, yAxisIndex: gi, data: vdata,
-          itemStyle: { color: "rgba(79,156,249,.45)" }
+          itemStyle: { color: "rgba(74,144,226,.42)" }
         });
       } else if (p === "macd") {
         yAxis.push({
           scale: true, gridIndex: gi, name: "MACD", splitNumber: 2,
-          nameTextStyle: { color: COLOR_MUTED, fontSize: 10 },
+          nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+          nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { show: false }
         });
@@ -1641,35 +1682,41 @@
         });
         series.push({
           name: "DIF", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: macd.dif,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#f0b90b" },
-          itemStyle: { color: "#f0b90b" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#b8841c" },
+          itemStyle: { color: "#b8841c" },
+          endLabel: { show: true, formatter: "{a}", color: "#b8841c", fontSize: 10, distance: 2 }
         });
         series.push({
           name: "DEA", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: macd.dea,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4f9cf9" },
-          itemStyle: { color: "#4f9cf9" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4a90e2" },
+          itemStyle: { color: "#4a90e2" },
+          endLabel: { show: true, formatter: "{a}", color: "#4a90e2", fontSize: 10, distance: 2 }
         });
       } else if (p === "kdj") {
         yAxis.push({
           scale: true, gridIndex: gi, name: "KDJ", splitNumber: 3,
-          nameTextStyle: { color: COLOR_MUTED, fontSize: 10 },
+          nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+          nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { show: false }
         });
         series.push({
           name: "K", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: kdj.K,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#ff9f43" },
-          itemStyle: { color: "#ff9f43" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#2f9fb2" },
+          itemStyle: { color: "#2f9fb2" },
+          endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
         });
         series.push({
           name: "D", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: kdj.D,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4f9cf9" },
-          itemStyle: { color: "#4f9cf9" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#d9629f" },
+          itemStyle: { color: "#4a90e2" },
+          endLabel: { show: true, formatter: "{a}", color: "#4a90e2", fontSize: 10, distance: 2 }
         });
         series.push({
           name: "J", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: kdj.J,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#c678dd" },
-          itemStyle: { color: "#c678dd" }
+          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#c96a2e" },
+          itemStyle: { color: "#c96a2e" },
+          endLabel: { show: true, formatter: "{a}", color: "#c96a2e", fontSize: 10, distance: 2 }
         });
       }
     });

@@ -6,40 +6,103 @@
 <title>量化终端</title>
 <link rel="stylesheet" href="common.css">
 <style>
+  .wrap { max-width: 1080px; padding-top: var(--s-7); gap: var(--s-5); }
+
+  /* ============ Hero ============ */
+  .hero { padding: var(--s-6) 0 var(--s-5); }
+  .hero-eyebrow {
+    font-size: var(--t-10); letter-spacing: .28em; text-transform: uppercase;
+    color: var(--ink-4); margin-bottom: var(--s-3);
+  }
+  .hero-title {
+    font-size: var(--t-28); font-weight: 680; letter-spacing: -.01em;
+    line-height: 1.25; margin: 0 0 var(--s-3);
+    color: var(--ink-1);
+  }
+  .hero-sub {
+    font-size: var(--t-13); color: var(--ink-3); line-height: 1.85;
+    max-width: 68ch; margin: 0;
+  }
+  .hero-rule {
+    height: 1px; margin-top: var(--s-6);
+    background: linear-gradient(to right, var(--line-2), transparent);
+  }
+
+  /* ============ 功能卡 ============ */
   .nav-grid {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-    gap: 14px; margin-top: 4px;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: var(--s-4);
   }
   .nav-card {
-    display: block; text-decoration: none; color: inherit;
-    background: var(--card); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 20px 22px;
+    display: flex; flex-direction: column;
+    text-decoration: none; color: inherit;
+    background: var(--surface-1);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius);
+    padding: var(--s-5);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03), var(--sh-2);
     transition: border-color .18s ease, background .18s ease, transform .18s ease;
   }
   .nav-card:hover {
-    border-color: var(--border-hover); background: var(--card-hover);
-    transform: translateY(-1px);
+    border-color: var(--line-2); background: var(--surface-2);
+    transform: translateY(-2px);
+  }
+  .nav-head { display: flex; align-items: center; gap: 11px; margin-bottom: var(--s-3); }
+  .nav-icon {
+    width: 34px; height: 34px; border-radius: 10px; flex: none;
+    display: grid; place-items: center;
+    font-size: var(--t-15); font-weight: 700;
+    border: 1px solid var(--line-1);
+  }
+  /* 两张卡各有自己的身份色，和页面里的分类色板一致 */
+  .nav-card.is-flow .nav-icon {
+    color: var(--up-ink); background: var(--up-wash); border-color: var(--up-line);
+  }
+  .nav-card.is-select .nav-icon {
+    color: var(--info-ink); background: var(--info-wash); border-color: var(--info-line);
   }
   .nav-title {
-    font-size: 15px; font-weight: 650; letter-spacing: .04em;
-    color: var(--text); margin-bottom: 8px;
-    display: flex; align-items: center; gap: 9px;
+    font-size: var(--t-15); font-weight: 650; letter-spacing: .03em;
+    color: var(--ink-1);
   }
-  .nav-title::before {
-    content: ""; width: 3px; height: 15px; border-radius: 2px;
-    background: var(--accent); flex: none;
-  }
-  .nav-desc { font-size: 12px; color: var(--muted); line-height: 1.65; }
   .nav-tag {
-    display: inline-block; margin-top: 12px; padding: 3px 9px;
-    border-radius: 999px; font-size: 10px; color: var(--muted);
-    border: 1px solid var(--border); background: rgba(255, 255, 255, .03);
+    display: inline-block; margin-left: auto; padding: 2px 9px;
+    border-radius: var(--r-pill); font-size: var(--t-10);
+    color: var(--ink-3); border: 1px solid var(--line-1);
+    background: rgba(255, 255, 255, .03);
+    white-space: nowrap;
   }
-  .wrap { padding: 22px 18px 40px; max-width: 1100px; margin: 0 auto; }
-  .sec-title {
-    font-size: 11px; color: var(--muted); letter-spacing: .16em;
-    text-transform: uppercase; margin: 10px 0 12px;
+  .nav-desc {
+    font-size: var(--t-12); color: var(--ink-3); line-height: 1.85;
+    margin-bottom: var(--s-4);
   }
+  .nav-list { list-style: none; margin: 0; padding: 0; }
+  .nav-list li {
+    position: relative; padding-left: 16px;
+    font-size: var(--t-11); color: var(--ink-4); line-height: 2;
+  }
+  .nav-list li::before {
+    content: ""; position: absolute; left: 2px; top: 9px;
+    width: 4px; height: 4px; border-radius: 50%;
+    background: var(--ink-4);
+  }
+  .nav-card.is-flow .nav-list li::before { background: var(--up); opacity: .7; }
+  .nav-card.is-select .nav-list li::before { background: var(--info); opacity: .7; }
+  .nav-go {
+    margin-top: var(--s-5); padding-top: var(--s-3);
+    border-top: 1px solid var(--line-1);
+    font-size: var(--t-11); color: var(--ink-3);
+    display: flex; align-items: center; gap: 6px;
+    transition: color .18s ease, gap .18s ease;
+  }
+  .nav-card:hover .nav-go { color: var(--ink-1); gap: 10px; }
+
+  .foot {
+    margin-top: var(--s-6); padding-top: var(--s-4);
+    border-top: 1px solid var(--line-1);
+    font-size: var(--t-11); color: var(--ink-4); line-height: 1.9;
+  }
+  .foot b { color: var(--ink-3); font-weight: 500; }
 </style>
 </head>
 <body>
@@ -55,24 +118,58 @@
 </header>
 
 <main class="wrap">
-  <div class="sec-title">二级页面</div>
+  <section class="hero">
+    <div class="hero-eyebrow">A-Share Flow &amp; Screening</div>
+    <h1 class="hero-title">A 股资金流实时看板<br>与多因子综合选股</h1>
+    <p class="hero-sub">
+      通达信 TdxQuant 实时行情 + 指南针 0AMV 活跃市值区间。盘中每 10 秒刷新资金流榜与异动告警，盘后自动回看日线快照。
+    </p>
+    <div class="hero-rule"></div>
+  </section>
+
+  <div class="sec-title">功能</div>
   <div class="nav-grid">
-    <a class="nav-card" href="/fund">
-      <div class="nav-title">A 股资金流实时看板</div>
-      <div class="nav-desc">
-        个股 / 行业 / 概念资金流 TOP 榜、大盘净流入趋势、实时异动监测。<br>
-        数据源：通达信 TdxQuant，失败时自动降级到 akshare。
+    <a class="nav-card is-flow" href="/fund">
+      <div class="nav-head">
+        <span class="nav-icon">流</span>
+        <span class="nav-title">A 股资金流实时看板</span>
+        <span class="nav-tag">/fund</span>
       </div>
-      <span class="nav-tag">资金流</span>
-    </a>
-    <a class="nav-card" href="/select">
-      <div class="nav-title">综合选股</div>
       <div class="nav-desc">
-        多因子综合筛选。各选股方法的结果汇总在这里，点任意一行可打开标的预览侧栏。<br>
-        顶部有开盘时间指示器（CN / 美股倒计时 + 时段色条）。
+        资金流的实时账本。看板上半屏是当天主力净流入的累计曲线与四张 KPI，
+        下半屏是个股、行业、概念三层榜单，点任意一行看个股分时。
       </div>
-      <span class="nav-tag">选股</span>
+      <ul class="nav-list">
+        <li>个股 / 行业 / 概念 三层 TOP 流入流出榜</li>
+        <li>盘中累计净流入趋势 · 近 6 日回看</li>
+        <li>实时异动监测：大单流入、涨停跌停、量能异动</li>
+        <li>个股分时 / K 线查询工具</li>
+      </ul>
+      <div class="nav-go">进入看板 <span>→</span></div>
     </a>
+
+    <a class="nav-card is-select" href="/select">
+      <div class="nav-head">
+        <span class="nav-icon">选</span>
+        <span class="nav-title">综合选股</span>
+        <span class="nav-tag">/select</span>
+      </div>
+      <div class="nav-desc">
+        多种战法的统一汇总台。同一只票被几个方法同时选中会排在前面，
+        点任意一行弹出侧栏，看它的 K 线、成交量、MACD、KDJ。
+      </div>
+      <ul class="nav-list">
+        <li>各选股方法结果汇总 · 按日期查看历史</li>
+        <li>大盘概览：指数 K 线 + 0AMV 多空区间背景</li>
+        <li>标的多周期预览：日 / 周 / 月 K 与分时</li>
+        <li>成交量、MACD、KDJ 三组指标叠加</li>
+      </ul>
+      <div class="nav-go">进入选股 <span>→</span></div>
+    </a>
+  </div>
+
+  <div class="foot">
+    <b>数据源</b>　通达信 TdxQuant（主）· akshare 同花顺接口（兜底）· 指南针 0AMV 活跃市值（多空区间）<br><b>运行时</b>　看板仅监听本机回环 127.0.0.1:8765；通达信客户端未登录时自动降级到 akshare，页面会明确标注数据来源。
   </div>
 </main>
 <script src="common.js"></script>

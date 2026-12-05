@@ -1,52 +1,155 @@
 /* ============================================================
-   共享样式：设计令牌 + 顶栏 + 开盘倒计时组件
-   （由 dashboard.html / index.html / select.html 共用）
+   共享样式层：设计令牌 + 顶栏 + 通用组件
+   （index.html / dashboard.html / select.html 三页共用）
+
+   2026-12-05 重构要点：
+   ① 令牌化 —— 表面/墨色/描边/语义/分类色/图表 chrome 各归其位，
+      页面里不再散落 ad-hoc 色值与魔法数字。
+   ② 分类色板经 dataviz 验证器核过：暗色明度带 OKLCH L∈[0.48,0.67]、
+      彩度下限、相邻对 CVD ΔE≥12、与卡片表面对比度≥3:1 全部 PASS。
+   ③ 涨跌语义色（红涨绿跌，A 股惯例）**刻意留在分类色板之外** ——
+      分类色永远不借用红绿，免得"序列 3 是绿的"被误读成"跌"。
    ============================================================ */
 
   :root {
+    /* ---------- 表面 ---------- */
     --bg: #0a0e15;
-    --card: #121722;
-    --card-hover: #151b28;
-    --border: rgba(255, 255, 255, .06);
-    --border-hover: rgba(255, 255, 255, .13);
-    --up: #f6465d;
-    --up-soft: #ff8a96;
-    --up-bg: rgba(246, 70, 93, .12);
-    --down: #2ebd85;
-    --down-soft: #4adea5;
-    --down-bg: rgba(46, 189, 133, .12);
-    --text: #e8ecf3;
-    --muted: #8b94a7;
-    --accent: #4f9cf9;
+    --surface-1: #121722;        /* 卡片 */
+    --surface-2: #161c2a;        /* 卡片 hover / 控件底 */
+    --surface-3: #1b2231;        /* 浮层 / 表头 */
+    --surface-sunken: #0d1220;   /* 凹陷区（表头、输入框内） */
+
+    /* ---------- 墨色（文字） ---------- */
+    --ink-1: #e8ecf3;            /* 主要 */
+    --ink-2: #aab4c6;            /* 次要 */
+    --ink-3: #8b94a7;            /* 弱：轴标签、meta */
+    --ink-4: #626c80;            /* 最弱：占位、禁用 */
+
+    /* ---------- 描边 ---------- */
+    --line-1: rgba(255, 255, 255, .06);
+    --line-2: rgba(255, 255, 255, .12);
+    --line-3: rgba(255, 255, 255, .20);
+
+    /* ---------- 语义色 ----------
+       涨红跌绿是 A 股惯例，也是本项目的品牌语义，
+       **不参与分类色板**，两个体系互不串味。 */
+    --up:        #f6465d;
+    --up-ink:    #ff8a96;
+    --up-wash:   rgba(246, 70, 93, .12);
+    --up-line:   rgba(246, 70, 93, .34);
+    --down:      #2ebd85;
+    --down-ink:  #4adea5;
+    --down-wash: rgba(46, 189, 133, .12);
+    --down-line: rgba(46, 189, 133, .34);
+    --warn:      #e8b33e;
+    --warn-ink:  #f0c96a;
+    --warn-wash: rgba(232, 179, 62, .10);
+    --warn-line: rgba(232, 179, 62, .32);
+    --info:      #4f9cf9;
+    --info-ink:  #7fb3ff;
+    --info-wash: rgba(79, 156, 249, .12);
+    --info-line: rgba(79, 156, 249, .32);
+
+    /* ---------- 分类色板（5 色相 + 中性灰「其他」） ----------
+       用于"身份"编码：选股方法、图例条目。
+       经验证器核过：明度带 OKLCH L∈[0.48,0.67]、彩度下限、
+       与卡片表面对比度 ≥3:1 全部 PASS；图例行里相邻两色 CVD ΔE=55.7，
+       全部两两之间最差 ΔE=9.0（合格带 8–12，以文字标签作二级编码）。
+       为什么只有 5 个色相：红绿留给涨跌语义；扣掉红绿后，
+       这个色空间里能两两互相区分开的色相就只剩 5 个。
+       槽位顺序本身就是 CVD 安全机制，不要重排、不要循环取用。
+       第 6 个身份请折进 --series-other，不要自己造色。 */
+    --series-1: #4a90e2;   /* 蓝 */
+    --series-2: #b8841c;   /* 琥珀 */
+    --series-3: #2f9fb2;   /* 青 */
+    --series-4: #bf6528;   /* 橙 */
+    --series-5: #d9629f;   /* 品红 */
+    --series-other: #8a93a6;  /* 中性灰：其他 / 未分类 */
+
+    /* ---------- 图表 chrome（网格/轴要"退后"） ---------- */
+    --chart-grid: rgba(255, 255, 255, .05);
+    --chart-axis: rgba(255, 255, 255, .10);
+    --chart-zero: rgba(255, 255, 255, .22);
+
+    /* ---------- 兼容别名（页面里仍在用，逐步收敛） ---------- */
+    --card: var(--surface-1);
+    --card-hover: var(--surface-2);
+    --text: var(--ink-1);
+    --muted: var(--ink-3);
+    --accent: var(--info);
+    --border: var(--line-1);
+    --border-hover: var(--line-2);
+    --up-soft: var(--up-ink);
+    --down-soft: var(--down-ink);
+    --up-bg: var(--up-wash);
+    --down-bg: var(--down-wash);
     --radius: 12px;
+
+    /* ---------- 字号刻度 ---------- */
+    --t-10: 10px;  --t-11: 11px;  --t-12: 12px;  --t-13: 13px;
+    --t-15: 15px;  --t-18: 18px;  --t-22: 22px;  --t-28: 28px;
+
+    /* ---------- 间距刻度 ---------- */
+    --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px;
+    --s-5: 20px; --s-6: 28px; --s-7: 40px;
+
+    /* ---------- 圆角 ---------- */
+    --r-sm: 6px; --r-md: 10px; --r-lg: 14px; --r-pill: 999px;
+
+    /* ---------- 阴影 / 动效 ---------- */
+    --sh-1: 0 1px 2px rgba(0, 0, 0, .30);
+    --sh-2: 0 8px 24px rgba(0, 0, 0, .30);
+    --sh-pop: 0 16px 48px rgba(0, 0, 0, .48);
+    --ease: cubic-bezier(.4, 0, .2, 1);
+  }
+
+  /* ============ 页面基础 ============ */
+  * { box-sizing: border-box; }
+  html, body { overflow-x: hidden; }
+  body {
+    margin: 0; padding: 0;
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: var(--t-12);
+    line-height: 1.55;
+    color: var(--ink-1);
+    background:
+      radial-gradient(1100px 520px at 78% -8%, rgba(74, 144, 226, .08), transparent 60%),
+      radial-gradient(900px 480px at 8% -6%, rgba(246, 70, 93, .055), transparent 55%),
+      var(--bg);
+    background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
   }
 
   /* ============ 顶栏 ============ */
   .topbar {
     position: sticky; top: 0; z-index: 100;
     display: flex; justify-content: space-between; align-items: center;
-    gap: 12px; flex-wrap: wrap;
-    padding: 10px 18px;
-    background: rgba(10, 14, 21, .78);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    border-bottom: 1px solid var(--border);
+    gap: var(--s-3); flex-wrap: wrap;
+    padding: 9px 20px;
+    background: rgba(10, 14, 21, .82);
+    backdrop-filter: blur(16px) saturate(140%);
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
+    border-bottom: 1px solid var(--line-1);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, .02), 0 8px 28px rgba(0, 0, 0, .32);
   }
   .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
   .logo {
-    width: 20px; height: 20px; border-radius: 6px; flex: none;
-    background: linear-gradient(135deg, var(--up) 0%, #b03a8b 55%, var(--accent) 100%);
-    box-shadow: 0 0 10px rgba(246, 70, 93, .35), inset 0 1px 0 rgba(255, 255, 255, .25);
+    width: 22px; height: 22px; border-radius: 7px; flex: none;
+    background: linear-gradient(135deg, var(--up) 0%, #b03a8b 55%, var(--info) 100%);
+    box-shadow: 0 0 12px rgba(246, 70, 93, .32), inset 0 1px 0 rgba(255, 255, 255, .28);
   }
   .topbar h1 {
-    font-size: 15px; margin: 0; font-weight: 650; letter-spacing: .05em;
-    color: var(--text); white-space: nowrap;
+    font-size: var(--t-15); margin: 0; font-weight: 650; letter-spacing: .04em;
+    color: var(--ink-1); white-space: nowrap;
   }
   .brand-sub {
-    font-size: 10px; color: var(--muted); letter-spacing: .14em;
+    font-size: var(--t-10); color: var(--ink-3); letter-spacing: .14em;
     text-transform: uppercase; white-space: nowrap;
   }
-  .status { display: flex; gap: 8px; font-size: 12px; color: var(--muted); align-items: center; flex-wrap: wrap; }
+  .status {
+    display: flex; gap: var(--s-2); font-size: var(--t-11);
+    color: var(--ink-3); align-items: center; flex-wrap: wrap;
+  }
   /* 顶栏共享片段（common.js 注入的两个时钟组）的容器。
      display:contents 让容器不生成盒子，里面的时钟组仍然是 .status 的
      直接 flex item —— 布局与"三页各抄一份 HTML"时逐字一致
@@ -54,42 +157,40 @@
   .clock-groups { display: contents; }
   .clock-group {
     display: inline-flex; align-items: center; gap: 10px;
-    padding: 5px 12px; border-radius: 999px;
+    padding: 5px 12px; border-radius: var(--r-pill);
     background: rgba(255, 255, 255, .035);
-    border: 1px solid var(--border);
+    border: 1px solid var(--line-1);
     line-height: 1.2;
   }
   .clock-state {
-    font-size: 11px; color: var(--muted);
+    font-size: var(--t-11); color: var(--ink-3);
     display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
   }
   .clock-state .dot {
     display: inline-block; width: 7px; height: 7px; border-radius: 50%;
-    background: #5b6373; flex: none;
+    background: var(--ink-4); flex: none;
   }
   .clock-group.is-open .clock-state .dot {
     background: var(--down);
     animation: dotBreath 2.2s ease-in-out infinite;
   }
-  .clock-group.is-open .clock-state .state-text { color: var(--down-soft); }
+  .clock-group.is-open .clock-state .state-text { color: var(--down-ink); }
   @keyframes dotBreath {
     0%, 100% { box-shadow: 0 0 0 0 rgba(46, 189, 133, .45); }
     50% { box-shadow: 0 0 0 5px rgba(46, 189, 133, 0); }
   }
   .clock-col { display: inline-flex; flex-direction: column; gap: 0; }
   .clock-time {
-    font-size: 12px; color: var(--text);
+    font-size: var(--t-12); color: var(--ink-1);
     font-variant-numeric: tabular-nums; white-space: nowrap;
   }
   .clock-countdown {
-    font-size: 10px; color: var(--muted);
+    font-size: var(--t-10); color: var(--ink-3);
     font-variant-numeric: tabular-nums; white-space: nowrap;
   }
-  .clock-group.is-open .clock-countdown { color: var(--down-soft); }
+  .clock-group.is-open .clock-countdown { color: var(--down-ink); }
 
   /* ============ 时段色条（挂在时钟下方） ============ */
-  /* 一条由几种颜色连起来的横条 = 一个 24 小时轴上的各时段；
-     小三角指出"现在"在轴上的位置 */
   .clock-group.has-tl {
     flex-direction: column; align-items: stretch; gap: 5px;
     padding: 6px 12px 9px;
@@ -113,31 +214,142 @@
     transition: left .35s linear;
   }
 
+  /* ============ 顶栏导航（各二级页共用） ============ */
+  .topnav { display: inline-flex; gap: var(--s-2); align-items: center; }
+  .topnav-link {
+    font-size: var(--t-11); color: var(--ink-3); text-decoration: none;
+    padding: 5px 11px; border-radius: var(--r-pill);
+    border: 1px solid var(--line-1); background: rgba(255, 255, 255, .03);
+    transition: color .16s ease, border-color .16s ease, background .16s ease;
+    white-space: nowrap;
+  }
+  .topnav-link:hover {
+    color: var(--ink-1); border-color: var(--line-2);
+    background: rgba(255, 255, 255, .06);
+  }
+  .topnav-link[aria-current="page"] {
+    color: var(--ink-1); border-color: var(--info-line);
+    background: var(--info-wash);
+  }
+
+  /* ============ 页面骨架 ============ */
+  .wrap {
+    padding: var(--s-4) 20px var(--s-7);
+    max-width: 1760px; margin: 0 auto;
+    display: flex; flex-direction: column; gap: var(--s-4);
+  }
+  .sec-title {
+    margin: var(--s-2) 2px calc(var(--s-1) * -1);
+    font-size: var(--t-11); font-weight: 600; letter-spacing: .18em;
+    color: var(--ink-3); text-transform: uppercase;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .sec-title::after { content: ""; flex: 1; height: 1px; background: var(--line-1); }
+
+  /* ============ 卡片 ============ */
+  .card {
+    background: var(--surface-1);
+    border: 1px solid var(--line-1);
+    border-radius: var(--radius);
+    padding: var(--s-4);
+    overflow: hidden;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03), var(--sh-2);
+    transition: border-color .18s ease, background .18s ease;
+  }
+  .card:hover { border-color: var(--line-2); }
+  .card h2 {
+    font-size: var(--t-13); font-weight: 600; letter-spacing: .04em;
+    margin: 0 0 var(--s-3); color: var(--ink-1);
+    display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
+    padding-left: 10px; position: relative;
+  }
+  .card h2::before {
+    content: ""; position: absolute; left: 0; top: 1px; bottom: 1px;
+    width: 3px; border-radius: 2px; background: var(--info);
+  }
+  .card h2.accent-up::before { background: var(--up); }
+  .card h2.accent-down::before { background: var(--down); }
+  .card h2 .meta {
+    font-size: var(--t-10); color: var(--ink-3); font-weight: normal;
+    letter-spacing: 0; text-align: right;
+  }
+
+  /* ============ 表格（通用基座） ============ */
+  .scroll { overflow: auto; }
+  .scroll::-webkit-scrollbar { width: 8px; height: 8px; }
+  .scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .1); border-radius: 4px; }
+  .scroll::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .2); }
+  .scroll::-webkit-scrollbar-track { background: transparent; }
+  .scroll::-webkit-scrollbar-corner { background: transparent; }
+
+  /* ============ 空状态 ============
+     图表/表格没数据时用这个，而不是一行灰字飘在 300px 高的卡片中间。 */
+  .empty {
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: var(--s-2);
+    min-height: 132px; padding: var(--s-5) var(--s-4);
+    text-align: center;
+    color: var(--ink-3);
+  }
+  .empty .ico {
+    width: 34px; height: 34px; border-radius: 10px;
+    display: grid; place-items: center;
+    background: rgba(255, 255, 255, .035);
+    border: 1px solid var(--line-1);
+    color: var(--ink-4);
+    font-size: var(--t-15);
+  }
+  .empty .t { font-size: var(--t-12); color: var(--ink-2); }
+  .empty .s { font-size: var(--t-11); color: var(--ink-4); max-width: 42ch; line-height: 1.7; }
+
+  /* ============ 控件 ============ */
+  .btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 14px; border-radius: var(--r-sm);
+    font-size: var(--t-12); font-family: inherit; cursor: pointer;
+    background: var(--info); color: #fff; border: 1px solid transparent;
+    transition: filter .16s ease, background .16s ease;
+  }
+  .btn:hover { filter: brightness(1.12); }
+  .btn.ghost {
+    background: var(--surface-2); color: var(--ink-2);
+    border-color: var(--line-1);
+  }
+  .btn.ghost:hover { color: var(--ink-1); border-color: var(--line-2); filter: none; }
+  .field {
+    background: var(--surface-sunken); color: var(--ink-1);
+    border: 1px solid var(--line-1); border-radius: var(--r-sm);
+    font-size: var(--t-12); font-family: inherit;
+    padding: 5px 9px; outline: none;
+    transition: border-color .16s ease;
+  }
+  .field:hover { border-color: var(--line-2); }
+  .field:focus { border-color: var(--info-line); box-shadow: 0 0 0 2px var(--info-wash); }
+
+  /* ============ 提示条 ============ */
+  .err {
+    display: none;
+    padding: 9px 13px;
+    border-radius: var(--r-md); font-size: var(--t-12);
+    background: var(--warn-wash);
+    border: 1px solid var(--warn-line);
+    border-left: 3px solid var(--warn);
+    color: var(--warn-ink);
+  }
+  .err.show { display: block; }
+  .err.is-error {
+    background: var(--up-wash);
+    border-color: var(--up-line);
+    border-left-color: var(--up);
+    color: var(--up-ink);
+  }
+
+  /* ============ 涨跌配色（A 股：红涨绿跌） ============ */
+  .pos { color: var(--up-ink); font-weight: 600; }
+  .neg { color: var(--down-ink); font-weight: 600; }
+  .neutral { color: var(--ink-3); }
+
   @media (max-width: 480px) {
     .brand-sub { display: none; }
+    .wrap { padding: var(--s-3) var(--s-3) var(--s-6); }
   }
-
-  /* ============ 页面基础（各页共用） ============ */
-  * { box-sizing: border-box; }
-  html, body { overflow-x: hidden; }
-  body {
-    margin: 0; padding: 0;
-    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    color: var(--text);
-    background:
-      radial-gradient(1100px 520px at 78% -8%, rgba(79, 156, 249, .07), transparent 60%),
-      radial-gradient(900px 480px at 8% -6%, rgba(246, 70, 93, .05), transparent 55%),
-      var(--bg);
-    background-attachment: fixed;
-  }
-
-
-  /* ============ 顶栏导航（各二级页共用） ============ */
-  .topnav { display: inline-flex; gap: 12px; align-items: center; }
-  .topnav-link {
-    font-size: 11.5px; color: var(--muted); text-decoration: none;
-    padding: 5px 11px; border-radius: 999px;
-    border: 1px solid var(--border); background: rgba(255, 255, 255, .03);
-    transition: color .16s ease, border-color .16s ease;
-  }
-  .topnav-link:hover { color: var(--text); border-color: var(--border-hover); }

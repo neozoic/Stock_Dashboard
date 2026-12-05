@@ -8,249 +8,205 @@
 <script src="./echarts.min.js"></script>
 <script src="./mock_data.js"></script>
 <style>
+  /* ============ 页面专属样式 ============
+     通用件（.card / .sec-title / .scroll / .pos .neg / .err / .btn / .field
+     / .empty）已在 common.css 里定义，这里只留本页独有的。 */
 
   .next-pill {
     display: inline-flex; align-items: center; gap: 5px;
-    padding: 7px 12px; border-radius: 999px;
-    background: rgba(79, 156, 249, .08);
-    border: 1px solid rgba(79, 156, 249, .22);
-    font-size: 11px; color: var(--muted); white-space: nowrap;
+    padding: 6px 12px; border-radius: var(--r-pill);
+    background: var(--info-wash);
+    border: 1px solid var(--info-line);
+    font-size: var(--t-11); color: var(--ink-3); white-space: nowrap;
   }
   .next-pill b {
-    color: var(--accent); font-weight: 600;
+    color: var(--info-ink); font-weight: 600;
     font-variant-numeric: tabular-nums;
   }
 
-  /* ============ 页面骨架:分区 ============ */
-  .wrap {
-    padding: 14px 18px 26px; max-width: 1760px; margin: 0 auto;
-    display: flex; flex-direction: column; gap: 14px;
-  }
-  .sec-title {
-    margin: 8px 2px -4px;
-    font-size: 11px; font-weight: 600; letter-spacing: .18em;
-    color: var(--muted); text-transform: uppercase;
-    display: flex; align-items: center; gap: 10px;
-  }
-  .sec-title::after { content: ""; flex: 1; height: 1px; background: var(--border); }
+  /* ============ 总览：KPI 行 + 主趋势图 ============ */
+  .hero { display: flex; flex-direction: column; gap: var(--s-4); }
 
-  /* ============ 错误 / 提示横幅 ============ */
-  .err {
-    display: none;
-    padding: 8px 12px;
-    border-radius: 8px; font-size: 12px;
-    background: rgba(232, 179, 62, .07);
-    border: 1px solid rgba(232, 179, 62, .25);
-    border-left: 3px solid #e8b33e;
-    color: #e8c877;
-  }
-  .err.show { display: block; }
-  .err.is-error {
-    background: rgba(246, 70, 93, .08);
-    border-color: rgba(246, 70, 93, .28);
-    border-left-color: var(--up);
-    color: #ffb3bd;
-  }
-
-  /* ============ 总览区:KPI + 大盘趋势 ============ */
-  .hero { display: grid; grid-template-columns: 1fr; gap: 14px; }
-  .hero .kpi-row { margin-bottom: 0; }
-  @media (min-width: 1200px) {
-    .hero { grid-template-columns: 400px 1fr; }
-    .hero .kpi-row { grid-template-columns: repeat(2, 1fr); }
-    .hero-market { min-height: 240px; }
-  }
+  /* KPI 横排一行 —— 原来的 2×2 挤在 400px 侧栏里，
+     「-408.53 亿」这种值被压得换行，主趋势图反而空着一大块 */
   .kpi-row {
-    display: grid; gap: 12px; margin-bottom: 0;
-    grid-template-columns: repeat(4, 1fr);
+    display: grid; gap: var(--s-3);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .kpi {
-    background: var(--card);
-    border: 1px solid var(--border);
+    position: relative;
+    background: var(--surface-1);
+    border: 1px solid var(--line-1);
     border-radius: var(--radius);
-    padding: 12px 16px;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03), 0 6px 18px rgba(0, 0, 0, .22);
+    padding: 13px 16px 14px;
+    overflow: hidden;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03), var(--sh-2);
     transition: border-color .18s ease, transform .18s ease;
     min-width: 0;
   }
-  .kpi:hover { border-color: var(--border-hover); transform: translateY(-1px); }
-  .kpi-label {
-    font-size: 11px; color: var(--muted); letter-spacing: .08em;
-    margin-bottom: 6px; white-space: nowrap;
+  /* 顶部一道极细的语义色 —— KPI 的身份靠它区分，正文不抢戏 */
+  .kpi::before {
+    content: ""; position: absolute; inset: 0 0 auto 0; height: 2px;
+    background: var(--ink-4); opacity: .5;
   }
+  .kpi.is-up::before { background: var(--up); opacity: .9; }
+  .kpi.is-down::before { background: var(--down); opacity: .9; }
+  .kpi.is-flat::before { background: var(--ink-4); opacity: .35; }
+  .kpi:hover { border-color: var(--line-2); transform: translateY(-1px); }
+  .kpi-label {
+    font-size: var(--t-11); color: var(--ink-3); letter-spacing: .06em;
+    margin-bottom: 7px; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  /* 大号独立数字用比例数字：tabular-nums 会让 121 这类数字在大字号下显得松散
+     （dataviz 规范：tabular 只留给需要竖向对齐的表格列与轴刻度） */
   .kpi-value {
-    font-size: 22px; font-weight: 700; letter-spacing: .01em;
-    font-variant-numeric: tabular-nums; line-height: 1.15;
+    font-size: var(--t-22); font-weight: 680; letter-spacing: -.01em;
+    line-height: 1.12; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .kpi-value.small { font-size: var(--t-15); font-weight: 600; color: var(--ink-1); }
+  .kpi-sub {
+    font-size: var(--t-10); color: var(--ink-4); margin-top: 6px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
-  .kpi-value.small { font-size: 15px; font-weight: 600; color: var(--text); }
-  .kpi-sub { font-size: 10px; color: var(--muted); margin-top: 5px; opacity: .8; }
 
-  /* ============ 榜单区 / 趋势区布局 ============ */
-  .dual-row { display: grid; grid-template-columns: 1fr; gap: 14px; }
+  /* ============ 榜单 / 趋势 布局 ============
+     榜单最多 2 列：个股榜每侧 4 列（名称/涨幅/流入/净额），
+     三张榜挤在一行时每张卡只剩 ~460px —— 8 列要塞进去，
+     代码和金额被折成两行（"6005/19"、"18.27/亿"）。
+     现在个股榜独占整行，行业与概念并排，各得 ~700px。 */
+  .dual-row { display: grid; grid-template-columns: 1fr; gap: var(--s-4); }
   @media (min-width: 900px) {
     .dual-row { grid-template-columns: repeat(2, 1fr); }
-    .dual-row .card:last-child { grid-column: 1 / -1; }
+    .dual-row .card-wide { grid-column: 1 / -1; }
   }
-  @media (min-width: 1400px) {
-    .dual-row { grid-template-columns: repeat(3, 1fr); }
-    .dual-row .card:last-child { grid-column: auto; }
-  }
-  .trend-pair { display: grid; grid-template-columns: 1fr; gap: 14px; }
+  .trend-pair { display: grid; grid-template-columns: 1fr; gap: var(--s-4); }
   @media (min-width: 1400px) {
     .trend-pair { grid-template-columns: repeat(2, 1fr); }
   }
-  @media (max-width: 1100px) {
-    .kpi-row { grid-template-columns: repeat(2, 1fr); }
-  }
-  @media (max-width: 480px) {
-    .wrap { padding: 10px 10px 20px; }
-    .kpi-row { grid-template-columns: repeat(2, 1fr); gap: 8px; }
-    .kpi { padding: 10px 12px; }
-    .kpi-value { font-size: 18px; }
-  }
 
-  /* ============ 卡片 ============ */
-  .card {
-    background: var(--card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 14px 16px;
-    overflow: hidden;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .03), 0 6px 18px rgba(0, 0, 0, .22);
-    transition: border-color .18s ease, background .18s ease;
-  }
-  .card:hover { border-color: var(--border-hover); }
-  .card h2 {
-    font-size: 13px; font-weight: 600; letter-spacing: .05em;
-    margin: 0 0 10px 0; color: var(--text);
-    display: flex; justify-content: space-between; align-items: baseline; gap: 10px;
-    padding-left: 10px; position: relative;
-  }
-  .card h2::before {
-    content: ""; position: absolute; left: 0; top: 2px; bottom: 2px;
-    width: 3px; border-radius: 2px; background: var(--accent);
-  }
-  .card h2.accent-up::before { background: var(--up); }
-  .card h2.accent-down::before { background: var(--down); }
-  .card h2 .meta {
-    font-size: 10px; color: var(--muted); font-weight: normal;
-    letter-spacing: 0; text-align: right;
-  }
-  /* 图表口径说明：说明这张图"算的是什么"，避免把不同语义的曲线当成一回事 */
-  .chart .hint {
-    font-size: 10.5px; color: var(--muted); font-weight: normal;
-    letter-spacing: 0; margin: -6px 0 8px 10px; line-height: 1.5;
-  }
-  .chart .hint b { color: var(--text); font-weight: 600; }
-  .card.chart { height: 320px; display: flex; flex-direction: column; }
-  .card.chart > div { flex: 1; min-height: 0; }
+  /* ============ 图表容器 ============ */
+  .card.chart { display: flex; flex-direction: column; height: 320px; }
+  .card.chart > .chart-box { flex: 1; min-height: 0; }
   .card.chart.card-tall { height: 520px; }
-  .card.minute { height: 430px; }
+  .card.minute { height: 430px; display: flex; flex-direction: column; }
   .card.minute > .minute-controls { flex: 0 0 auto; }
-
-  /* 图表容器高度统一走类,不再用内联样式 */
-  .chart-box { width: 100%; }
+  .chart-box { width: 100%; position: relative; }
   .chart-box.h-trend { height: 280px; }
   .chart-box.h-daily { height: 230px; }
   .scroll-h250 { max-height: 250px; }
   .scroll-h380 { max-height: 380px; }
+  /* 空状态浮在图表容器上，不吃鼠标事件 */
+  .chart-box .empty { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
 
-  .minute-controls {
-    display: flex; gap: 8px; align-items: center; margin-bottom: 8px; flex-wrap: wrap;
+  .chart .hint {
+    font-size: var(--t-10); color: var(--ink-4); font-weight: normal;
+    letter-spacing: 0; margin: -6px 0 10px 10px; line-height: 1.6;
   }
-  .minute-controls input, .minute-controls select {
-    background: var(--bg); color: var(--text);
-    border: 1px solid var(--border); border-radius: 6px;
-    font-size: 12px; padding: 5px 8px; outline: none;
+  .chart .hint b { color: var(--ink-2); font-weight: 600; }
+
+  /* ============ 分时查询控件 ============ */
+  .minute-controls {
+    display: flex; gap: var(--s-2); align-items: center;
+    margin-bottom: var(--s-2); flex-wrap: wrap;
   }
   .minute-controls input { width: 130px; text-transform: uppercase; }
-  .minute-controls input:focus, .minute-controls select:focus { border-color: var(--accent); }
-  .minute-controls button {
-    background: var(--accent); color: #fff; border: none; border-radius: 6px;
-    font-size: 12px; padding: 6px 14px; cursor: pointer;
-  }
-  .minute-controls button:hover { filter: brightness(1.15); }
-  .minute-controls .minute-msg { font-size: 11px; color: var(--muted); }
-
-  /* ============ 涨跌配色(A 股:红涨绿跌) ============ */
-  .pos { color: var(--up); font-weight: 600; }
-  .neg { color: var(--down); font-weight: 600; }
-  .neutral { color: var(--muted); }
+  .minute-controls .minute-msg { font-size: var(--t-11); color: var(--ink-3); }
 
   /* ============ 表格 ============ */
-  .scroll { overflow: auto; }
-  .scroll::-webkit-scrollbar { width: 8px; height: 8px; }
-  .scroll::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, .1); border-radius: 4px; }
-  .scroll::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, .2); }
-  .scroll::-webkit-scrollbar-track { background: transparent; }
-  .scroll::-webkit-scrollbar-corner { background: transparent; }
-
-  table.dash { width: 100%; border-collapse: collapse; font-size: 12px; }
+  table.dash { width: 100%; border-collapse: collapse; font-size: var(--t-12); }
   table.dash thead th {
-    text-align: left; padding: 6px 8px;
-    font-size: 10px; font-weight: 500; letter-spacing: .06em; color: var(--muted);
-    border-bottom: 1px solid var(--border);
+    text-align: left; padding: 7px 8px;
+    font-size: var(--t-10); font-weight: 500; letter-spacing: .06em;
+    color: var(--ink-3); border-bottom: 1px solid var(--line-1);
     position: sticky; top: 0; z-index: 2;
-    background: var(--card);
+    background: var(--surface-3);
     white-space: nowrap;
   }
   table.dash tbody td {
-    padding: 5px 8px; height: 30px;
+    padding: 6px 8px; height: 32px;
     border-bottom: 1px solid rgba(255, 255, 255, .035);
   }
   table.dash tbody tr:nth-child(even) td { background-color: rgba(255, 255, 255, .016); }
-  table.dash tbody tr:hover td { background-color: rgba(255, 255, 255, .028); }
+  table.dash tbody tr:hover td { background-color: rgba(255, 255, 255, .03); }
   table.dash tbody tr:last-child td { border-bottom: 0; }
   table.dash .rank { width: 34px; }
-  table.dash .num { text-align: right; font-variant-numeric: tabular-nums; }
-  table.dash td.net { font-size: 13px; font-weight: 700; }
+  table.dash .num {
+    text-align: right; font-variant-numeric: tabular-nums;
+    white-space: nowrap;   /* "52.43亿" 不能被折成两行 */
+  }
+  table.dash td.net {
+    font-size: var(--t-13); font-weight: 700;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
   table.dash td.empty, table.dash td.empty:hover {
-    text-align: center; color: var(--muted);
-    padding: 30px 0; background: transparent;
+    text-align: center; color: var(--ink-4);
+    padding: 30px 0; background: transparent; white-space: nowrap;
   }
+  /* 代码/名称不许换行 —— 原来 002594 比亚迪 被挤成两行，表格节奏全乱 */
+  table.dash td.code, table.dash td.name { white-space: nowrap; }
+  table.dash td.code { font-variant-numeric: tabular-nums; color: var(--ink-3); }
+  table.dash td.name { color: var(--ink-1); }
   .rank-badge {
-    display: inline-block; min-width: 17px; height: 17px; line-height: 17px;
-    text-align: center; border-radius: 5px;
-    font-size: 10px; font-weight: 600;
-    background: rgba(255, 255, 255, .05); color: var(--muted);
-    margin-right: 4px; vertical-align: 1px;
+    display: inline-block; min-width: 18px; height: 18px; line-height: 18px;
+    text-align: center; border-radius: var(--r-sm);
+    font-size: var(--t-10); font-weight: 600;
+    background: rgba(255, 255, 255, .05); color: var(--ink-3);
+    margin-right: 5px; vertical-align: 1px;
   }
-  .rank-badge.r1 { background: rgba(240, 185, 11, .18); color: #f0b90b; }
+  .rank-badge.r1 { background: rgba(224, 168, 52, .20); color: #f0b83f; }
   .rank-badge.r2 { background: rgba(192, 200, 212, .14); color: #c0c8d4; }
   .rank-badge.r3 { background: rgba(205, 127, 50, .16); color: #cd8f52; }
 
   table.dash.dual { table-layout: fixed; }
-  table.dash.dual td, table.dash.dual th { padding: 5px 6px; }
-  table.dash.dual td.net { font-size: 13px; font-weight: 700; }
-  table.dash.dual thead th.left { border-right: 1px solid rgba(255, 255, 255, .08); }
-  table.dash.dual td.left { border-right: 1px solid rgba(255, 255, 255, .06); }
-  table.dash.dual thead tr.col-row th.left { background: var(--up-bg); }
-  table.dash.dual thead tr.col-row th.right { background: var(--down-bg); }
+  table.dash.dual td, table.dash.dual th { padding: 6px 7px; }
+  table.dash.dual td.net { font-size: var(--t-13); font-weight: 700; }
+  table.dash.dual thead th.left { border-right: 1px solid var(--line-2); }
+  table.dash.dual td.left { border-right: 1px solid var(--line-1); }
+  table.dash.dual thead tr.col-row th.left { background: var(--up-wash); }
+  table.dash.dual thead tr.col-row th.right { background: var(--down-wash); }
   table.dash.dual .subhead th {
     text-align: center !important;
-    font-size: 11px; font-weight: 600; letter-spacing: .08em;
-    padding: 5px 8px;
-    background: #0d1220;
+    font-size: var(--t-11); font-weight: 600; letter-spacing: .08em;
+    padding: 6px 8px;
+    background: var(--surface-sunken);
   }
-  table.dash.dual .subhead th.left { color: var(--up-soft); }
-  table.dash.dual .subhead th.right { color: var(--down-soft); }
+  table.dash.dual .subhead th.left { color: var(--up-ink); }
+  table.dash.dual .subhead th.right { color: var(--down-ink); }
 
-  .sub-name { color: var(--muted); font-size: 10px; }
-  .name-cell { min-width: 0; }
+  .sub-name {
+    color: var(--ink-3); font-size: var(--t-10);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .name-cell { min-width: 0; overflow: hidden; }
   .name-cell .n1 {
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 
-  .daily-tables { display: grid; grid-template-columns: 1fr; gap: 14px; margin-top: 14px; }
+  .daily-tables {
+    display: grid; grid-template-columns: 1fr; gap: var(--s-4);
+    margin-top: var(--s-3);
+  }
   @media (min-width: 800px) { .daily-tables { grid-template-columns: 1fr 1fr; } }
-  .daily-tables h3 { font-size: 11px; font-weight: 600; letter-spacing: .06em; margin: 0 0 6px 0; }
-  .daily-tables h3.in { color: var(--up-soft); }
-  .daily-tables h3.out { color: var(--down-soft); }
+  .daily-tables h3 {
+    font-size: var(--t-11); font-weight: 600; letter-spacing: .06em;
+    margin: 0 0 var(--s-1) 0;
+  }
+  .daily-tables h3.in { color: var(--up-ink); }
+  .daily-tables h3.out { color: var(--down-ink); }
 
   /* ============ 更新淡入 ============ */
   @keyframes flashIn { from { opacity: .55; } to { opacity: 1; } }
   .flash { animation: flashIn .4s ease; }
+
+  @media (max-width: 1100px) {
+    .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 480px) {
+    .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s-2); }
+    .kpi { padding: 11px 12px; }
+    .kpi-value { font-size: var(--t-18); }
+  }
 </style>
 <link rel="stylesheet" href="common.css">
 </head>
@@ -277,22 +233,22 @@
 <div class="sec-title">总览</div>
 <section class="hero">
   <div class="kpi-row">
-    <div class="kpi">
+    <div class="kpi is-flat" id="kpi-card-market">
       <div class="kpi-label">大盘净流入</div>
       <div class="kpi-value neutral" id="kpi-market">--</div>
       <div class="kpi-sub">行业 TOP 合计 · 实时累计</div>
     </div>
-    <div class="kpi">
+    <div class="kpi is-flat" id="kpi-card-inflow">
       <div class="kpi-label">个股流入 TOP 合计</div>
       <div class="kpi-value neutral" id="kpi-inflow">--</div>
       <div class="kpi-sub">当日净流入榜单净额合计</div>
     </div>
-    <div class="kpi">
+    <div class="kpi is-flat" id="kpi-card-outflow">
       <div class="kpi-label">个股流出 TOP 合计</div>
       <div class="kpi-value neutral" id="kpi-outflow">--</div>
       <div class="kpi-sub">当日净流出榜单净额合计</div>
     </div>
-    <div class="kpi">
+    <div class="kpi is-flat">
       <div class="kpi-label">数据日期 / 来源</div>
       <div class="kpi-value small" id="kpi-source">--</div>
       <div class="kpi-sub">live = 实时 · snapshot = 日线快照</div>
@@ -307,7 +263,7 @@
 
 <div class="sec-title">榜单</div>
 <div class="dual-row">
-  <div class="card">
+  <div class="card card-wide">
     <h2 class="accent-up">个股资金 TOP 流入 vs 流出 <span class="meta" id="stock-top-meta">左侧 0 条 vs 右侧 0 条</span></h2>
     <div class="scroll scroll-h380">
       <table id="stock_dual" class="dash dual"></table>
@@ -408,20 +364,37 @@ const _setChartOption = (chart, opt) => {
     chart.setOption(opt, true);
     chart.__built = true;
   }
+  // 有数据了就把空状态块撤掉（占位时 series 为空，不会误清）
+  if (opt.series && opt.series.length) _clearEmpty(chart);
 };
 
-const COLORS = [
-  "#f6465d", "#4f9cf9", "#e8b33e", "#a371f7", "#2ebd85",
-  "#56d4dd", "#ff9f5a", "#f778ba", "#7ee787", "#ff8a96",
-  "#c98bff", "#5ac8fa", "#ffd60a", "#66e3a3", "#ff6b81",
-  "#8ea1ff", "#d4a017", "#40c4b6", "#e879f9", "#94a3b8",
-];
-
+// ── 图表配色 ──────────────────────────────────────────────
+// 语义色与分类色**分属两个体系**，互不串味：
+//   涨跌（红涨绿跌）是 A 股惯例，也是这个看板的品牌语义；
+//   分类色板（--series-*）是"身份"编码，只给真正需要区分身份的场合用。
+// 原来这里是一张 20 色的手挑表，配到第 9 条就开始循环 ——
+// 20 条线谁是谁根本看不出来，颜色只剩噪声。
+//
+// 现在趋势图**按净额符号着色**：净流入的线是红的，净流出的是绿的。
+// 红绿本来就是这页的语言（KPI、榜单、表格都在用），
+// 于是"哪些线在吸金、哪些线在失血"一眼可辨，颜色终于承载了信息。
 const COLOR_UP = "#f6465d";
 const COLOR_DOWN = "#2ebd85";
 const COLOR_MUTED = "#8b94a7";
-const AXIS_LINE = "rgba(255, 255, 255, .08)";
-const SPLIT_LINE = "rgba(255, 255, 255, .055)";
+const COLOR_NEUTRAL = "#626c80";
+const AXIS_LINE = "rgba(255, 255, 255, .10)";
+const SPLIT_LINE = "rgba(255, 255, 255, .05)";
+const ZERO_LINE = "rgba(255, 255, 255, .22)";
+// 分类色板见 common.css 的 --series-*。本页的趋势图**不用**它 ——
+// 20 条线按净额符号着色（红=流入/绿=流出），颜色表达的是方向不是身份。
+
+// 单色相序数色阶（TOP 榜的"排名"编码用）：
+// 原来是红→粉→橙→黄→紫的彩虹渐变 —— 多色相"强度"色阶是反模式，
+// 中间那段紫既不像红也不像黄，读不出"更强"。
+// 现在同一色相内按明度分级，越靠前（排名越靠上）越亮。
+// 两阶都过了验证器：单色相、明度单调、相邻 ΔL ≥ 0.06、暗端与卡片表面对比 ≥ 2:1。
+const RAMP_IN = ["#ff8b98", "#e96a76", "#d14e5d", "#b93a4b", "#a02939"];
+const RAMP_OUT = ["#5fd6a2", "#35b184", "#24996d", "#178056", "#0d6743"];
 
 function hexA(hex, a) {
   const h = String(hex).replace("#", "");
@@ -486,11 +459,14 @@ function rankBadge(i) {
 }
 
 // 净额单元格:按列内最大绝对值生成右锚内联条形(红=流入/正,绿=流出/负)
+// 数据端做一小段渐隐 —— 原来是一刀切的硬边，看着像"高亮块"而不是"条"。
 function netBarStyle(v, maxAbs) {
   const n = toNumber(v);
-  const pct = Math.min(100, maxAbs > 0 ? (Math.abs(n) / maxAbs) * 96 : 0);
-  const c = n > 0 ? "rgba(246, 70, 93, .17)" : n < 0 ? "rgba(46, 189, 133, .17)" : "rgba(139, 148, 167, .1)";
-  return `background-image:linear-gradient(to left, ${c} ${pct}%, rgba(0, 0, 0, 0) ${pct}%);`;
+  const pct = Math.min(100, maxAbs > 0 ? (Math.abs(n) / maxAbs) * 94 : 0);
+  const c = n > 0 ? "rgba(246, 70, 93, .16)" : n < 0 ? "rgba(46, 189, 133, .16)" : "rgba(139, 148, 167, .1)";
+  if (pct <= 0) return "";
+  const fade = Math.min(10, pct * 0.5);
+  return `background-image:linear-gradient(to left, ${c} 0%, ${c} calc(${pct}% - ${fade}px), rgba(0,0,0,0) ${pct}%);`;
 }
 
 function maxAbsNet(rows) {
@@ -507,18 +483,29 @@ function renderDualStockTable(tbody, topRows, botRows) {
   const maxL = maxAbsNet(topRows);
   const maxR = maxAbsNet(botRows);
 
-  let html = '<thead>';
+  // 列宽必须用 <colgroup> 指定：table-layout:fixed 下**只有首行**的宽度提示生效，
+  // 而首行是 colspan 的分组表头 —— 把 width 写在第二行的 th 上会被忽略，
+  // 结果是列宽平均分，净额列的「18.27亿」被裁掉尾巴。
+  let html = '<colgroup>';
+  html += '<col><col style="width:58px">';
+  if (hasInflow) html += '<col style="width:82px">';
+  html += '<col style="width:98px">';
+  html += '<col><col style="width:58px">';
+  if (hasOutflow) html += '<col style="width:82px">';
+  html += '<col style="width:98px">';
+  html += '</colgroup>';
+  html += '<thead>';
   html += `<tr class="subhead"><th colspan="${leftCols}" class="left">净流入 TOP ${topRows ? topRows.length : 0}</th>`
         + `<th colspan="${rightCols}" class="right">净流出 TOP ${botRows ? botRows.length : 0}</th></tr>`;
   html += '<tr class="col-row">';
   html += '<th class="left" style="text-align:left">名称</th>';
-  html += '<th class="left num" style="width:52px">涨幅%</th>';
-  if (hasInflow) html += '<th class="left num" style="width:68px">流入</th>';
-  html += '<th class="left num" style="width:78px">净额</th>';
+  html += '<th class="left num">涨幅%</th>';
+  if (hasInflow) html += '<th class="left num">流入</th>';
+  html += '<th class="left num">净额</th>';
   html += '<th class="right" style="text-align:left">名称</th>';
-  html += '<th class="right num" style="width:52px">涨幅%</th>';
-  if (hasOutflow) html += '<th class="right num" style="width:68px">流出</th>';
-  html += '<th class="right num" style="width:82px">净额</th>';
+  html += '<th class="right num">涨幅%</th>';
+  if (hasOutflow) html += '<th class="right num">流出</th>';
+  html += '<th class="right num">净额</th>';
   html += '</tr></thead><tbody>';
 
   const maxRows = Math.max((topRows || []).length, (botRows || []).length);
@@ -571,15 +558,20 @@ function renderDualIndustryTable(tbody, topRows, botRows, kind) {
   const labelKey = kind;
   const maxL = maxAbsNet(topRows);
   const maxR = maxAbsNet(botRows);
-  let html = '<thead>';
+  // 同 renderDualStockTable：列宽走 <colgroup>（fixed 布局只认首行的宽度提示）
+  let html = '<colgroup>';
+  html += '<col><col style="width:66px"><col style="width:104px">';
+  html += '<col><col style="width:66px"><col style="width:104px">';
+  html += '</colgroup>';
+  html += '<thead>';
   html += `<tr class="subhead"><th colspan="3" class="left">${labelKey}净流入 TOP ${topRows ? topRows.length : 0}</th>`
         + `<th colspan="3" class="right">${labelKey}净流出 TOP ${botRows ? botRows.length : 0}</th></tr>`;
   html += '<tr class="col-row">';
   html += `<th class="left" style="text-align:left">${labelKey}</th>`;
-  html += '<th class="left num" style="width:52px">涨幅%</th>';
-  html += '<th class="left num" style="width:78px">净额</th>';
+  html += '<th class="left num">涨幅%</th>';
+  html += '<th class="left num">净额</th>';
   html += `<th class="right" style="text-align:left">${labelKey}</th>`;
-  html += '<th class="right num" style="width:52px">涨幅%</th>';
+  html += '<th class="right num">涨幅%</th>';
   html += '<th class="right num" style="width:82px">净额</th>';
   html += '</tr></thead><tbody>';
 
@@ -682,10 +674,12 @@ function buildSeries(data, nameMap, timestamps) {
   const orderedKeys = Object.keys(nameMap).length > 0
     ? Object.keys(nameMap).filter(k => data[k] !== undefined)
     : Object.keys(data);
+  // 午休分界（11:30 = 交易分钟 120）。实线细发丝 —— 虚线在深色底上
+  // 会被读成"阈值/预测"，而它只是时间轴上的一个断点。
   const MARK_LINE = {
     silent: true,
     symbol: "none",
-    lineStyle: { color: COLOR_MUTED, type: "dashed", width: 1 },
+    lineStyle: { color: "rgba(255,255,255,.14)", type: "solid", width: 1 },
     data: [
       { xAxis: 120, label: { show: true, position: "end", color: COLOR_MUTED, fontSize: 9, formatter: "午休" } },
     ],
@@ -693,30 +687,34 @@ function buildSeries(data, nameMap, timestamps) {
   const result = orderedKeys.map((key, i) => {
     const name = nameMap[key] || key;
     const values = data[key] || [];
-    const lineColor = COLORS[i % COLORS.length];
     const points = [];
     timestamps.forEach((t, idx) => {
       const x = toTradingMin(t);
       if (x === null) return;          // 盘前/盘后/超出交易窗口 —— 丢弃
       const v = values[idx];
-      points.push({
-        name: t,
-        value: [x, v],
-        itemStyle: { color: v > 0 ? COLOR_UP : v < 0 ? COLOR_DOWN : COLOR_MUTED },
-      });
+      points.push({ name: t, value: [x, v] });
     });
+    // 线色 = 该序列**最新值**的符号：净流入=红，净流出=绿，零=中性灰。
+    // 20 条线不再靠 20 种颜色硬撑 —— 颜色表达的是"吸金 / 失血"，
+    // 身份交给图例、tooltip 与端点标注。
+    let lastVal = 0;
+    for (let k = points.length - 1; k >= 0; k--) {
+      const v = points[k].value[1];
+      if (v != null && !isNaN(v)) { lastVal = v; break; }
+    }
+    const lineColor = lastVal > 0 ? COLOR_UP : lastVal < 0 ? COLOR_DOWN : COLOR_NEUTRAL;
     return {
       name,
       type: "line",
       smooth: true,
       showSymbol: false,
-      lineStyle: { width: 1.8 },
+      lineStyle: { width: 1.8, color: lineColor },
       itemStyle: { color: lineColor },
       areaStyle: {
         color: {
           type: "linear", x: 0, y: 0, x2: 0, y2: 1,
           colorStops: [
-            { offset: 0, color: hexA(lineColor, 0.1) },
+            { offset: 0, color: hexA(lineColor, .10) },
             { offset: 1, color: hexA(lineColor, 0) },
           ],
         },
@@ -828,16 +826,40 @@ const CHART_CURSOR_OPT = {
   },
 };
 
-// 空状态占位：把坐标轴也藏掉，只留一句说明。
-// （原来的占位只设 title，坐标轴还在 —— 看起来像"有坐标轴无曲线"）
-function chartPlaceholder(chart, text) {
+// ── 空状态 ──────────────────────────────────────────────
+// 原来只有一句灰字飘在 300px 高的卡片正中间，下面全是大片空白 ——
+// 看起来像"页面坏了"，而不是"现在没有数据"。
+// 现在：坐标轴藏掉 + 叠一个居中的空状态块（图标 / 主文案 / 副文案）。
+// 空状态块是 DOM（不是 ECharts title），才能做出层次。
+function _emptyEl(chart) {
+  const dom = chart.getDom();
+  let el = dom.querySelector(".empty");
+  if (!el) {
+    el = document.createElement("div");
+    el.className = "empty";
+    dom.appendChild(el);
+  }
+  return el;
+}
+
+function _clearEmpty(chart) {
+  const dom = chart.getDom();
+  const el = dom.querySelector(".empty");
+  if (el) el.remove();
+}
+
+function chartPlaceholder(chart, text, sub) {
   _setChartOption(chart, {
-    title: { text: text, left: "center", top: "middle",
-      textStyle: { color: COLOR_MUTED, fontSize: 13 } },
+    title: { text: "", left: "center", top: "middle" },
     xAxis: { show: false },
     yAxis: { show: false },
     series: [],
   });
+  const el = _emptyEl(chart);
+  el.innerHTML =
+    '<div class="ico">◷</div>' +
+    '<div class="t">' + escapeHtml(text) + '</div>' +
+    (sub ? '<div class="s">' + escapeHtml(sub) + '</div>' : '');
 }
 
 // 这批时间点里有没有"画得出来"的数据。
@@ -997,6 +1019,18 @@ function kpiCls(v) {
   return v > 0 ? "pos" : v < 0 ? "neg" : "neutral";
 }
 
+// KPI 卡片顶部那道细色条：跟着数值方向走（红涨绿跌）。
+// 只靠数字本身的颜色还不够 —— 视线扫过一排卡片时，
+// 细色条是第一个被读到的信号。
+function kpiTone(cardId, v) {
+  const card = document.getElementById(cardId);
+  if (!card) return;
+  const cls = (v === null || v === undefined || isNaN(v)) ? "is-flat"
+            : v > 0 ? "is-up" : v < 0 ? "is-down" : "is-flat";
+  card.classList.remove("is-up", "is-down", "is-flat");
+  card.classList.add(cls);
+}
+
 function updateKpis(d, source, dataDate) {
   const hasIn = (d.stock_top || []).length > 0;
   const hasOut = (d.stock_bottom || []).length > 0;
@@ -1008,10 +1042,12 @@ function updateKpis(d, source, dataDate) {
   if (inEl) {
     inEl.textContent = hasIn ? fmtYi(inSum) : "--";
     inEl.className = "kpi-value " + (hasIn ? kpiCls(inSum) : "neutral");
+    kpiTone("kpi-card-inflow", hasIn ? inSum : null);
   }
   if (outEl) {
     outEl.textContent = hasOut ? fmtYi(outSum) : "--";
     outEl.className = "kpi-value " + (hasOut ? kpiCls(outSum) : "neutral");
+    kpiTone("kpi-card-outflow", hasOut ? outSum : null);
   }
   if (srcEl) {
     srcEl.textContent = (dataDate || "--") + " · " + (source === "live" ? "实时" : "日线快照");
@@ -1026,10 +1062,12 @@ function updateMarketKpi(marketNet) {
   if (marketNet === null || marketNet === undefined || isNaN(marketNet)) {
     el.textContent = "--";
     el.className = "kpi-value neutral";
+    kpiTone("kpi-card-market", null);
     return;
   }
   el.textContent = fmtYi(marketNet);
   el.className = "kpi-value " + kpiCls(marketNet);
+  kpiTone("kpi-card-market", marketNet);
 }
 
 let countdown = 10;
@@ -1188,11 +1226,13 @@ function renderDailyTopChart(d) {
     nonNullCount(b.data) - nonNullCount(a.data)
   ).slice(0, 30);
 
-  const PALETTE_IN = ["#f6465d", "#ff8a96", "#ff9472", "#ffb380", "#ffc1a3", "#ff9f5a", "#e8b33e", "#a371f7"];
-  const PALETTE_OUT = ["#2ebd85", "#4adea5", "#56d4dd", "#3fb950", "#2da44e", "#1a7f37", "#116329", "#0f5132"];
-  const series = sorted.map((s, idx) => {
-    const palette = s.isInflow ? PALETTE_IN : PALETTE_OUT;
-    const color = palette[idx % palette.length];
+  // 色阶是"族内排名"的编码：净流入族和净流出族各排各的。
+  // （原来直接用合并列表的下标，两族的色阶会串位 —— 流出族全落在色阶末端。）
+  const _rank = { in: 0, out: 0 };
+  const series = sorted.map((s) => {
+    const palette = s.isInflow ? RAMP_IN : RAMP_OUT;
+    const r = s.isInflow ? _rank.in++ : _rank.out++;
+    const color = palette[Math.min(r, palette.length - 1)];
     return {
       name: s.name,
       type: "line",
@@ -1371,16 +1411,12 @@ function setMinuteMsg(text, isErr) {
   el.style.color = isErr ? COLOR_UP : "";
 }
 
-function minutePlaceholder(text) {
+function minutePlaceholder(text, sub) {
   // 注意：这里把坐标轴藏了，而后续 renderMinuteChart 走的是 **merge** 模式 ——
   // merge 不会删除"上一版有、这一版没写"的键，所以 yAxis[0].show=false 会
   // **永久残留**，导致分钟线图的"价格"轴再也不显示（前端审查 P1）。
   // 因此 renderMinuteChart 里必须显式写回 show:true（见下）。
-  _setChartOption(charts.minute, {
-    title: { text, left: "center", top: "middle",
-      textStyle: { color: COLOR_MUTED, fontSize: 13 } },
-    xAxis: { show: false }, yAxis: { show: false }, series: [],
-  });
+  chartPlaceholder(charts.minute, text, sub);
 }
 
 function renderMinuteChart(payload) {
