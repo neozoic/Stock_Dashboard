@@ -1016,7 +1016,13 @@ _MARKET_FLOW_MAX_AGE = 240
 # 一次拉几千只会把锁占住 ~80s，告警扫描插不进来
 # （2026-11-23 01:00 实测：告警被饿死 → 健康缓存 fail → 交易时段重启看板）。
 # 宁可这一轮少几只，下一轮再补。
+# ⚠️ 这个上限**只在告警扫描也在拉的时候**才生效 —— 否则（盘后/周末只有
+# 看板在拉）榜单会按残缺市场算，排名是错的。判断见 _SHARED_PULLER_WINDOW。
 _MARKET_FLOW_MAX_PULL = 800
+# 用多宽的窗判断"**别人**（告警扫描）是不是也在拉共享缓存"。
+# 取 180s：告警扫描盘中每 ~60s 刷一轮，180s 内一定有大批条目是新鲜的；
+# 而非交易时段它根本不跑，缓存里不会有新鲜条目。
+_SHARED_PULLER_WINDOW = 180
 
 
 def _get_full_market_data():
@@ -1048,14 +1054,17 @@ def _get_full_market_data():
             codes, max_age=_MARKET_FLOW_MAX_AGE)
         flows = list(hits.values())
         if stale:
-            # 缓存全冷（刚启动）→ 一次拉全，和以前的做法一样；
-            # 缓存是热的、只有一部分过期 → 只补拉一小批，
-            # 免得在 TQ 优先锁里一待就是 80s，把告警扫描饿死
-            # （告警扫描自己也在拉全市场并写进同一份缓存，下一轮就补齐了）。
-            cache_stats = tdx_client.market_flow_cache_stats()
-            cold = cache_stats.get("total", 0) == 0
-            if not cold and len(stale) > _MARKET_FLOW_MAX_PULL:
-                logger.info("全市场缓存过期 %d 只，本轮只补拉前 %d 只（其余下轮）",
+            # 补拉上限只在**别人也在拉**时才生效 ——
+            # 共享缓存里有 180s 内刷过的条目 = 告警扫描正在跑，它会把这批
+            # 也刷掉，看板没必要自己抢 TQ 锁全拉一遍。
+            # 反过来（缓存整体都过期 = 只有看板在拉）时必须一次拉全，
+            # 否则榜单会按**残缺的市场**算，排名直接是错的
+            # （2026-12-05 实测踩到：非交易时段告警扫描不跑，
+            #   看板每轮只拉 800/5226，板块聚合接着报"缺 4426 只"）。
+            stats = tdx_client.market_flow_cache_stats(fresh_age=_SHARED_PULLER_WINDOW)
+            someone_else = stats.get("fresh", 0) > 0
+            if someone_else and len(stale) > _MARKET_FLOW_MAX_PULL:
+                logger.info("全市场缓存过期 %d 只，告警扫描正在刷新，本轮只补拉前 %d 只",
                             len(stale), _MARKET_FLOW_MAX_PULL)
                 stale = stale[:_MARKET_FLOW_MAX_PULL]
             pulled = tdx_client.batch_fund_flow(stale, max_workers=4, timeout=240)
@@ -1170,7 +1179,10 @@ def fetch_sector_aggregate_tdx(prefix_filter=None, top_n=15, max_sectors=500):
             for f in hits.values():
                 flow_by_code[f["code"]] = f
             if stale:
-                if len(stale) > _MARKET_FLOW_MAX_PULL:
+                # 同上：上限只在告警扫描也在拉时才生效，
+                # 否则（只有看板在拉）必须补齐，否则板块聚合按残缺数据算
+                stats = tdx_client.market_flow_cache_stats(fresh_age=_SHARED_PULLER_WINDOW)
+                if stats.get("fresh", 0) > 0 and len(stale) > _MARKET_FLOW_MAX_PULL:
                     stale = stale[:_MARKET_FLOW_MAX_PULL]
                 extra = tdx_client.batch_fund_flow(stale, max_workers=4, timeout=90)
                 tdx_client.market_flow_cache_put(extra)

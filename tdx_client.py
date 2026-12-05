@@ -1295,17 +1295,24 @@ def market_flow_cache_put(flows) -> int:
     return n
 
 
-def market_flow_cache_stats() -> Dict:
-    """共享缓存状态（给 /api/health 看）。"""
+def market_flow_cache_stats(fresh_age: float = MARKET_FLOW_TTL) -> Dict:
+    """共享缓存状态（给 /api/health 看）。
+
+    `fresh_age` 是判定"新鲜"的时间窗，默认 60s（告警侧的新鲜期）。
+    调用方可以用更宽的窗判断"**别人**是不是也在拉"——
+    例如看板用 180s 的窗：只要告警扫描在跑，缓存里就会有大量 180s 内刷过的条目，
+    看板据此判断自己不必抢 TQ 锁全拉一遍。
+    """
     with _MARKET_FLOW_LOCK:
         now = time.time()
         total = len(_MARKET_FLOW_TS)
         ages = [now - t for t in _MARKET_FLOW_TS.values()]
-    fresh = sum(1 for a in ages if a < MARKET_FLOW_TTL)
+    fresh = sum(1 for a in ages if a < fresh_age)
     return {
         "total": total,
         "fresh": fresh,
         "stale": total - fresh,
+        "fresh_age": fresh_age,
         "oldest_sec": round(max(ages), 1) if ages else None,
     }
 
