@@ -124,7 +124,12 @@ def run_b1(ctx):
 
 
 def run_b2(ctx):
-    """B2 战法 —— 通达信公式「砖型图选股」。"""
+    """B2 战法 —— 对应哪个通达信公式**待用户指定**。
+
+    用户已明确纠正：B2 **不是**「砖型图选股」（那是搬砖战法 run_brick）。
+    strategies.json 里 b2 的 formula 留空，_is_stub() 会先判成 stub，
+    所以这个函数目前不会被调用；公式补上之前别在这里写死归属。
+    """
     return _tdx_formula_method(ctx, "b2")
 
 

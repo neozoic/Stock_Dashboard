@@ -12,28 +12,47 @@ concurrency:
 
 jobs:
   test:
-    name: 语法检查
+    name: 语法检查 + 时钟回归
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
       - name: Python 语法检查
         run: |
-          for f in *.py tools/*.py; do
+          # tools/selection/ 下是最近改动最频繁的选股子系统，
+          # 原来只查 *.py tools/*.py，整个漏掉了
+          for f in *.py tools/*.py tools/selection/*.py; do
             python -m py_compile "$f" || exit 1
           done
           echo "✓ 全部 Python 文件语法通过"
 
       - name: JS 语法检查
         run: |
-          for f in mock_data.js; do
+          # clock.js 是开盘指示器的全部逻辑（23/5 制度、时段色条），
+          # 原来 CI 恰恰只检查了默认关闭的 mock_data.js
+          for f in clock.js mock_data.js tools/test_clock.js; do
             node --check "$f" || exit 1
           done
           echo "✓ JS 语法通过"
+
+      - name: 时段逻辑回归测试
+        run: |
+          # 纯桩 DOM + 固定时钟，不依赖服务、不依赖通达信，CI 里能直接跑。
+          # 23/5 制度下"夜盘属于下一个交易日""周五没有夜盘"这些边界
+          # 光看页面是看不出来的。
+          node tools/test_clock.js
 
       - name: 确认没有凭证入库
         run: |
@@ -42,7 +61,13 @@ jobs:
             echo "❌ 检测到 .env 被跟踪"
             exit 1
           fi
-          echo "✓ 无 .env 被跟踪"
+          # 私钥/证书类文件也一并拦掉 —— auto_sync 用的是 git add -A，
+          # 任何新出现的 *.pem / *.key 都会在 5 分钟内被推进公开仓库
+          if git ls-files | grep -E '\.(pem|key|p12|pfx)$|(^|/)id_rsa$' | grep -q .; then
+            echo "❌ 检测到私钥/证书文件被跟踪"
+            exit 1
+          fi
+          echo "✓ 无凭证文件被跟踪"
 
       - name: 确认模板里没有真密钥
         run: |

@@ -76,12 +76,25 @@ def main() -> int:
         print("\n  服务不可用，后续用例跳过。")
         return 1
     health = json.loads(body.decode("utf-8", "replace"))
-    check("/api/health 含 tdx_health", "tdx_health" in health, f"tdx_health={health.get('tdx_health')}")
+    # tdx_health 只在 tdx_client 可用时才有（后端 `if TDX_OK:` 才写这个键）。
+    # 原来无条件断言它存在 —— 结果"通达信不可用、看板降级运行"这个**最需要
+    # 被验证**的状态反而判 FAIL。改成按 tdx_client_available 分支。
+    if health.get("tdx_client_available"):
+        check("/api/health 含 tdx_health（通达信可用）",
+              "tdx_health" in health, f"tdx_health={health.get('tdx_health')}")
+        check("/api/health 的 tdx_health_error 只在真的出错时出现",
+              ("tdx_health_error" in health) == bool(health.get("tdx_health_error")))
+    else:
+        check("通达信不可用时 /api/health 不谎报 tdx_health",
+              "tdx_health" not in health, f"keys={sorted(health)}")
+    # 降级状态必须能被看出来：a_share_source 标明列表来自 TDX 还是新浪兜底
+    check("/api/health 标明 A 股列表来源",
+          health.get("a_share_source") in ("none", "tdx", "akshare",
+                                           "tdx-stale", "akshare-stale", "unknown"),
+          f"a_share_source={health.get('a_share_source')}")
     # 关键回归：/api/health 必须**只读缓存**，不能做实时 TQ 调用
     # （实时调用在扫描期间必然 3s 超时 → 误报 fail → 重启风暴）
     check("/api/health 响应 < 1000ms（证明未做实时 TQ 调用）", ms < 1000, f"{ms:.0f}ms")
-    check("/api/health 含 tdx_health_error 仅在有错时出现",
-          ("tdx_health_error" in health) == bool(health.get("tdx_health_error")))
 
     # ---------- 2. 路由与 query string ----------
     print("\n[2] 路由（query string 剥离）")
@@ -246,9 +259,17 @@ def main() -> int:
         except Exception as e:
             check("卡片可 JSON 序列化", False, str(e)[:120])
 
-        # 未入队就不该起 worker 线程
-        before2 = threading.active_count()
-        check("未入队时不启动发送线程", threading.active_count() == before2)
+        # 构建卡片不应启动任何后台线程（真正的发送 worker 只由 enqueue 拉起）。
+        # 原来这条是 `before2 = active_count()` 之后**立刻**比较，中间没有任何
+        # 操作 —— 断言恒真、永远不可能失败，等于没测。
+        # 这里改成和进入本组之前的基线 `before` 比较（中间确实做了 import +
+        # 两次 build_*_card 调用）。
+        # ⚠️ 不要在这里 enqueue 真卡片：feishu_push 配了生产群，入队会把
+        #    "贵州茅台 大额流入" 的假告警发到真实群里（feishu_test.py --alert
+        #    有同样的坑，已经单独标注）。
+        check("构建卡片不启动后台线程",
+              threading.active_count() <= before + 1,
+              f"{before} -> {threading.active_count()}")
 
     # 看板侧的飞书状态端点（只读；看板没重启到该版本就跳过）
     st, b, ms, _ = http(f"{base}/api/feishu/status")

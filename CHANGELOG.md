@@ -2,7 +2,91 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布] - 2026-12-01
+## [0.4.0] - 2026-12-05
+
+### 安全
+- **修 `/api/select/summary?date=` 路径穿越**：`want_date` 零校验就拼进
+  `os.path.join(arch_root, want_date)`，而同一函数对归档目录名却做了
+  `len==8 and isdigit()` 校验 —— 传 `../../../..` 可跳出归档目录读任意 `.json`，
+  Windows 下传绝对路径更会让 `os.path.join` 直接丢弃 `arch_root`。现在统一要求 8 位数字。
+- **修 `/api/shutdown` 的 CSRF**：原来只校验 TCP 对端 IP，而浏览器发起的跨站
+  请求对端**就是**本机 —— 任何网页都能让看板重启，每重启一次烧一个 TQ 槽位。
+  新增 `_same_origin_ok()`：有 `Origin`/`Referer` 时必须来自本机回环。
+- **监听地址默认改回 `127.0.0.1`**（bat / 看门狗）。原来 bat 抢先
+  `set DASHBOARD_BIND=0.0.0.0`，而 `env_loader` 遇到已存在的环境变量就跳过，
+  `.env` 里写 `127.0.0.1` 根本不生效 —— 实测服务确实挂在 `0.0.0.0:8765` 且无 token。
+- **看门狗探活补上 Bearer**：原来不带 token，设了 `DASHBOARD_TOKEN` 后
+  `/api/health` 返回 401 → 判成"看板死了"→ 每 5 分钟重启一次；而
+  `record_restart()` 只在拉起成功时记账，预算永不增长、限流失效。
+- **修 dashboard.html 三处 tooltip 未转义**（`seriesName` / `s.name` / `day.date`）。
+- **auto_sync 提交前扫描敏感文件**：`git add -A` + 公开仓库 + 5 分钟自动推送，
+  `.gitignore` 只挡了 `.env`；任何新出现的 `*.pem` / `*.key` / `secrets.json`
+  都会被推上去，而 CI 的检查是推送**之后**的事后检测。
+
+### 修复（通达信 TQ 槽位）
+- **`close()` 不等在途调用就 CloseConnect**：`init()` 的重建路径有
+  `_wait_inflight_drain` 保护，`close()` 没有。关停时 alert_monitor 只 join 5s，
+  扫描线程常卡在 DLL 里 → 对活跃连接 CloseConnect → TdxW.exe 访问冲突崩溃
+  （文件头记录过实测）。现在 drain 不干净宁可不关。
+- **run_mode 槽位归属固定**：原来 tdx_client `[1,2,3,0]` / alert_monitor
+  `[2,3,1,0]` / tq_formula `(2,3,1)` 三方互相把对方的专属槽当后备，
+  看板常驻 + 选股 15:30 必然重叠。现在 tdx_client 只走 `(1,2)`、
+  tq_formula 只走 `(3,2)`、alert_monitor 只走 `(2)`，mode=0 任何路径都不碰。
+- **`--reset-budget` 不清 `_state_broken`**：状态文件与备份都损坏后，
+  逃生命令把它原样写回一个合法 JSON，下次 `load_state()` 直接返回、标记仍在，
+  预算永久锁死 —— 人工介入也救不回来。
+- **交易日历 2026-12-31 到期**：加载后永不刷新，过期后 `in_trading_hours()`
+  恒为 False → 告警监控静默停摆。改为每日刷新，且过期时视为"不可用"
+  降级到只判 weekday（宁可多扫，也不要完全不扫）。
+
+### 修复（数据正确性）
+- **分时昨收复权口径不一致**：分时 bar 是 `adjust=""` 的不复权价，
+  基准线却取自 `adjust="qfq"` 的前复权日线 —— 除权除息股的基准线画在错误价位。
+- **日 K 缓存键漏 `count`**：只按 code 缓存，先开分时（count=30）再开日 K
+  （count=250）会命中同一条，日 K 被静默截断成一个月。键改为 `(code, count, adjust)`。
+- **选股「TQ 调用失败」被写成「今日无标的」**：tqcenter 失败时只 print 一行就
+  `return {}`，不抛异常。通达信没登录 / 客户端掉线 / 槽位被抢全被伪装成
+  "今天没有选股结果"。现在空返回计入失败批次并抛 `FormulaError`；
+  另给单批加硬超时（tqcenter 内部是 600s，原来方法级 deadline 只在批与批之间检查）。
+- **akshare 兜底结果污染 TDX 缓存**：兜底成功后写进同一个缓存并刷新 TTL，
+  接下来 1 小时不再尝试 TDX。改为两份独立缓存（1h / 5min），
+  新增 `get_a_share_source()` 并在 `/api/health` 暴露 `a_share_source`。
+- **`--skip-if-done` 判据去掉 `bool(stocks)`**：正常返回 0 只的方法本来就写成
+  `status="ok"`，原判据会让 21:30 兜底任务对每个无命中的方法重跑全市场扫描。
+
+### 修复（前端）
+- `select.html` 的 `load()` / `loadSelectSummary()` 补请求序号守卫 ——
+  快速切周期/日期时旧响应后到会盖掉新数据，迟到的响应还会把 `curSelDate`
+  改回旧日期。
+- `dashboard.html` 的 seq 只在第一个 `await` 后校验一次，后面两个 `await`
+  期间旧的那一轮会把表格/KPI 覆盖回旧快照。补一次校验。
+- `renderStockChart` 改用 `d.period` 而非全局 `dr.period`：勾选指标时重绘的是
+  `dr.last`，用户刚切过周期时会拿日 K 按分时渲染 → 整张图空白。
+- **分钟图 X 轴不显示**：`minutePlaceholder` 设了 `xAxis.show=false`，
+  `renderMinuteChart` 走 merge 模式按 index 深合并、不会删掉旧键 ——
+  yAxis 那边已显式写回 `show:true` 并留了注释，唯独 xAxis 漏了。
+
+### 性能
+- **分时缓存是内存炸弹**：akshare 返回全历史（≈29 万根），全部转 dict 单只
+  ~100MB、条目永不淘汰、TTL 只有 60s。改为转 dict 前先按日期截断到最近 60 个
+  交易日，TTL 提到 3600s，加 LRU 上限 8 只。
+- **`buildMarkArea` 改线性**：原来 O(区间数 × K线数) 且内层每次迭代都做一次
+  `replace` —— 660 段 × 2500 根 ≈ 165 万次字符串分配。改为一次性转数字数组 + 二分。
+- **`clock.js` 每秒只算一次**：原来三个 update 函数各自 `new Date()` + 各自调
+  `nextOpenCountdown()`/`usStatus()`，同一份计算每秒跑 3 遍。
+
+### 工程
+- **CI 补齐**：原来只查 `*.py tools/*.py`（漏掉整个 `tools/selection/`）和
+  `mock_data.js`（漏掉 `clock.js`），且**从不执行**已写好的 `test_clock.js`。
+  现在补上语法检查范围，并真正跑 24 项时钟回归。
+- **auto_sync**：`run_git` 捕获 `TimeoutExpired`（原来一次 git 超时就把守护进程
+  打死）；退避改成真指数 + 随机抖动；`main_loop` 单轮异常不再终止进程；
+  单实例锁补 `seek(0)`；`is_significant` 的 `or` 改 `and`（原来 `MIN_FILES=1`
+  让 `MIN_LINES` 永远不起作用）。
+- **文档**：README 接口表补 10 个端点、环境变量表补 `DASHBOARD_TOKEN` /
+  `DASHBOARD_CORS_ORIGIN`、修正 ECharts 版本与启动等待时长、修复损坏文本；
+  `methods.py` 里 B2 的 docstring 撤掉已被用户推翻的「砖型图选股」归属；
+  LOG.md / AUDIT 明确标注为历史快照。
 
 ### 变更
 - **23/5 之后不再显示"距开盘"，改为显示下一个时段节点**（用户 2026-12-05 提出）

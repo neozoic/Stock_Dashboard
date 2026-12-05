@@ -1,6 +1,6 @@
 # A 股资金流实时看板（Stock_Dashboard）
 
-> 版本 **v0.3.0**　|　更新日志见 [CHANGELOG.md](CHANGELOG.md)
+> 版本 **v0.4.0**　|　更新日志见 [CHANGELOG.md](CHANGELOG.md)
 
 [![GitHub](https://img.shields.io/badge/GitHub-neozoic%2FStock__Dashboard-181717?logo=github)](https://github.com/neozoic/Stock_Dashboard)
 [![Gitee](https://img.shields.io/badge/Gitee-neozoic%2Fstock__dashboard-c71d23?logo=gitee)](https://gitee.com/neozoic/stock_-dashboard)
@@ -23,14 +23,14 @@ Stock_Dashboard/
 ├── alert_monitor.py            # 实时异动监测
 ├── feishu_push.py              # 飞书推送（异步队列 + 卡片）
 ├── env_loader.py               # .env 加载器
-├── dashboard.html              # 前端（ECharts 5.4.3）
+├── dashboard.html              # 前端（ECharts 5.4.4）
 ├── echarts.min.js              # 本地 ECharts（已预下载，断网可用）
 ├── start_dashboard.bat         # Windows 启动脚本
 ├── .env.example                # 环境变量示例（复制成 .env 后填写）
 ├── README.md                   # 本文件
 ├── logs/                       # stdout/stderr 日志输出
 ├── tools/
-│   ├── dashboard_watchdog.py   # 看板 watchdog（权威版；.hermes 副本为 wrapper）
+│   ├── dashboard_watchdog.py   # 看板 watchdog（看门狗 + 重启预算）
 │   ├── feishu_test.py          # 飞书推送自检 CLI
 │   └── auto_sync.py 等          # 目录变动自动同步 GitHub/Gitee
 └── archive/
@@ -62,7 +62,7 @@ cd C:\Mac\Home\Desktop\win_WorkSpace_ClaudeCode\Stock_Dashboard
 start_oneclick.bat
 ```
 
-一键启动脚本：后台拉起后端 → 等待 `/api/health` 就绪（最长 40 秒）→ 自动打开浏览器。
+一键启动脚本：后台拉起后端 → 等待 `/api/health` 就绪（最长约 90 秒）→ 自动打开浏览器。
 已运行时会直接打开浏览器，不会重复启动。停止看板用 `stop_dashboard.bat`（按端口找到进程并结束）。
 
 也可以用旧的 `start_dashboard.bat`（前台运行，日志写入 `logs\`，窗口不能关）。
@@ -73,7 +73,7 @@ start_oneclick.bat
   `logs\dashboard.stdout.log` / `logs\dashboard.stderr.log` 只收启动横幅与未捕获异常
 - 浏览器打开 `http://localhost:8765/`（一级导航页）
   - `/fund` —— 二级：A 股资金流实时看板
-  - `/select` —— 二级：综合选股（含开盘时间指示器）
+  - `/select` —— 二级：综合选股（含开盘时间指示器、标的预览侧栏、按日期查看历史选股）
 
 #### 开盘时间指示器（美股 23/5）
 
@@ -112,7 +112,9 @@ python stock_dashboard.py
 | `TDX_EXE_NAME` | `TdxW.exe` | 通达信客户端进程名 |
 | `TDX_CALL_TIMEOUT` | `8` | TdxQuant 单次调用超时（秒）。盘中可调小（5），盘后建议放大（12） |
 | `DASHBOARD_PORT` | `8765` | 看板 HTTP 端口 |
-| `DASHBOARD_BIND` | `127.0.0.1` | 绑定地址；两个 .bat 启动脚本显式设为 `0.0.0.0` 以便局域网访问，公网环境务必改回 |
+| `DASHBOARD_BIND` | `127.0.0.1` | 绑定地址。**默认只监听本机回环**；要局域网访问需显式 `set DASHBOARD_BIND=0.0.0.0`，并**同时**配置 `DASHBOARD_TOKEN`。注意两个 .bat 启动脚本会 `set` 这个变量，`.env` 里的同名项不会生效（`env_loader` 不覆盖已存在的环境变量） |
+| `DASHBOARD_TOKEN` | （空） | 留空=不鉴权。设置后所有 `/api/*` 要求 `Authorization: Bearer <token>`（看门狗会自动带上）。**绑定到 `0.0.0.0` 时强烈建议设置** |
+| `DASHBOARD_CORS_ORIGIN` | （空） | 允许的跨域来源；留空=不发 CORS 头（同源访问不需要）|
 | `DASHBOARD_KEEP_PROXY` | `0` | `1`=保留系统代理；默认会清掉代理环境变量 |
 | `FEISHU_MODE` | `auto` | 飞书通道：`auto`（优先 app，缺 app 凭据则退 webhook）/ `app` / `webhook` / `both` / `off` |
 | `FEISHU_APP_ID` / `FEISHU_APP_SECRET` / `FEISHU_CHAT_ID` | （空） | 飞书自建应用通道（支持卡片消息，推荐）|
@@ -184,9 +186,11 @@ python stock_dashboard.py
 自己写方法：在 `tools/selection/methods.py` 里实现 `run_<id>(ctx)`，
 登记到文件末尾的 `PY_METHODS`，配置里把 `engine` 改成 `"python"`。
 
-**TQ 槽位纪律**：选股任务用**独立 run_mode**（默认 3；看板占 1，用户手动策略占 0），
-全程只开一个连接、结束统一 close 归还槽位 —— 烧光 4 个槽位后通达信就再也起不来。
-**绝不要 import `tdx_client`**：它 import 阶段就会 init+close 一个槽位。
+**TQ 槽位纪律**：每个 run_mode 只有**一个**槽位，归属是固定的 ——
+`0`=用户手动策略（任何代码路径都不碰）、`1`=看板、`2`=空闲备用、`3`=选股任务。
+回退只允许在「自己的槽 + 空闲槽」之间；烧光 4 个槽位后通达信就再也起不来。
+**绝不要 import `tdx_client`**：它会 monkeypatch 掉 tqcenter 的 `close`，
+同进程里 import 会让选股任务的 `close()` 变成空操作 → 槽位永久不归还。
 
 **数据新鲜度**：通达信日线是盘后才下载的，15:30 跑选股可能还停在 T-1。
 选完会校验日线最后一天，不一致时在每条 `reason` 里显式标出来，不静默用旧数据。
@@ -253,9 +257,20 @@ python tools/selection/install_task.py --remove    # 卸载
 | `/api/feishu/status` | GET | 飞书推送通道、队列深度、已发/失败/丢弃计数 |
 | `/api/feishu/test` | POST | 发一条飞书测试卡片（仅本机 loopback）|
 | `/api/shutdown` | POST | 优雅关停（仅本机 loopback）。**必须走它而不是 taskkill** —— 强杀会漏掉通达信 TQ 槽位，4 个烧光 TQ 就再也起不来 |
-| `/api/index/kline?code=000001.SH&period=day\|week\|month\|year` | GET | 指数 K 线。返回 `data_date`（K 线自己的最后日期）与 `tail_patched`（尾部是否用实时源补齐）|
+| `/api/index/kline?code=000001.SH&period=day\|week\|month\|year` | GET | 指数 K 线。返回 `data_date`（K 线自己的最后日期）与 `tail_patched`（尾部是否用实时源补齐）。TDX 不可用时自动改用新浪源，响应里 `source` 标明 `tdx` / `sina` |
 | `/api/minute?code=600519.SH&period=1m&count=N` | GET | 单股/板块 K线分时（TDX 本地数据；无数据返回空数组，TDX 不可用 503）|
 | `/api/indicator?code=600519.SH&formula=KDJ&arg=9,3,3` | GET | 内置公式指标（MA/KDJ/MACD/BOLL/VOL/RSI/WR/DMA/ASI；白名单外 400，TDX 不可用 503）|
+| `/fund` / `/select` | GET | 资金流看板页 / 综合选股页（静态页面）|
+| `/api/version` | GET | 版本号 |
+| `/api/data/latest` | GET | 最近一个交易日的收盘快照（盘中 `/api/data` 为空时前端回退用）|
+| `/api/data/period`、`/api/data/period_compare`、`/api/data/daily_top` | GET | 近 N 日周期对比与每日 TOP 数据（看板"近 6 日"图表）|
+| `/api/stock/chart?code=&period=day\|week\|month\|minute&date=YYYYMMDD` | GET | 选股预览侧栏用。返回 `bars`、`prev_close`、`source`、`note`、`available_dates`（分时可选的日期）。分时走新浪 1 分钟线（只保留最近 60 个交易日）|
+| `/api/oamv/bands` | GET | 活跃市值（0AMV）多/空头区间色带。**依赖外部仓库 `compass_0amv`（不在本仓库内）**，缺失时返回空数组 |
+| `/api/oamv/intraday` | GET | 0AMV 当日分时。同上，依赖外部仓库 |
+
+> `/api/select/summary` 支持 `?date=YYYYMMDD` 查看历史归档（必须是 8 位数字，
+> 否则 400）；不带参数读最新的 `logs/selection/*.json`。响应里的 `dates`
+> 给出所有可选日期。
 
 ## 数据源策略
 
@@ -312,7 +327,7 @@ tools\start_sync.bat
 tools\install_task.bat
 ```
 等价于 `tools\install_keepalive.bat`,会注册下面两张表里的全部任务。
-载:`python tools\install_keepalive.py --uninstall`
+卸载：`python tools\install_keepalive.py --uninstall`
 
 ---
 
