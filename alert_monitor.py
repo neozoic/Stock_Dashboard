@@ -147,32 +147,66 @@ class Alert:
 # 交易时段判断
 # ============================================================
 _trade_calendar: Optional[Set[str]] = None
+_trade_calendar_max: Optional[str] = None      # 日历覆盖到的最后一天
+_trade_calendar_loaded_at = 0.0                # 上次成功加载的时刻
 _trade_calendar_last_try = 0.0
+_trade_calendar_warned = False                 # 过期告警只打一次
 _trade_calendar_lock = threading.Lock()
 
 
 def _get_trade_calendar():
-    """取 A 股交易日历（含法定节假日），失败返回 None。
+    """取 A 股交易日历（含法定节假日），失败/过期返回 None。
 
     来源：akshare.tool_trade_date_hist_sina（8797 个交易日，覆盖到 2026-12-31）。
-    每天只取一次，失败后 1 小时内不重试（免得每次调用都去打网络）。
+    每天刷新一次，失败后 1 小时内不重试（免得每次调用都去打网络）。
+
+    **日历过期必须当作"不可用"而不是"今天不是交易日"**：
+    数据源停在 2026-12-31，从 2027-01-01 起 today 永远不在集合里，
+    in_trading_hours() 就恒为 False —— 整个实时异动监控静默停摆，
+    不报错、不告警、只是什么都不发生。降级成只判 weekday 最多是
+    法定节假日多扫几次（上一交易日收盘的涨停股被重复推送），
+    比完全不扫好得多。
     """
-    global _trade_calendar, _trade_calendar_last_try
+    global _trade_calendar, _trade_calendar_max, _trade_calendar_last_try
+    global _trade_calendar_loaded_at, _trade_calendar_warned
     with _trade_calendar_lock:
-        if _trade_calendar is not None:
+        today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+        expired = (_trade_calendar is not None
+                   and (_trade_calendar_max is None or today > _trade_calendar_max))
+        fresh = (not expired and _trade_calendar is not None
+                 and time.time() - _trade_calendar_loaded_at < 86400)
+        if fresh:
             return _trade_calendar
         if time.time() - _trade_calendar_last_try < 3600:
+            # 刚试过且没成功：过期日历不能再用（用了就等于永久停摆）
             return None
         _trade_calendar_last_try = time.time()
         try:
             import akshare as ak
             df = ak.tool_trade_date_hist_sina()
             cal = {str(d) for d in df["trade_date"].tolist()}
+            if not cal:
+                raise ValueError("交易日历为空")
             _trade_calendar = cal
-            logger.info("已加载 A 股交易日历: %d 个交易日", len(cal))
+            _trade_calendar_max = max(cal)
+            _trade_calendar_loaded_at = time.time()
+            _trade_calendar_warned = False
+            logger.info("已加载 A 股交易日历: %d 个交易日，覆盖到 %s",
+                        len(cal), _trade_calendar_max)
+            if today > _trade_calendar_max:
+                logger.warning(
+                    "交易日历只覆盖到 %s（今天 %s），已降级为只判 weekday",
+                    _trade_calendar_max, today)
+                _trade_calendar_warned = True
+                return None
             return cal
         except Exception as e:
             logger.debug("取 A 股交易日历失败，降级为只判 weekday: %s", e)
+            if expired and not _trade_calendar_warned:
+                logger.warning(
+                    "交易日历已过期（覆盖到 %s，今天 %s）且刷新失败，降级为只判 weekday",
+                    _trade_calendar_max, today)
+                _trade_calendar_warned = True
             return None
 
 
@@ -556,8 +590,11 @@ class RealtimeAlertMonitor:
             _sys_argv_orig = list(_sys.argv)
             try:
                 with _init_lock:
-                    # 用 mode=2/3 避开看板的 mode=0（避免回调表冲突）
-                    for try_mode in [2, 3, 1, 0]:
+                    # 只用空闲槽 mode=2。
+                    # mode=0 是用户手动策略、1 是看板、3 是选股任务 —— 一个都不能碰。
+                    # （看板里 alert_monitor 走的是上面的 existing_tq 复用分支，
+                    #   这条链只在独立运行时才会执行。）
+                    for try_mode in [2]:
                         _sys.argv = [_sys_argv_orig[0]] + ['--run_tdx', str(try_mode)]
                         try:
                             self._tq.initialize(

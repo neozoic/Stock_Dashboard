@@ -11,7 +11,7 @@ cd /d "%~dp0"
 REM ---- config (overridable via env) ----
 if not defined TDX_HOME set TDX_HOME=C:\new_tdx64
 if not defined DASHBOARD_PORT set DASHBOARD_PORT=8765
-if not defined DASHBOARD_BIND set DASHBOARD_BIND=0.0.0.0
+if not defined DASHBOARD_BIND set DASHBOARD_BIND=127.0.0.1
 if not defined TDX_CALL_TIMEOUT set TDX_CALL_TIMEOUT=8
 
 set URL=http://localhost:%DASHBOARD_PORT%

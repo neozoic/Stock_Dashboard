@@ -1885,6 +1885,40 @@ class Handler(BaseHTTPRequestHandler):
         client_ip = self.client_address[0] if self.client_address else ""
         return client_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
+    def _same_origin_ok(self) -> bool:
+        """CSRF 防护：POST 的来源必须是本机页面。
+
+        为什么只判 loopback 不够：浏览器发起的跨站请求，TCP 对端**就是**本机
+        （受害者自己开着看板）。任何网页只要
+        `fetch('http://127.0.0.1:8765/api/shutdown', {method:'POST'})`
+        就能让看板重启 —— 每重启一次烧一个 TQ 槽位，4 个烧光通达信就废了。
+
+        浏览器在跨站 POST 上一定会带 Origin，所以：
+        - 有 Origin → 必须是本机回环来源，否则拒绝；
+        - 只有 Referer → 同样必须是本机来源；
+        - 两个都没有 → 放行（非浏览器调用方：watchdog / curl / 计划任务
+          用 urllib 发请求，本来就不带这两个头）。
+        """
+        allowed = {
+            f"http://127.0.0.1:{DASHBOARD_PORT}",
+            f"http://localhost:{DASHBOARD_PORT}",
+            f"http://[::1]:{DASHBOARD_PORT}",
+        }
+        origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+        if origin:
+            return origin in allowed
+        referer = (self.headers.get("Referer") or "").strip()
+        if referer:
+            from urllib.parse import urlsplit
+            try:
+                parts = urlsplit(referer)
+            except ValueError:
+                return False
+            if not parts.netloc:
+                return False
+            return f"{parts.scheme}://{parts.netloc}" in allowed
+        return True
+
     def do_POST(self):
         """POST 接口：优雅关停 + 飞书推送自检（都仅限本机 loopback 调用）。
 
@@ -1895,6 +1929,11 @@ class Handler(BaseHTTPRequestHandler):
         """
         from urllib.parse import urlsplit
         route = urlsplit(self.path).path
+        if not self._same_origin_ok():
+            logger.warning("拒绝跨站 POST: %s Origin=%r", route, self.headers.get("Origin"))
+            self._send_json_response(
+                403, {"ok": False, "code": 403, "error": "cross_origin_forbidden"})
+            return
         if route.startswith("/api/") and not self._auth_ok():
             self._send_json_response(
                 401,
@@ -2017,7 +2056,10 @@ class Handler(BaseHTTPRequestHandler):
         if not hdr.startswith("Bearer "):
             return False
         import hmac
-        return hmac.compare_digest(hdr[7:].strip(), API_TOKEN)
+        # 两边都先编码：compare_digest 传 str 时要求纯 ASCII，
+        # token 里带中文就直接 TypeError → 客户端收到空连接而不是 401。
+        return hmac.compare_digest(hdr[7:].strip().encode("utf-8"),
+                                   API_TOKEN.encode("utf-8"))
 
     def do_GET(self):
         # 路由匹配前先剥掉 query string —— 否则 "/api/data?t=1" 会被当成
@@ -2363,6 +2405,16 @@ class Handler(BaseHTTPRequestHandler):
 
         sel_root = os.path.join(LOG_DIR, "selection")
         arch_root = os.path.join(sel_root, "archive")
+
+        # date 必须是 8 位数字：它会被直接拼进文件路径，
+        # 不校验的话 `?date=../../../..` 能跳出归档目录读任意 .json，
+        # 传绝对路径（`?date=C:\Users`）在 Windows 上更会让 os.path.join
+        # 直接丢弃 arch_root —— 相当于一个未授权的任意文件读取接口。
+        if want_date and not (len(want_date) == 8 and want_date.isdigit()):
+            self._send_json_response(
+                400, {"ok": False, "code": 400, "error": "bad_date",
+                      "message": "date 必须是 YYYYMMDD"})
+            return
 
         # 可选日期（有归档的交易日，倒序）
         avail_dates = []

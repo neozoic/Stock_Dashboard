@@ -329,6 +329,18 @@ def record_restart(st: dict) -> None:
 # ============================================================
 # 探活
 # ============================================================
+def _auth_headers() -> dict:
+    """看板设了 DASHBOARD_TOKEN 时的 Bearer 头。
+
+    **探活也必须带**：/api/* 在设了 token 后一律要鉴权，不带就是 401。
+    探活如果把 401 判成"看板死了"，会进入「停掉 → 拉起 → 探活仍 401」的
+    死循环——而且 record_restart() 只在拉起成功时才记账，预算永远不增长，
+    限流形同虚设，于是每 5 分钟重启一次、每次烧一个 TQ 槽位。
+    """
+    token = os.environ.get("DASHBOARD_TOKEN", "").strip()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def dashboard_alive(port: int, host: str = "127.0.0.1", timeout: float = 15.0) -> bool:
     """/api/health 可应答 = 看板活着（TCP connect 会漏判'进程僵死但 socket 残留'）
 
@@ -338,7 +350,9 @@ def dashboard_alive(port: int, host: str = "127.0.0.1", timeout: float = 15.0) -
     """
     import urllib.request
     try:
-        with urllib.request.urlopen(f"http://{host}:{port}/api/health", timeout=timeout) as r:
+        req = urllib.request.Request(
+            f"http://{host}:{port}/api/health", headers=_auth_headers())
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status == 200
     except Exception:
         return False
@@ -348,7 +362,9 @@ def dashboard_health(port: int = DASHBOARD_PORT, timeout: float = 15.0) -> dict:
     """拿 /api/health 的 JSON；拿不到返回 {}"""
     import urllib.request
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as r:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/health", headers=_auth_headers())
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             if r.status != 200:
                 return {}
             return json.loads(r.read().decode("utf-8", "replace"))
@@ -521,9 +537,8 @@ def request_shutdown(port: int = DASHBOARD_PORT, timeout: float = 15.0) -> bool:
         )
         # 看板设了 DASHBOARD_TOKEN 的话，/api/* 要带 Bearer —— 不带就 401，
         # 优雅退出会失败 → 退化成强杀 → 漏掉一个 TQ 槽位。
-        token = os.environ.get("DASHBOARD_TOKEN", "").strip()
-        if token:
-            req.add_header("Authorization", f"Bearer {token}")
+        for k, v in _auth_headers().items():
+            req.add_header(k, v)
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.status == 200
     except Exception:
@@ -753,7 +768,7 @@ def start_dashboard() -> None:
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("TDX_HOME", str(TDX_HOME))
     env["DASHBOARD_PORT"] = str(DASHBOARD_PORT)
-    env.setdefault("DASHBOARD_BIND", "0.0.0.0")
+    env.setdefault("DASHBOARD_BIND", "127.0.0.1")
     env.setdefault("TDX_CALL_TIMEOUT", "8")
 
     out_fh = open(LOG_DIR / "dashboard.stdout.log", "ab", buffering=0)
@@ -1027,13 +1042,20 @@ if __name__ == "__main__":
     try:
         if "--reset-budget" in sys.argv:
             st = load_state()
+            # _state_broken 必须一起清：它是"状态文件与备份都损坏"时
+            # load_state() 打下的标记，restart_budget_ok() 见到就一律拒绝。
+            # 漏清的话 save_state() 会把这个标记原样写回一个**合法**的 JSON，
+            # 下次 load_state() 读到合法 JSON 就直接返回它 —— 标记还在，
+            # 预算永远锁死，人工逃生命令本身失效。
+            was_broken = st.pop("_state_broken", False)
             st["restarts"] = []
             st["tdx_restarts"] = []
             st["tdx_fail_count"] = 0
             st.pop("needs_tdx_restart", None)
             st.pop("dashboard_starting_at", None)
             save_state(st)
-            log("[ACTION] 重启限流计数已清空")
+            log("[ACTION] 重启限流计数已清空"
+                + ("（含损坏状态标记 _state_broken）" if was_broken else ""))
         sys.exit(main())
     finally:
         # watchdog 是一次性进程 —— 不 flush 的话，队列里的飞书通知

@@ -60,6 +60,29 @@ _TDX_PROCESS_NAMES = (TDX_EXE_NAME,)
 # run_mode: 0=本地策略(默认), 1=远程/同进程多策略。通达信客户端默认 mode=0 槽位有限，
 # 多次初始化后会被拒（"返回ID小于0"）。mode=1 槽位更宽松，init() 里会强制设 mode=1。
 
+# ============================================================
+# run_mode 槽位归属 —— 全项目唯一的分配表
+# ============================================================
+# 通达信每个 run_mode 只有**一个**槽位；持有它的进程被强杀时槽位不归还，
+# 4 个槽位烧光后 TQ 再也起不来（2026-11-22 巡检 P0-1）。
+#
+#   mode 0 —— 用户自己的手动策略。**任何代码路径都不得尝试。**
+#   mode 1 —— 看板主进程（tdx_client）
+#   mode 2 —— 空闲槽，仅作为各方共同的备用
+#   mode 3 —— 选股计划任务（tools/selection/tq_formula.py）
+#
+# 历史上三方的回退链互相包含了对方的专属槽位
+# （tdx_client [1,2,3,0] / alert_monitor [2,3,1,0] / tq_formula (2,3,1)），
+# 而看板是常驻、选股任务 15:30 跑，两者时间上必然重叠 → 谁先跑谁抢对方的槽，
+# 把"槽位纪律"从约定降级成了运气。回退现在只允许在**自己的槽 + 空闲槽**之间。
+MODE_USER_MANUAL = 0
+MODE_DASHBOARD = 1
+MODE_SPARE = 2
+MODE_SELECTION = 3
+
+# 看板的回退链：绝不碰 mode 0（用户）和 mode 3（选股任务）
+_MODE_CHAIN = (MODE_DASHBOARD, MODE_SPARE)
+
 if sys.platform == "win32":
     # 让 Windows 能找到兄弟 DLL（tdxrpc64.dll 等）
     for d in (TDX_HOME, TDX_PYPLUGINS):
@@ -283,7 +306,7 @@ def _test_tdx_init() -> bool:
         _sys_argv_orig = list(_sys.argv)
         try:
             ok = False
-            for try_mode in [1, 2, 3, 0]:
+            for try_mode in _MODE_CHAIN:
                 _sys.argv = [_sys_argv_orig[0]] + ['--run_tdx', str(try_mode)]
                 # tqcenter.tq.initialize 在已初始化时是 no-op —— 如果看板已经连着，
                 # 这里复用的就是看板那条连接，此时**绝不能** close，
@@ -436,7 +459,7 @@ def init(force: bool = False, auto_start: bool = True) -> bool:
 
         try:
             last_err = None
-            for try_mode in [1, 2, 3, 0]:  # 优先非 0（0 是用户手动策略的槽位）
+            for try_mode in _MODE_CHAIN:  # 只在自己的槽和空闲槽之间回退
                 try:
                     _sys.argv = [_sys_argv_orig[0]] + ['--run_tdx', str(try_mode)]
                     # 这里不再 CloseConnect：旧连接已在循环前统一释放过一次。
@@ -1209,12 +1232,27 @@ def close(timeout: float = 5.0) -> None:
 
     拿锁带超时：初始化线程持锁时（例如卡在 PowerShell 探测里），
     关停流程不能被无限期挂住（巡检 P0-4）。
+
+    **关之前必须等在途调用归零**（与 init() 里的重建路径同一判据）：
+    对活跃连接 CloseConnect 会让通达信客户端写回共享内存时命中失效句柄
+    → TdxW.exe 访问冲突崩溃（2026-11-22 实测 Event ID 1000 / 0xc0000005）。
+    关停流程里这一步尤其容易踩到 —— alert_monitor 只 join 5s，
+    扫描线程很可能还卡在 DLL 调用里。
+    drain 不干净就**宁可不关**：漏一个槽位只是下次 init 少一个 mode 可用，
+    把用户正在看盘的通达信客户端搞崩则要人工重启客户端。
     """
     global _initialized
     if not _init_lock.acquire(timeout=timeout):
         logger.warning("close() 拿不到 _init_lock（超时 %.1fs），跳过连接关闭", timeout)
         return
     try:
+        if not _wait_inflight_drain(timeout=timeout):
+            logger.error(
+                "close() 仍有 %d 个在途 TQ 调用，**跳过连接关闭**以免通达信客户端崩溃"
+                "（该 mode 槽位可能不归还）",
+                _inflight_count(),
+            )
+            return
         # 无条件调用：真实连接状态可能与 _initialized 标志不一致
         try:
             _original_close()  # 显式绕过 _safe_close 的吞掉逻辑

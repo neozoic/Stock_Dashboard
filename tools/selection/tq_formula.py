@@ -40,8 +40,11 @@ _TDX_DLL = os.path.join(TDX_PYPLUGINS, "TPythClient.dll")
 
 # 选股任务专用 run_mode —— 与看板(1)、用户手动策略(0)分开
 DEFAULT_MODE = int(os.environ.get("SELECTION_TQ_MODE", "3"))
-# init 失败时的备用顺序（避开当前 mode）
-_FALLBACK_MODES = (2, 3, 1)
+# init 失败时的备用槽位。
+# **只能回退到空闲槽 mode=2**：mode=1 是看板的常驻槽，mode=0 是用户手动策略的槽。
+# 原来这里是 (2, 3, 1) —— 选股任务 15:30 跑的时候看板正开着，
+# 一旦回退到 1 就会把看板的连接顶掉，看板再回头去抢选股的槽，两边互相踩。
+_FALLBACK_MODES = (2,)
 
 # A股代码前缀白名单（过滤掉指数、基金等非个股）
 _A_PREFIX = ("000", "001", "002", "003", "600", "601", "603", "605",
