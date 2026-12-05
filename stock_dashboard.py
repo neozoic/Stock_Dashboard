@@ -806,14 +806,23 @@ def _stock_name(code):
     return name
 
 
-def _fetch_stock_daily_sina(code, count=250):
-    """新浪日线（TDX 本地没有该股时兜底）。返回 bars 列表。"""
+def _fetch_stock_daily_sina(code, count=250, adjust="qfq"):
+    """新浪日线（TDX 本地没有该股时兜底）。返回 bars 列表。
+
+    adjust：日/周/月 K 用前复权（qfq）；分时的"昨收"基准线必须用**不复权**
+    —— 分时 bar 本身是 adjust="" 拉的不复权价，拿前复权的昨收去画基准线，
+    除权除息股的基准线会画在完全错误的价位上。
+    """
     symbol = _sina_symbol(code)
     if not symbol or not AK_OK:
         return []
     now = time.time()
+    # 缓存键必须带上 count 和 adjust：只按 code 缓存的话，
+    # 先开分时（count=30）再开日线（count=250）会命中同一条，
+    # 日 K 被静默截断成一个月，页面上还看不出任何异常。
+    cache_key = (code, int(count), adjust)
     with _STOCK_MINUTE_LOCK:
-        hit = _STOCK_DAILY_CACHE.get(code)
+        hit = _STOCK_DAILY_CACHE.get(cache_key)
         if hit and now - hit["ts"] < _STOCK_DAILY_TTL:
             return hit["bars"]
     end = bj_now_naive()
@@ -823,7 +832,7 @@ def _fetch_stock_daily_sina(code, count=250):
         df = _call_akshare_silent(
             ak.stock_zh_a_daily, symbol=symbol,
             start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"),
-            adjust="qfq")
+            adjust=adjust)
         if df is not None and len(df):
             for _, row in df.iterrows():
                 bars.append({
@@ -841,7 +850,7 @@ def _fetch_stock_daily_sina(code, count=250):
         return []
     if bars:
         with _STOCK_MINUTE_LOCK:
-            _STOCK_DAILY_CACHE[code] = {"ts": now, "bars": bars}
+            _STOCK_DAILY_CACHE[cache_key] = {"ts": now, "bars": bars}
     return bars
 
 
@@ -852,8 +861,9 @@ def _stock_prev_close(code, bars, period):
     """
     if period in ("day", "week", "month"):
         return bars[-2]["close"] if len(bars) >= 2 else None
-    # 分时：目标日之前最近一个交易日的日线收盘
-    day_bars = _fetch_stock_daily_sina(code, 30)
+    # 分时：目标日之前最近一个交易日的日线收盘。
+    # 必须用不复权价，和分时 bar 的口径一致（分时是 adjust="" 拉的）。
+    day_bars = _fetch_stock_daily_sina(code, 30, adjust="")
     if not day_bars:
         try:
             raw = tdx_client.get_minute_bars([code], period="1d", count=5)
@@ -2909,6 +2919,13 @@ class Handler(BaseHTTPRequestHandler):
             health["tdx_health"] = TDX_HEALTH.get("state", "unknown")
             if TDX_HEALTH.get("error"):
                 health["tdx_health_error"] = str(TDX_HEALTH["error"])[:200]
+        # A 股列表的真实来源：通达信没登录时走的是新浪兜底，
+        # 页面上数据"看起来正常"但口径不同 —— 这里显式暴露出来，
+        # 免得"通达信登录失败"被当成一切正常。
+        try:
+            health["a_share_source"] = tdx_client.get_a_share_source()
+        except Exception:
+            health["a_share_source"] = "unknown"
         self._send_json_response(200, health)
 
     def _serve_alerts(self):

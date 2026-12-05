@@ -198,7 +198,13 @@ def run_one(mid, cfg, order, trade_date, log, runner_box, timeout_sec, limit=0,
 
 
 def _already_done(mid, trade_date):
-    """今天这个方法已经有成功结果了吗（--skip-if-done 用）。"""
+    """今天这个方法已经有成功结果了吗（--skip-if-done 用）。
+
+    判据是「跑成功过」而不是「选出了票」：一个正常返回 0 只的方法会被写成
+    status="ok" + note="今日无标的"，它**就是**今天的结果。原来的判据多加了
+    `bool(d.get("stocks"))`，于是每个无命中的方法都被判成"没跑过"，
+    21:30 兜底任务会对它们逐个重跑一遍全市场扫描（每方法 600s 超时窗口）。
+    """
     path = os.path.join(OUT_DIR, mid + ".json")
     try:
         with io.open(path, "r", encoding="utf-8") as f:
@@ -206,8 +212,7 @@ def _already_done(mid, trade_date):
     except Exception:
         return False
     return (d.get("status") == "ok"
-            and str(d.get("trade_date")) == trade_date
-            and bool(d.get("stocks")))
+            and str(d.get("trade_date")) == trade_date)
 
 
 def _backup_last_ok(mid):

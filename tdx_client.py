@@ -589,41 +589,66 @@ def _call_with_timeout(func, *args, timeout=None, default=None, label="", **kwar
 # 股票 / 板块列表
 # ============================================================
 
-_A_SHARE_CACHE: Optional[List[Dict]] = None
+_A_SHARE_CACHE: Optional[List[Dict]] = None        # 只有 TDX 的结果
 _A_SHARE_CACHE_TS = 0.0
 _A_SHARE_CACHE_TTL = 3600  # 1 小时
+# akshare 兜底单独一份缓存，TTL 很短 —— 兜底结果**绝不能**写进 TDX 缓存。
+# 写进同一个缓存的话，接下来 1 小时都直接命中兜底数据，
+# 通达信就算已经恢复也不会被感知，「登录失败」被伪装成「一切正常」。
+_A_SHARE_FALLBACK: Optional[List[Dict]] = None
+_A_SHARE_FALLBACK_TS = 0.0
+_A_SHARE_FALLBACK_TTL = 300  # 5 分钟后就重试 TDX
+_A_SHARE_SOURCE = "none"     # none / tdx / akshare —— 给 /api/health 展示用
 _A_SHARE_LOCK = threading.Lock()   # 缓存读写（TDX 与 akshare 两条路都可能写）
+
+
+def get_a_share_source() -> str:
+    """当前 A 股列表的数据来源：none / tdx / akshare。
+
+    通达信没登录时列表来自新浪兜底，页面数据"看起来正常"但来源不同 ——
+    调用方（/api/health、前端降级提示）需要能分辨。
+    """
+    return _A_SHARE_SOURCE
 
 
 def get_a_share_list(refresh: bool = False) -> List[Dict]:
     """
     获取沪深 A 股全量列表。
     返回: [{'Code': '000001.SZ', 'Name': '平安银行'}, ...]
-    带 1 小时缓存。
+    TDX 结果缓存 1 小时；TDX 不可用时回退 akshare 新浪快照（单独缓存 5 分钟，
+    之后会重新尝试 TDX）。
     """
     global _A_SHARE_CACHE, _A_SHARE_CACHE_TS
+    global _A_SHARE_FALLBACK, _A_SHARE_FALLBACK_TS, _A_SHARE_SOURCE
 
     now = time.time()
-    if not refresh and _A_SHARE_CACHE and (now - _A_SHARE_CACHE_TS) < _A_SHARE_CACHE_TTL:
-        return _A_SHARE_CACHE
+    with _A_SHARE_LOCK:
+        if not refresh and _A_SHARE_CACHE and (now - _A_SHARE_CACHE_TS) < _A_SHARE_CACHE_TTL:
+            return _A_SHARE_CACHE
 
     _ensure_ready()
     try:
         # market='5' 是沪深京 A 股（实测 5533 只）
         sl = _call_with_timeout(tq.get_stock_list, market="5", list_type=1, default=[], label="get_stock_list") or []
         if sl:
-            # 仅非空才更新缓存：失败空结果不应污染 1h TTL
-            _A_SHARE_CACHE = sl
-            _A_SHARE_CACHE_TS = now
-        logger.info("加载 A 股列表: %d 只", len(sl))
-        if sl:
+            with _A_SHARE_LOCK:
+                _A_SHARE_CACHE = sl
+                _A_SHARE_CACHE_TS = now
+                _A_SHARE_SOURCE = "tdx"
+            logger.info("加载 A 股列表: %d 只", len(sl))
             return sl
+        logger.warning("TDX 返回的 A 股列表为空（客户端未登录 / 槽位不可用）")
     except Exception as e:
         logger.error("get_a_share_list 失败: %s", e)
+
     # ---- 兜底：akshare 新浪全市场快照 ----
     # 通达信客户端没登录 / TQ 槽位耗尽时 TDX 这条路是空的，
     # 候选池、股票名称、板块聚合全靠它撑着
     # （2026-12-02 实测：TDX 卡在登录框 → 全市场列表 0 只 → 页面全空）
+    with _A_SHARE_LOCK:
+        if _A_SHARE_FALLBACK and (now - _A_SHARE_FALLBACK_TS) < _A_SHARE_FALLBACK_TTL:
+            _A_SHARE_SOURCE = "akshare"
+            return _A_SHARE_FALLBACK
     try:
         import contextlib
         import io as _io
@@ -642,13 +667,23 @@ def get_a_share_list(refresh: bool = False) -> List[Dict]:
                        "Name": str(row.get("名称") or "").strip()})
         if sl:
             with _A_SHARE_LOCK:
-                _A_SHARE_CACHE = sl
-                _A_SHARE_CACHE_TS = now
-            logger.info("加载 A 股列表(akshare 新浪快照): %d 只", len(sl))
+                _A_SHARE_FALLBACK = sl
+                _A_SHARE_FALLBACK_TS = now
+                _A_SHARE_SOURCE = "akshare"
+            logger.info("加载 A 股列表(akshare 新浪快照，TDX 不可用): %d 只", len(sl))
             return sl
     except Exception as e:
         logger.warning("akshare 全市场快照失败: %s", e)
-    return _A_SHARE_CACHE or []
+    with _A_SHARE_LOCK:
+        # 两条路都空：优先给陈旧的 TDX 数据，其次兜底数据
+        if _A_SHARE_CACHE:
+            _A_SHARE_SOURCE = "tdx-stale"
+            return _A_SHARE_CACHE
+        if _A_SHARE_FALLBACK:
+            _A_SHARE_SOURCE = "akshare-stale"
+            return _A_SHARE_FALLBACK
+        _A_SHARE_SOURCE = "none"
+        return []
 
 
 _SECTOR_CACHE: Optional[List[Dict]] = None

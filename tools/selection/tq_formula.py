@@ -6,14 +6,14 @@
 为什么要单独一个模块
 --------------------
 1. **TQ 槽位**：通达信每个 run_mode 只有一个槽位（0/1/2/3）。
-   看板进程常年占住一个（mode=1），这里用**独立 mode**（默认 3）——
-   看板的探测顺序是 1→2→3→0，3 排在最后，撞车概率最低。
-   mode=0 是"用户手动策略"的槽位，不碰。
+   看板进程常年占住 mode=1，这里用**独立 mode**（默认 3），失败只回退到
+   空闲槽 mode=2。mode=0 是"用户手动策略"的槽位，任何路径都不碰。
 2. **绝不能漏槽位**：只有进程被强杀（taskkill / 断电）才漏；4 个槽位烧光后
    通达信再也起不来（见 keepalive 记忆）。所以 close 走 finally + atexit
    双保险，正常路径一定归还槽位。
-3. **不要 import tdx_client**：那个模块 import 阶段就有副作用（会 init+close
-   一个 TQ 槽位）。这里自己实现最小 init，不引入看板的任何代码。
+3. **不要 import tdx_client**：那个模块会 monkeypatch 掉 tqcenter 的 close，
+   同进程里 import 会让这里的 close() 变成空操作 → 槽位永久不归还。
+   这里自己实现最小 init，不引入看板的任何代码。
 
 用法（一般由 methods.py 调用，别直接用）
 --------------------------------------
@@ -27,6 +27,7 @@ import io
 import os
 import re
 import sys
+import threading
 import time
 
 # === 通达信路径（与 tdx_client 保持一致，可用环境变量覆盖） ===
@@ -55,6 +56,30 @@ _A_PREFIX = ("000", "001", "002", "003", "600", "601", "603", "605",
 
 class FormulaError(RuntimeError):
     """公式相关错误（公式不存在 / 调用失败 / 客户端没起来）"""
+
+
+def _call_with_timeout(func, timeout, *args, **kwargs):
+    """在守护线程里跑一次 TQ 调用，超时抛 TimeoutError。
+
+    故意不 join 到死：tqcenter 内部超时是 600s，而且它失败时只 print 不抛异常。
+    用线程包一层，才能把"单批卡住"变成一个上层能接住的异常。
+    """
+    box = {}
+
+    def _runner():
+        try:
+            box["value"] = func(*args, **kwargs)
+        except BaseException as e:   # noqa: BLE001 —— 要原样转交给调用方
+            box["error"] = e
+
+    t = threading.Thread(target=_runner, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        raise TimeoutError("TQ 调用超过 %.0fs 未返回" % timeout)
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
 
 
 def _setup_dll_path():
@@ -271,12 +296,21 @@ class TQFormulaRunner(object):
         return res
 
     def run(self, formula_name, stock_list=None, end_time="", count=250,
-            batch_size=100, deadline=None, progress=None, formula_arg=""):
+            batch_size=100, deadline=None, progress=None, formula_arg="",
+            batch_timeout=180.0):
         """跑选股公式，返回命中的股票代码列表。
 
-        deadline   —— time.time() 时刻；超过就抛 TimeoutError（批与批之间检查）
-        progress   —— progress(done, total) 回调
-        end_time   —— 公式的数据截止日（YYYYMMDD），留空表示客户端当前最新
+        deadline      —— time.time() 时刻；超过就抛 TimeoutError（批与批之间检查）
+        batch_timeout —— 单批 TQ 调用的硬超时（秒）
+        progress      —— progress(done, total) 回调
+        end_time      —— 公式的数据截止日（YYYYMMDD），留空表示客户端当前最新
+
+        **调用失败 ≠ 今日无标的**：tqcenter 的 formula_process_mul_xg 在失败时
+        只 print 一行「批量执行失败」然后 `return {}`，不抛异常。原来的实现
+        对 `{}` 无感 → hits=[] → methods.py 返回 [] → run_selection 写成
+        status="ok" note="今日无标的"。通达信没登录 / 客户端掉线 / 槽位被抢
+        都会被伪装成"今天没有选股结果"，而且没有任何日志。现在空返回一律
+        视为该批失败并抛 FormulaError，让上层走 status="error" + 回退上次成功结果。
         """
         if self.tq is None:
             raise FormulaError("TQ 未初始化")
@@ -285,26 +319,58 @@ class TQFormulaRunner(object):
             raise FormulaError("取不到股票列表（通达信客户端异常？）")
         hits = []
         total = len(stocks)
+        n_batches = (total + batch_size - 1) // batch_size
+        failed_batches = 0
         for i in range(0, total, batch_size):
             if deadline and time.time() > deadline:
                 raise TimeoutError("公式选股超时（已处理 %d/%d 只）" % (i, total))
+            batch_no = i // batch_size + 1
             batch = stocks[i:i + batch_size]
-            res = self.tq.formula_process_mul_xg(
-                formula_name=formula_name,
-                formula_arg=formula_arg,
-                return_count=1,
-                return_date=False,
-                stock_list=batch,
-                stock_period="1d",
-                end_time=end_time,
-                count=count,
-                dividend_type=1,
-            )
-            for code, val in (res or {}).items():
+            # 单批硬超时：tqcenter 内部是 600s，方法级 deadline 只在批与批之间
+            # 检查，不包一层的话一批卡住能把整个计划任务拖到几小时。
+            try:
+                res = _call_with_timeout(
+                    self.tq.formula_process_mul_xg, batch_timeout,
+                    formula_name=formula_name,
+                    formula_arg=formula_arg,
+                    return_count=1,
+                    return_date=False,
+                    stock_list=batch,
+                    stock_period="1d",
+                    end_time=end_time,
+                    count=count,
+                    dividend_type=1,
+                )
+            except TimeoutError:
+                raise FormulaError(
+                    "第 %d/%d 批 TQ 调用超时（>%.0fs），中止 —— "
+                    "不能把部分结果当成完整选股" % (batch_no, n_batches, batch_timeout))
+            except FormulaError:
+                raise
+            except Exception as e:
+                raise FormulaError(
+                    "第 %d/%d 批 TQ 调用异常：%s" % (batch_no, n_batches, e))
+
+            if not res:
+                failed_batches += 1
+                if progress:
+                    progress(min(i + batch_size, total), total)
+                continue
+            err_id = res.get("ErrorId")
+            if err_id not in (None, "", "0", 0):
+                raise FormulaError(
+                    "第 %d/%d 批 TQ 返回错误 ErrorId=%s" % (batch_no, n_batches, err_id))
+            for code, val in res.items():
                 if code == "ErrorId":
                     continue
                 if _is_hit(val):
                     hits.append(code)
             if progress:
                 progress(min(i + batch_size, total), total)
+
+        if failed_batches:
+            raise FormulaError(
+                "%d/%d 批 TQ 调用返回空 —— 这是**调用失败**（客户端没登录 / 掉线 / "
+                "槽位被占），不是「今日无标的」；本次结果已丢弃"
+                % (failed_batches, n_batches))
         return hits
