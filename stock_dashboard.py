@@ -1022,7 +1022,15 @@ _MARKET_FLOW_MAX_PULL = 800
 # 用多宽的窗判断"**别人**（告警扫描）是不是也在拉共享缓存"。
 # 取 180s：告警扫描盘中每 ~60s 刷一轮，180s 内一定有大批条目是新鲜的；
 # 而非交易时段它根本不跑，缓存里不会有新鲜条目。
+# 注意统计的是 `fresh_other`（**排除看板自己拉的**）——
+# 否则会自指误判：自己拉完 → 看到自己写的条目 → 以为有别人在拉 → 截断补拉。
 _SHARED_PULLER_WINDOW = 180
+
+# 全市场拉数的单飞锁：个股排榜 / 行业聚合 / 概念聚合三条路径都会调
+# _get_full_market_data，原来没有锁 → 并发时**各自都去拉一遍全市场**
+# （2026-12-05 实测日志里 14:54:06 相隔 14ms 出现两次
+#   "全市场缓存过期 2226 只" + "全 A 股数据缓存刷新 flows=3800"）。
+_MARKET_FETCH_LOCK = threading.Lock()
 
 
 def _get_full_market_data():
@@ -1038,6 +1046,18 @@ def _get_full_market_data():
     if not TDX_OK:
         return _PERIOD_CACHE
 
+    # 单飞：并发调用排队，后来者直接用先到者拉出来的结果，不再拉第二遍
+    with _MARKET_FETCH_LOCK:
+        now = time.time()
+        if _PERIOD_CACHE["ts"] and (now - _PERIOD_CACHE["ts"]) < _CACHE_TTL:
+            return _PERIOD_CACHE
+        return _fetch_full_market_data_locked()
+
+
+def _fetch_full_market_data_locked():
+    """真正拉全市场（调用方必须已持有 _MARKET_FETCH_LOCK）。"""
+    global _PERIOD_CACHE
+    now = time.time()
     try:
         if not tdx_client.health_check():
             tdx_client.init(force=True)
@@ -1062,13 +1082,13 @@ def _get_full_market_data():
             # （2026-12-05 实测踩到：非交易时段告警扫描不跑，
             #   看板每轮只拉 800/5226，板块聚合接着报"缺 4426 只"）。
             stats = tdx_client.market_flow_cache_stats(fresh_age=_SHARED_PULLER_WINDOW)
-            someone_else = stats.get("fresh", 0) > 0
+            someone_else = stats.get("fresh_other", 0) > 0
             if someone_else and len(stale) > _MARKET_FLOW_MAX_PULL:
                 logger.info("全市场缓存过期 %d 只，告警扫描正在刷新，本轮只补拉前 %d 只",
                             len(stale), _MARKET_FLOW_MAX_PULL)
                 stale = stale[:_MARKET_FLOW_MAX_PULL]
             pulled = tdx_client.batch_fund_flow(stale, max_workers=4, timeout=240)
-            tdx_client.market_flow_cache_put(pulled)
+            tdx_client.market_flow_cache_put(pulled, source="dashboard")
             flows.extend(pulled)
         # 原来这里还批量拉一遍全市场 snapshot（5226 次 TQ 调用），
         # 但结果只写进 _PERIOD_CACHE["stock_snaps"]、**从来没有被读过**
@@ -1182,10 +1202,10 @@ def fetch_sector_aggregate_tdx(prefix_filter=None, top_n=15, max_sectors=500):
                 # 同上：上限只在告警扫描也在拉时才生效，
                 # 否则（只有看板在拉）必须补齐，否则板块聚合按残缺数据算
                 stats = tdx_client.market_flow_cache_stats(fresh_age=_SHARED_PULLER_WINDOW)
-                if stats.get("fresh", 0) > 0 and len(stale) > _MARKET_FLOW_MAX_PULL:
+                if stats.get("fresh_other", 0) > 0 and len(stale) > _MARKET_FLOW_MAX_PULL:
                     stale = stale[:_MARKET_FLOW_MAX_PULL]
                 extra = tdx_client.batch_fund_flow(stale, max_workers=4, timeout=90)
-                tdx_client.market_flow_cache_put(extra)
+                tdx_client.market_flow_cache_put(extra, source="dashboard")
                 for f in extra:
                     flow_by_code[f["code"]] = f
 

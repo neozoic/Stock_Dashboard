@@ -1249,6 +1249,7 @@ MARKET_FLOW_TTL = 60.0        # 告警侧新鲜期（秒）
 _MARKET_FLOW_LOCK = threading.Lock()
 _MARKET_FLOW_DATA: Dict[str, Dict] = {}    # code -> 归一后的 flow dict
 _MARKET_FLOW_TS: Dict[str, float] = {}     # code -> 拉取时刻
+_MARKET_FLOW_SRC: Dict[str, str] = {}      # code -> 谁拉的（dashboard / alert）
 
 
 def market_flow_cache_get(codes: List[str],
@@ -1278,8 +1279,12 @@ def market_flow_cache_get(codes: List[str],
     return hits, stale
 
 
-def market_flow_cache_put(flows) -> int:
-    """把一批 flow 结果写进共享缓存。返回写入条数。"""
+def market_flow_cache_put(flows, source: str = "") -> int:
+    """把一批 flow 结果写进共享缓存。返回写入条数。
+
+    `source` 标记这批数据是谁拉的（"dashboard" / "alert"）——
+    看板要据此判断"**别人**是不是也在拉"，不能把自��刚拉的算进去。
+    """
     now = time.time()
     n = 0
     with _MARKET_FLOW_LOCK:
@@ -1291,6 +1296,8 @@ def market_flow_cache_put(flows) -> int:
                 continue
             _MARKET_FLOW_DATA[code] = f
             _MARKET_FLOW_TS[code] = now
+            if source:
+                _MARKET_FLOW_SRC[code] = source
             n += 1
     return n
 
@@ -1302,15 +1309,22 @@ def market_flow_cache_stats(fresh_age: float = MARKET_FLOW_TTL) -> Dict:
     调用方可以用更宽的窗判断"**别人**是不是也在拉"——
     例如看板用 180s 的窗：只要告警扫描在跑，缓存里就会有大量 180s 内刷过的条目，
     看板据此判断自己不必抢 TQ 锁全拉一遍。
+
+    `fresh_other` 只数**非看板自己**刷新的条目 —— 看板自拉的不能算"别人在拉"，
+    否则会出现自指误判（自己拉完 → 看到自己写的条目 → 以为有别人在拉 → 截断补拉）。
     """
     with _MARKET_FLOW_LOCK:
         now = time.time()
         total = len(_MARKET_FLOW_TS)
         ages = [now - t for t in _MARKET_FLOW_TS.values()]
-    fresh = sum(1 for a in ages if a < fresh_age)
+        fresh_codes = [c for c, t in _MARKET_FLOW_TS.items() if (now - t) < fresh_age]
+    fresh = len(fresh_codes)
+    fresh_other = sum(1 for c in fresh_codes
+                      if _MARKET_FLOW_SRC.get(c) not in ("", "dashboard"))
     return {
         "total": total,
         "fresh": fresh,
+        "fresh_other": fresh_other,
         "stale": total - fresh,
         "fresh_age": fresh_age,
         "oldest_sec": round(max(ages), 1) if ages else None,

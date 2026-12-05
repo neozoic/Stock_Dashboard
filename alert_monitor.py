@@ -949,7 +949,7 @@ class RealtimeAlertMonitor:
             tdx_client.release_tq()
             time.sleep(0.3)   # 批间让行，让看板的拉数有机会插进来
         # 写回共享缓存 —— 看板下一次刷新可以复用这批数据
-        tdx_client.market_flow_cache_put(pulled)
+        tdx_client.market_flow_cache_put(pulled, source="alert")
         flows.extend(pulled)
         return flows, False
 
