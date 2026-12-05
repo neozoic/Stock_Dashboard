@@ -1259,6 +1259,9 @@ def market_flow_cache_get(codes: List[str],
     Returns:
         (hits, stale) —— hits 是 {code: flow}（年龄在 max_age 内），
         stale 是需要重新拉的 code 列表。
+
+    ⚠️ hits 里的 dict 是**缓存本体**（不是副本），调用方只读，不得修改 ——
+    多个消费方拿到的是同一个对象。
     """
     now = time.time()
     hits: Dict[str, Dict] = {}

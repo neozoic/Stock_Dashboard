@@ -224,8 +224,18 @@ def _notify_tdx_down(message: str):
         logger.warning("通达信异常通知推送失败: %s", e)
 
 
-# 看板启动时做一次通达信守护（如果客户端未运行则尝试启动）
-if TDX_OK:
+def _precheck_tdx_client() -> None:
+    """看板启动时做一次通达信守护（如果客户端未运行则尝试启动）。
+
+    **必须由 main() 显式调用，不能放在模块级**：
+    模块级的话，任何 `import stock_dashboard`（测试脚本、一次性排查工具）
+    都会顺手 init 一条 TQ 连接 —— 通达信每个 run_mode 只有一个槽位，
+    这种"import 一下就占一个槽位"的行为正是槽位耗尽的来源之一
+    （2026-12-05 写隔离测试时实测：import 一次就打印了
+    "初始化错误：返回ID小于0" → 抢到空闲槽 → 连接已关闭）。
+    """
+    if not TDX_OK:
+        return
     logger.info("看板启动前置检查：通达信客户端进程")
     if not tdx_client.ensure_tdx_running(notify_callback=_notify_tdx_down):
         logger.error("[WARN] 通达信客户端启动失败，看板将持续报错直到客户端可用")
@@ -3098,6 +3108,9 @@ def main(port=None, fetch_interval=180):
     print(f"  访问地址: http://localhost:{port}/")
     print(f"  后台拉数间隔: {fetch_interval}s")
     print(f"  Ctrl+C 停止")
+
+    # 通达信客户端守护（原来放在模块级 —— import 这个文件就会抢一个 TQ 槽位）
+    _precheck_tdx_client()
 
     # 启动实时异动监测（如果有 alert_monitor）
     global _alert_monitor_inst

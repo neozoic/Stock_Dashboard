@@ -1,6 +1,6 @@
 # A 股资金流实时看板（Stock_Dashboard）
 
-> 版本 **v0.4.0**　|　更新日志见 [CHANGELOG.md](CHANGELOG.md)
+> 版本 **v0.5.0**　|　更新日志见 [CHANGELOG.md](CHANGELOG.md)
 
 [![GitHub](https://img.shields.io/badge/GitHub-neozoic%2FStock__Dashboard-181717?logo=github)](https://github.com/neozoic/Stock_Dashboard)
 [![Gitee](https://img.shields.io/badge/Gitee-neozoic%2Fstock__dashboard-c71d23?logo=gitee)](https://gitee.com/neozoic/stock_-dashboard)
@@ -27,6 +27,8 @@ Stock_Dashboard/
 ├── env_loader.py               # .env 加载器
 ├── dashboard.html              # 前端（ECharts 5.4.4）
 ├── echarts.min.js              # 本地 ECharts（已预下载，断网可用）
+├── common.css / clock.js       # 三页共享的样式与开盘倒计时
+├── common.js                   # 三页共享的顶栏片段（CN/US 时钟组 + 时段色条）
 ├── start_dashboard.bat         # Windows 启动脚本
 ├── .env.example                # 环境变量示例（复制成 .env 后填写）
 ├── README.md                   # 本文件
