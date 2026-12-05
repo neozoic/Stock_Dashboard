@@ -272,6 +272,11 @@ function _usNextNightStart(nowMs, y, mo, d) {
 }
 
 // 23/5 制度下的美股状态
+//
+// 23/5 之后"距开盘"这个说法就不成立了 —— 市场一天开 23 小时，
+// 开盘不再是唯一入口。有意义的是**下一个时段节点**，所以：
+//   · 在某一时段里  → "盘中 · 剩 01:00:00"（到该时段结束）+ 悬停显示下一事件
+//   · 休市窗口/周末 → "距夜盘开盘 43:00:00"（明确指出下一个交易时段从哪开始）
 function _us235Status(now) {
   const TZ = "America/New_York";
   const p = _getDtf(TZ).formatToParts(now).reduce((a, x) => {
@@ -286,48 +291,64 @@ function _us235Status(now) {
   const isWeekday = wd >= 1 && wd <= 5;     // 周一~周五
   const nowMs = now.getTime();
 
+  // 下一个事件的名字（悬停提示用）
+  const EV = {
+    nightEnd: "夜盘结束 04:00 ET",
+    dayOpen: "盘中开盘 09:30 ET",
+    dayClose: "收盘 16:00 ET",
+    afterEnd: "盘后结束 20:00 ET",
+    nightOpen: "夜盘开盘 21:00 ET",
+  };
+
   const closed = () => {
     const t = _usNextNightStart(nowMs, y, mo, d);
     if (t === null) return { state: "closed", text: "已收盘" };
-    return { state: "closed", text: `距开盘 ${fmtDuration(t - nowMs)}` };
+    return { state: "closed", text: `距夜盘开盘 ${fmtDuration(t - nowMs)}`,
+             next: EV.nightOpen };
   };
 
   // 00:00-04:00：属于"今天"这个交易日的夜盘（今天必须是工作日）
   if (curMin < 240) {
     if (!isWeekday) return closed();
     return { state: "night",
-      text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 4, 0) - nowMs)}` };
+      text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 4, 0) - nowMs)}`,
+      next: EV.nightEnd };
   }
   // 04:00-09:30 盘前
   if (curMin < 570) {
     if (!isWeekday) return closed();
     return { state: "pre",
-      text: `盘前 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 9, 30) - nowMs)}` };
+      text: `盘前 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 9, 30) - nowMs)}`,
+      next: EV.dayOpen };
   }
   // 09:30-16:00 盘中
   if (curMin < 960) {
     if (!isWeekday) return closed();
     return { state: "open",
-      text: `盘中 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 16, 0) - nowMs)}` };
+      text: `盘中 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 16, 0) - nowMs)}`,
+      next: EV.dayClose };
   }
   // 16:00-20:00 盘后
   if (curMin < 1200) {
     if (!isWeekday) return closed();
     return { state: "after",
-      text: `盘后 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 20, 0) - nowMs)}` };
+      text: `盘后 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 20, 0) - nowMs)}`,
+      next: EV.afterEnd };
   }
   // 20:00-21:00 每日休市窗口 → 今晚 21:00 开夜盘
   if (curMin < 1260) {
     const t = _usNextNightStart(nowMs, y, mo, d);
     if (t === null) return { state: "closed", text: "已收盘" };
-    return { state: "closed", text: `距夜盘开盘 ${fmtDuration(t - nowMs)}` };
+    return { state: "closed", text: `距夜盘开盘 ${fmtDuration(t - nowMs)}`,
+             next: EV.nightOpen };
   }
   // 21:00-24:00：夜盘，属于**明天**这个交易日（明天必须是工作日）
   const [ny2, nm2, nd2] = _addDays(y, mo, d, 1);
   const nwd = _weekdayOf(ny2, nm2, nd2);
   if (nwd >= 1 && nwd <= 5) {
     return { state: "night",
-      text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(ny2, nm2, nd2, 4, 0) - nowMs)}` };
+      text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(ny2, nm2, nd2, 4, 0) - nowMs)}`,
+      next: EV.nightEnd };
   }
   return closed();
 }
@@ -422,7 +443,7 @@ function buildTimeline(el, segs) {
   el._segs = segs;
 }
 
-function updateTimeline(el, segs, curMin) {
+function updateTimeline(el, segs, curMin, closed) {
   if (!el) return;
   if (el._segs !== segs) buildTimeline(el, segs);
   const mk = el.querySelector(".tl-mark");
@@ -430,14 +451,21 @@ function updateTimeline(el, segs, curMin) {
   mk.style.left = (curMin / 1440 * 100) + "%";
   const kind = _kindAt(segs, curMin);
   const k = TL_KINDS[kind] || TL_KINDS.closed;
-  mk.style.borderTopColor = k.s;
-  mk.title = "现在：" + k.t + " " + _fmtHM(curMin);
+  // 休市时三角用灰色 —— 周末时三角会落在"夜盘"色段上，
+  // 用时段色容易被误读成"正在交易"
+  mk.style.borderTopColor = closed ? TL_KINDS.closed.s : k.s;
+  mk.title = "现在：" + (closed ? "休市" : k.t) + " " + _fmtHM(curMin);
 }
 
 function updateTimelines(now) {
-  updateTimeline(document.getElementById("cn-tl"), CN_TL, _localMinutes(CN_CFG.tz, now));
+  const cn = nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute,
+    CN_CFG.sessions, CN_CFG);
+  updateTimeline(document.getElementById("cn-tl"), CN_TL,
+    _localMinutes(CN_CFG.tz, now), cn.state === "closed");
   const usSegs = now.getTime() >= US_235_SWITCH_MS ? US_TL_NEW : US_TL_OLD;
-  updateTimeline(document.getElementById("us-tl"), usSegs, _localMinutes(US_CFG.tz, now));
+  const us = usStatus(now);
+  updateTimeline(document.getElementById("us-tl"), usSegs,
+    _localMinutes(US_CFG.tz, now), us.state === "closed");
 }
 
 // 往上找真正的时钟组（.clock-group）。
@@ -462,10 +490,13 @@ function updateOpenCountdown() {
   const usEl = document.getElementById("us-open");
   if (cnEl) {
     cnEl.textContent = cn.text;
+    if (cn.next) cnEl.title = `下一事件：${cn.next}`;   // 没有就不覆盖原有 title
     _clockGroupOf(cnEl)?.classList.toggle("is-open", STATE_LABEL[cn.state]?.open ?? false);
   }
   if (usEl) {
     usEl.textContent = us.text;
+    // 23/5 之后"距开盘"不再成立，悬停告诉用户下一个具体节点
+    if (us.next) usEl.title = `下一事件：${us.next}`;
     _clockGroupOf(usEl)?.classList.toggle("is-open", STATE_LABEL[us.state]?.open ?? false);
   }
 }
