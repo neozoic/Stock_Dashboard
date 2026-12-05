@@ -775,7 +775,9 @@ const TREND_TOOLTIP_FORMATTER = function (params) {
     const p = rows[i];
     if (p && p.marker !== undefined && p.seriesName !== undefined) {
       const y = getY(p);
-      html += p.marker + " " + p.seriesName + ": " + fmtVal(y) + "<br/>";
+      // seriesName 来自后端 /api/trend 的 names.stock（通达信/akshare 的股票简称），
+      // tooltip 是按 HTML 渲染的，不转义就是一条 XSS 通道。
+      html += p.marker + " " + escapeHtml(p.seriesName) + ": " + fmtVal(y) + "<br/>";
     }
   }
   if (params.length > MAX) {
@@ -1100,6 +1102,10 @@ async function fetchData() {
         tdxDown = (hd.tdx_health === "fail" || hd.tdx_health === "unknown");
       }
     } catch (_) { }
+    // 上面两个 await 期间可能已经有新一轮 fetchData() 完成并渲染过。
+    // 序号只在第一个 await 后校验过一次 —— 这里必须再校验，否则旧的那一轮
+    // 会继续往下走，把表格/KPI 覆盖回旧快照。
+    if (seq !== dataReqSeq) return;
     if (d.error) {
       errEl.textContent = "错误: " + d.error;
       errEl.classList.add("show");
@@ -1231,7 +1237,7 @@ function renderDailyTopChart(d) {
         label: { show: false },
         tooltip: {
           show: true,
-          formatter: (p) => `${s.name}<br/>${xLabels[p.data.coord[0]]}: ${typeof p.value === "number" ? p.value.toFixed(2) + " 亿" : p.value}`,
+          formatter: (p) => `${escapeHtml(s.name)}<br/>${xLabels[p.data.coord[0]]}: ${typeof p.value === "number" ? p.value.toFixed(2) + " 亿" : p.value}`,
         }
       },
     };
@@ -1244,7 +1250,7 @@ function renderDailyTopChart(d) {
     const dayIdx = idx - (requested - have);
     const day = dayIdx >= 0 && dayIdx < have ? daily[dayIdx] : null;
     let html = `<div style="font-size:12px;line-height:1.5;max-width:380px;">`;
-    html += `<b>${xLabels[idx]}${day ? ` (${day.date || ""})` : ""}</b><br/>`;
+    html += `<b>${xLabels[idx]}${day ? ` (${escapeHtml(day.date || "")})` : ""}</b><br/>`;
     if (day) {
       const inTop = (day.stock_top || []).slice(0, 5);
       const outTop = (day.stock_bottom || []).slice(0, 5);
@@ -1423,11 +1429,14 @@ function renderMinuteChart(payload) {
       { left: 56, right: 24, top: "72%", height: "18%" },
     ],
     xAxis: [
-      { type: "category", data: ts, gridIndex: 0,
+      // show:true 必须显式写 —— minutePlaceholder 置过 xAxis.show=false，
+      // merge 模式按 index 深合并、不会删掉"上一版有、这一版没写"的键，
+      // 不写回来时间轴就永久消失（yAxis 那边已经踩过同一个坑）。
+      { show: true, type: "category", data: ts, gridIndex: 0,
         axisLabel: { color: COLOR_MUTED, fontSize: 10 },
         axisLine: { lineStyle: { color: AXIS_LINE } },
         splitLine: { show: false } },
-      { type: "category", data: ts, gridIndex: 1,
+      { show: true, type: "category", data: ts, gridIndex: 1,
         axisLabel: { show: false },
         axisLine: { lineStyle: { color: AXIS_LINE } } },
     ],

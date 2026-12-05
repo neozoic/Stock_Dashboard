@@ -457,15 +457,27 @@ function updateTimeline(el, segs, curMin, closed) {
   mk.title = "现在：" + (closed ? "休市" : k.t) + " " + _fmtHM(curMin);
 }
 
-function updateTimelines(now) {
-  const cn = nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute,
-    CN_CFG.sessions, CN_CFG);
+// 一次算出 CN/US 的时段状态，供三个 update 函数共用。
+// 原来 updateTimelines / updateOpenCountdown / updateTradingStates 各自
+// new Date() + 各自调 nextOpenCountdown()/usStatus()，同一秒里把同一份
+// 日期计算跑了 3 遍（每次内部还有多次 Intl.formatToParts）。
+function _status(now) {
+  return {
+    now: now,
+    cn: nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute,
+      CN_CFG.sessions, CN_CFG),
+    us: usStatus(now),
+  };
+}
+
+function updateTimelines(st) {
+  st = st || _status(new Date());
+  const now = st.now;
   updateTimeline(document.getElementById("cn-tl"), CN_TL,
-    _localMinutes(CN_CFG.tz, now), cn.state === "closed");
+    _localMinutes(CN_CFG.tz, now), st.cn.state === "closed");
   const usSegs = now.getTime() >= US_235_SWITCH_MS ? US_TL_NEW : US_TL_OLD;
-  const us = usStatus(now);
   updateTimeline(document.getElementById("us-tl"), usSegs,
-    _localMinutes(US_CFG.tz, now), us.state === "closed");
+    _localMinutes(US_CFG.tz, now), st.us.state === "closed");
 }
 
 // 往上找真正的时钟组（.clock-group）。
@@ -481,10 +493,9 @@ function _clockGroupOf(el) {
   return null;
 }
 
-function updateOpenCountdown() {
-  const now = new Date();
-  const cn = nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute, CN_CFG.sessions, CN_CFG);
-  const us = usStatus(now);
+function updateOpenCountdown(st) {
+  st = st || _status(new Date());
+  const cn = st.cn, us = st.us;
 
   const cnEl = document.getElementById("cn-open");
   const usEl = document.getElementById("us-open");
@@ -501,10 +512,9 @@ function updateOpenCountdown() {
   }
 }
 
-function updateTradingStates() {
-  const now = new Date();
-  const cn = nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute, CN_CFG.sessions, CN_CFG);
-  const us = usStatus(now);
+function updateTradingStates(st) {
+  st = st || _status(new Date());
+  const cn = st.cn, us = st.us;
 
   const apply = (id, info) => {
     const wrap = document.getElementById(id);
@@ -520,14 +530,15 @@ function updateTradingStates() {
 
   // ---- 自启动 ----
   updateClocks();
-  updateOpenCountdown();
-  updateTradingStates();
-  updateTimelines(new Date());
+  const st0 = _status(new Date());
+  updateOpenCountdown(st0);
+  updateTradingStates(st0);
+  updateTimelines(st0);
   setInterval(function () {
-    const now = new Date();
+    const st = _status(new Date());
     updateClocks();
-    updateOpenCountdown();
-    updateTradingStates();
-    updateTimelines(now);
+    updateOpenCountdown(st);
+    updateTradingStates(st);
+    updateTimelines(st);
   }, 1000);
 })();

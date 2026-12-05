@@ -410,6 +410,8 @@
   var chart = null;
   var bands = [];       // 0AMV 多/空头区间
   var curSelDate = "";  // 选股汇总当前查看的日期（空 = 最新）
+  var ovSeq = 0;        // 大盘概览请求序号（丢弃过期响应）
+  var selSeq = 0;       // 选股汇总请求序号（丢弃过期响应）
   var state = null;     // 当前区间状态
   var latest = null;    // 最新一天的 活跃/死筹/活跃占比
   var stateDays = null; // 当前区间已持续几个交易日
@@ -565,18 +567,62 @@
     return 1;   // 日K
   }
 
+  // 把 "2026-12-01" 转成 20261201（数字）。整个 dates 数组只转一次 ——
+  // 原来是在 bands × dates 的双重循环里每次迭代都 replace 一次，
+  // 660 段区间 × 2500 根 K 线 ≈ 165 万次字符串分配，大盘图和侧栏图各跑一遍，
+  // 是选股页最明显的卡顿源。
+  function toDateNums(dates) {
+    var out = new Array(dates.length);
+    for (var i = 0; i < dates.length; i++) {
+      out[i] = Number(String(dates[i] || "").replace(/-/g, "")) || 0;
+    }
+    return out;
+  }
+
+  // 升序数组二分：第一个 >= x 的下标（全部小于则返回 length）
+  function lowerBound(arr, x) {
+    var lo = 0, hi = arr.length;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (arr[mid] < x) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  // 升序数组二分：第一个 > x 的下标
+  function upperBound(arr, x) {
+    var lo = 0, hi = arr.length;
+    while (lo < hi) {
+      var mid = (lo + hi) >> 1;
+      if (arr[mid] <= x) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  // 区间 [st, en] 覆盖到的 bar 下标范围。
+  //   si = 第一个"周期结束日 >= 区间开始"的 bar（该 bar 覆盖区间开头）
+  //   ei = 最后一个"周期起始日 <= 区间结束"的 bar（该 bar 与区间有重叠）
+  // 区间末尾超出 K 线范围时 ei 退到 si，至少留一根。
+  function bandRange(dnum, st, en, off) {
+    var si = lowerBound(dnum, st);
+    if (si >= dnum.length) return null;
+    var ei = upperBound(dnum, en + off) - 1;
+    if (ei < si) ei = si;
+    return [si, ei];
+  }
+
   function buildMarkArea(dates, period) {
     if (!dates.length) return [];
     var off = periodOffset(period);
-    var first = dates[0].replace(/-/g, "");
-    var last = dates[dates.length - 1].replace(/-/g, "");
+    var dnum = toDateNums(dates);
+    var first = dnum[0], last = dnum[dnum.length - 1];
     var areas = [];
     // 当前区间：画得更醒目（色深一点 + 边框），一眼能看出"现在在哪一段"
-    var curBand = currentBand(dates, off, first, last);
+    var curBand = currentBand(dnum, off);
     for (var i = 0; i < bands.length; i++) {
       var b = bands[i];
-      var st = fmtDate(b.start).replace(/-/g, "");
-      var en = fmtDate(b.end).replace(/-/g, "");
+      var st = Number(fmtDate(b.start).replace(/-/g, ""));
+      var en = Number(fmtDate(b.end).replace(/-/g, ""));
       if (!st || !en) continue;
       // 整个区间都在 K 线范围之外 -> 跳过
       //   早于范围：K线2020起，区间可能回溯到1993 —— 不跳过的话会被压成 [0,0]，
@@ -584,16 +630,9 @@
       if (en < first) continue;
       if (st > last) continue;
 
-      var si = -1, ei = -1;
-      for (var j = 0; j < dates.length; j++) {
-        var dj = dates[j].replace(/-/g, "");
-        // bar 的周期结束日 >= 区间开始 -> 该 bar 覆盖区间开头
-        if (si < 0 && dj >= st) si = j;
-        // bar 的周期起始日 <= 区间结束 -> 该 bar 与区间有重叠
-        if (dj - off <= en) ei = j;
-      }
-      if (si < 0) continue;
-      if (ei < si) ei = si;                  // 区间末尾超出K线 -> 至少留一根
+      var r = bandRange(dnum, st, en, off);
+      if (!r) continue;
+      var si = r[0], ei = r[1];
       var isCur = curBand && si === curBand[0] && ei === curBand[1];
       var base = b.type === "空头波段" ? COLOR_SHORT : COLOR_LONG;
       // 当前区间用更深的填充色，但**不画边框**：区间很短时（比如只有 1~2 天）
@@ -614,20 +653,12 @@
   }
 
   // 找出"当前"所处的区间在 K 线上的索引范围
-  function currentBand(dates, off, first, last) {
-    if (!state || !state.type || !dates.length) return null;
-    var st = fmtDate(state.start).replace(/-/g, "");
-    var en = fmtDate(state.end || state.start).replace(/-/g, "");
+  function currentBand(dnum, off) {
+    if (!state || !state.type || !dnum.length) return null;
+    var st = Number(fmtDate(state.start).replace(/-/g, ""));
+    var en = Number(fmtDate(state.end || state.start).replace(/-/g, ""));
     if (!st) return null;
-    var si = -1, ei = -1;
-    for (var j = 0; j < dates.length; j++) {
-      var dj = dates[j].replace(/-/g, "");
-      if (si < 0 && dj >= st) si = j;
-      if (dj - off <= en) ei = j;
-    }
-    if (si < 0) return null;
-    if (ei < si) ei = si;
-    return [si, ei];
+    return bandRange(dnum, st, en, off);
   }
 
   function render(bars, name, period) {
@@ -941,9 +972,13 @@
     var url = "/api/index/kline?code=" + encodeURIComponent(cur.code) +
               "&period=" + encodeURIComponent(cur.period);
     document.getElementById("ov-meta").textContent = "加载中…";
+    // 请求序号闸门：快速切周期/指数时旧响应后到会盖掉新周期的图。
+    // （drawer 的 loadStockChart 有 drSeq，这里原来漏了。）
+    var seq = ++ovSeq;
     fetch(url, { cache: "no-store" })
       .then(function (r) { return r.json(); })
       .then(function (d) {
+        if (seq !== ovSeq) return;   // 已有更新的请求在路上，丢弃这份
         if (!d.ok) {
           document.getElementById("ov-meta").textContent = "加载失败：" + (d.message || d.error);
           return;
@@ -954,6 +989,7 @@
         updateMeta(d.name || cur.code, d.count || 0);
       })
       .catch(function () {
+        if (seq !== ovSeq) return;
         document.getElementById("ov-meta").textContent = "加载失败";
       });
   }
@@ -963,7 +999,7 @@
   function esc(s) {
     return String(s === null || s === undefined ? "" : s)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
   }
 
   // 底部「选股方法」卡片：展示每个方法的状态（待实现 / 今日 N 只 / 出错）
@@ -1116,10 +1152,18 @@
     }
     var url = "/api/select/summary";
     if (curSelDate) url += "?date=" + encodeURIComponent(curSelDate);
+    // 请求序号闸门：快速切日期时旧响应后到会盖掉新日期的表，
+    // 更糟的是 renderSelectSummary 会用响应里的 date 改写 curSelDate，
+    // 把用户下一次切换的基准改回旧日期。
+    var seq = ++selSeq;
     fetch(url, { cache: "no-store" })
       .then(function (r) { return r.json(); })
-      .then(renderSelectSummary)
+      .then(function (d) {
+        if (seq !== selSeq) return;
+        renderSelectSummary(d);
+      })
       .catch(function () {
+        if (seq !== selSeq) return;
         document.getElementById("sel-meta").textContent = "加载失败";
       });
   }
@@ -1248,11 +1292,13 @@
     return v;
   }
 
-  function drPanels() {
+  function drPanels(period) {
     // 按勾选顺序返回要画的指标面板
     // 分时只有一个交易日的序列，MACD/KDJ 没意义 —— 直接不画，
     // 但**保留勾选状态**（切回日K时用户的偏好还在）
-    var isMin = dr.period === "minute";
+    // period 由调用方传入（数据自带的周期），不读全局 dr.period ——
+    // 勾选指标时重绘的是 dr.last，它可能还是上一个周期的数据。
+    var isMin = (period || dr.period) === "minute";
     var p = [];
     if (document.getElementById("dr-i-vol").checked) p.push("vol");
     if (!isMin && document.getElementById("dr-i-macd").checked) p.push("macd");
@@ -1396,8 +1442,13 @@
   function renderStockChart(d) {
     if (!d || !drChart) return;
     var bars = d.bars || [];
-    var isMin = dr.period === "minute";
-    var panels = drPanels();
+    // 周期以**数据自带的**为准，不读全局 dr.period：
+    // 勾选/取消指标时重绘的是 dr.last，如果用户刚切过周期、响应还没回来，
+    // dr.period 已经是新周期而 dr.last 还是旧数据 —— 拿日 K 数据按分时模式渲染，
+    // bars[i].date.slice(11,16) 得到空串 → drTradingIndex("") → NaN → 整张图空白。
+    var period = d.period || dr.period;
+    var isMin = period === "minute";
+    var panels = drPanels(period);
     // 分时模式下 MACD/KDJ 画不了 —— 勾选框置灰（但保留用户的选择）
     ["dr-i-macd", "dr-i-kdj"].forEach(function (id) {
       var el = document.getElementById(id);
@@ -1564,7 +1615,7 @@
       // 独立成一个 series 且 z 压到 K 线下面（z:3）——
       // 挂在 candlestick 上会画在 K 线**之上**，窄区间会把最后一两根糊住。
       if (bands.length) {
-        var areas = buildMarkArea(dates, dr.period);
+        var areas = buildMarkArea(dates, period);
         if (areas.length) {
           series.push({
             name: "区间", type: "line", data: [], z: 1, silent: true,

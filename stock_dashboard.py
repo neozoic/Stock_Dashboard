@@ -717,10 +717,17 @@ _STOCK_CHART_PERIODS = ("day", "week", "month", "minute")
 
 _SINA_PREFIX = {"SH": "sh", "SZ": "sz", "BJ": "bj"}
 
-# 新浪分钟线拉一次要 5 秒，缓存 60 秒（同一天同一只股票反复切日期时用得上）
+# 新浪分钟线拉一次要 5 秒，缓存 1 小时（数据是日粒度的历史，60s TTL 只会
+# 让每分钟白烧一次 5s 的全量请求）
 _STOCK_MINUTE_CACHE = {}
 _STOCK_MINUTE_LOCK = threading.Lock()
-_STOCK_MINUTE_TTL = 60.0
+_STOCK_MINUTE_TTL = 3600.0
+_STOCK_MINUTE_MAX_ENTRIES = 8
+# akshare 这个接口返回的是**全历史**（5 年 × 244 天 × 240 分钟 ≈ 29 万根）。
+# 全部转成 dict 缓存，单只股票就是 ~100MB，而且条目只在 TTL 过期时被覆盖、
+# 永不淘汰 —— 浏览 30 只股票就是数 GB 常驻。侧栏的日期下拉只要最近 30 天，
+# 这里留 60 天余量，在转 dict **之前**先按日期截断。
+_STOCK_MINUTE_KEEP_DAYS = 60
 # 新浪日线兜底缓存（TDX 没有本地数据时用）
 _STOCK_DAILY_CACHE = {}
 _STOCK_DAILY_TTL = 300.0
@@ -737,7 +744,9 @@ def _sina_symbol(code):
 
 
 def _fetch_stock_minute_sina(code):
-    """新浪 1 分钟线（全历史）。返回 [{date, open, high, low, close, volume, amount}]，失败返回 []。
+    """新浪 1 分钟线（只保留最近 60 个交易日）。
+
+    返回 [{date, open, high, low, close, volume, amount}]，失败返回 []。
 
     ⚠️ akshare 这个接口回来的**所有列都是字符串**，直接 sum() 会得到天文数字
     （字符串拼接），必须逐列 astype(float)。
@@ -758,6 +767,12 @@ def _fetch_stock_minute_sina(code):
             for c in ("day", "open", "high", "low", "close", "volume", "amount"):
                 if c in df.columns:
                     df[c] = df[c].astype(str).astype(float) if c != "day" else df[c].astype(str)
+            # 先在 DataFrame 上按日期截断，再转 dict —— 截断前转 dict 的话
+            # 29 万行会先变成 29 万个字典，内存峰值和耗时都白付。
+            if "day" in df.columns and len(df):
+                keep = sorted({str(x)[:10] for x in df["day"]})[-_STOCK_MINUTE_KEEP_DAYS:]
+                keep_set = set(keep)
+                df = df[df["day"].astype(str).str[:10].isin(keep_set)]
             for _, row in df.iterrows():
                 bars.append({
                     "date": str(row.get("day"))[:19],
@@ -774,6 +789,11 @@ def _fetch_stock_minute_sina(code):
     if bars:
         with _STOCK_MINUTE_LOCK:
             _STOCK_MINUTE_CACHE[code] = {"ts": now, "bars": bars}
+            # LRU 淘汰：条目数超上限就删最旧的一条
+            if len(_STOCK_MINUTE_CACHE) > _STOCK_MINUTE_MAX_ENTRIES:
+                oldest = min(_STOCK_MINUTE_CACHE.items(),
+                             key=lambda kv: kv[1]["ts"])[0]
+                _STOCK_MINUTE_CACHE.pop(oldest, None)
     return bars
 
 
