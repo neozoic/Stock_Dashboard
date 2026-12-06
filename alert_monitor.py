@@ -248,6 +248,25 @@ def in_trading_hours(now=None) -> bool:
     return (dtime(9, 30) <= t <= dtime(11, 30)) or (dtime(13, 0) <= t <= dtime(15, 0))
 
 
+def is_trading_day(now=None) -> bool:
+    """是否 A 股交易日（不限时段，北京时间）。
+
+    与 in_trading_hours 的区别：**不看时段**。
+    「收盘后仍要做事」的场景（0AMV 的 15:15 收盘推送）必须用这个 ——
+    in_trading_hours 在 15:15 恒为 False（15:00 就收盘了）。
+
+    法定节假日同样排除；日历取不到时降级为只判 weekday
+    （与 in_trading_hours 保持一致的降级策略）。
+    """
+    now = now or datetime.now(timezone(timedelta(hours=8)))
+    if now.weekday() > 4:
+        return False
+    cal = _get_trade_calendar()
+    if cal is None:
+        return True
+    return now.strftime("%Y-%m-%d") in cal
+
+
 # ============================================================
 # 节流器（防止同一只股票重复推送）
 # ============================================================

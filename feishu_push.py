@@ -40,9 +40,11 @@ FEISHU_MODE 取值：
     channel_name()                  "app" / "webhook" / "both" / "none"
     build_alert_card(...)           异动卡片（纯函数）
     build_system_card(...)          系统通知卡片（纯函数）
+    build_market_card(...)          行情快照卡片（纯函数）
     enqueue_card(card) / enqueue_text(text)   非阻塞入队
     notify_alert(alert)             异动告警便捷封装
     notify_system(title, lines, level)        系统通知便捷封装
+    notify_market(title, subtitle, fields, up)  行情卡片便捷封装
     status()                        运行状态（给 /api 用）
     shutdown(timeout)               退出前把队列发完
 """
@@ -58,7 +60,9 @@ from datetime import datetime, timezone, timedelta
 
 __all__ = [
     "is_configured", "channel_name", "build_alert_card", "build_system_card",
+    "build_market_card",
     "enqueue_card", "enqueue_text", "notify_alert", "notify_system",
+    "notify_market",
     "status", "shutdown",
 ]
 
@@ -394,6 +398,46 @@ def build_system_card(title, lines, level="info"):
             "header": {
                 "title": {"tag": "plain_text", "content": str(title)},
                 "template": template,
+            },
+            "elements": elements,
+        },
+    }
+
+
+def build_market_card(title, subtitle, fields, up=True):
+    """构造一张行情快照卡片（纯函数 —— 不触网、不入队）
+
+    用于"某个指标当前值 + 涨跌幅"这类播报（0AMV 活跃市值等）。
+    与 build_alert_card 的区别：字段语义是行情，不是异动。
+
+      title     卡片头标题（如 "📊 活跃市值 · 14:45 实时"）
+      subtitle  主体第一行（如 "活跃市值 (Z_SK0AMV)"）
+      fields    [(标签, 值), ...] —— 每行放 2 个字段
+      up        True=涨（红头） / False=跌（绿头）
+                沿用看板的"红涨绿跌"约定，与 build_alert_card 里
+                limit_up=red / limit_down=green 一致
+    """
+    elements = []
+    if subtitle:
+        elements.append({"tag": "div", "text": {"tag": "lark_md",
+                                                "content": f"**{subtitle}**"}})
+    pairs = list(fields or [])
+    for i in range(0, len(pairs), 2):
+        row = []
+        for label, value in pairs[i:i + 2]:
+            row.append({"is_short": True,
+                        "text": {"tag": "lark_md",
+                                 "content": f"**{label}**\n{value}"}})
+        elements.append({"tag": "div", "fields": row})
+    if not elements:
+        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "-"}})
+    return {
+        "msg_type": "interactive",
+        "card": {
+            "config": {"wide_screen_mode": True},
+            "header": {
+                "title": {"tag": "plain_text", "content": str(title)},
+                "template": "red" if up else "green",
             },
             "elements": elements,
         },
@@ -739,6 +783,16 @@ def notify_system(title, lines, level="info"):
         return enqueue_card(card)
     except Exception as e:
         logger.error("飞书系统通知构造失败: %s", type(e).__name__)
+        return False
+
+
+def notify_market(title, subtitle, fields, up=True):
+    """推送一条行情快照卡片（0AMV 涨跌幅播报等）"""
+    try:
+        card = build_market_card(title, subtitle, fields, up=up)
+        return enqueue_card(card)
+    except Exception as e:
+        logger.error("飞书行情卡片构造失败: %s", type(e).__name__)
         return False
 
 
