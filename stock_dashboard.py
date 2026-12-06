@@ -204,6 +204,14 @@ except Exception as e:
     logger.warning("alert_monitor 加载失败: %s", e)
     ALERT_OK = False
 
+# === 0AMV 活跃市值定时推送（14:45 实时 / 15:15 收盘）===
+try:
+    import oamv_push
+    OAMV_OK = True
+except Exception as e:
+    logger.warning("oamv_push 加载失败: %s", e)
+    OAMV_OK = False
+
 
 def _notify_tdx_down(message: str):
     """通达信客户端不可用时的通知回调 — 写日志 + 飞书消息
@@ -2242,6 +2250,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_oamv_intraday()
         elif route.startswith("/api/oamv/bands"):
             self._serve_oamv_bands()
+        elif route.startswith("/api/oamv/push-status"):
+            self._serve_oamv_push_status()
         elif route.startswith("/api/indicator"):
             self._serve_indicator()
         elif route.startswith("/api/data/period_compare"):
@@ -2676,6 +2686,27 @@ class Handler(BaseHTTPRequestHandler):
             return
         payload.setdefault("ok", True)
         payload["source"] = OAMV_BANDS_FILE
+        self._send_json_response(200, payload)
+
+    def _serve_oamv_push_status(self):
+        """GET /api/oamv/push-status — 0AMV 定时推送的运行状态
+
+        看今天推没推、用的什么数据、前收取自哪个源。
+        模块不可用时返回 ok=False，不抛异常。
+        """
+        if not OAMV_OK:
+            self._send_json_response(200, {
+                "ok": False, "code": 200, "error": "oamv_push_unavailable",
+                "message": "oamv_push 模块加载失败"})
+            return
+        try:
+            payload = oamv_push.status()
+        except Exception as e:
+            logger.warning("读取 0AMV 推送状态失败: %s", e)
+            self._send_json_response(200, {
+                "ok": False, "code": 200, "error": "oamv_push_error",
+                "message": str(e)[:200]})
+            return
         self._send_json_response(200, payload)
 
     def _serve_oamv_intraday(self):
@@ -3171,6 +3202,11 @@ def main(port=None, fetch_interval=180):
     bg_thread = make_thread(background_loop, fetch_interval, stop_event)
     period_thread = make_thread(period_background_loop, PERIOD_FETCH_INTERVAL, stop_event)
     daily_thread = make_thread(daily_snapshot_loop, 60, stop_event)
+    # 0AMV 定时推送（14:45 实时 / 15:15 收盘）。模块不可用时不启线程 ——
+    # 宁可没这个功能，也别让看板因为它起不来。
+    oamv_thread = None
+    if OAMV_OK:
+        oamv_thread = make_thread(oamv_push.loop, 20, stop_event)
 
     # 立即拉一次（独立线程）
     def initial_fetch():
@@ -3223,9 +3259,14 @@ def main(port=None, fetch_interval=180):
                 pass
         # 等后台线程（最多 10s）
         stuck = []
-        for name, th in [("background_loop", bg_thread),
-                          ("period_background_loop", period_thread),
-                          ("daily_snapshot_loop", daily_thread)]:
+        join_list = [("background_loop", bg_thread),
+                     ("period_background_loop", period_thread),
+                     ("daily_snapshot_loop", daily_thread)]
+        if oamv_thread is not None:
+            # 0AMV 线程也会往飞书队列入队 —— 必须排在 feishu_push.shutdown()
+            # 之前 join 掉，否则它 shutdown 之后又入队的消息就永远发不出去了
+            join_list.append(("oamv_push_loop", oamv_thread))
+        for name, th in join_list:
             th.join(timeout=10)
             if th.is_alive():
                 logger.warning("[stop] %s 未能在 10s 内退出，强制离开", name)
