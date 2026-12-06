@@ -38,15 +38,25 @@ FEISHU_WEBHOOK = os.environ.get("STOCK_FLOW_FEISHU_WEBHOOK", "").strip()
 
 # === 飞书推送的异动类型白名单 ===
 # 逗号分隔；留空 = 全推。
-# 默认只推"更重要"的那几类：主力大额流入/流出 + 触及涨跌停。
-# price_jump（价格异动）量最大但信息密度最低 —— 实测 2026-11-26
-# 它占全天异动的 33%（2064/6322），而真正值得看的涨跌停才 497 只。
-# turnover_spike 同理。想收就在这里加回去，例如：
+# 默认只推"更重要"的那几类：主力大额流入/流出。
+#
+# 2026-12-06 起**移除 limit_up / limit_down**（用户要求"先停止推送"）：
+# 触及涨跌停的票每天几十上百条，噪音远大于信息量。
+#
+# 注意边界（改这块时别搞混）：
+#   · 只影响**飞书**。通达信 TQ 信号窗口回推（send_warn_to_tdx）**不受影响**，
+#     它是另一个通道、不刷群，用户没要求停。
+#   · 异动**检测**照旧（detect() 仍产出 limit_up/limit_down），
+#     看板页面照常显示涨跌停异动，只是不再推飞书。
+#
+# price_jump（价格异动）同样没进白名单 —— 实测 2026-11-26 它占全天异动的
+# 33%（2064/6322），信息密度最低。turnover_spike 同理（而且它目前压根
+# 没有检测逻辑，是个死类型）。想收就在这里加回去，例如：
 #   FEISHU_ALERT_TYPES=big_inflow,big_outflow,limit_up,limit_down,price_jump
 FEISHU_ALERT_TYPES = {
     t.strip() for t in os.environ.get(
         "FEISHU_ALERT_TYPES",
-        "big_inflow,big_outflow,limit_up,limit_down",
+        "big_inflow,big_outflow",
     ).split(",") if t.strip()
 }
 
