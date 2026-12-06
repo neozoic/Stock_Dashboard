@@ -149,6 +149,69 @@ def main() -> int:
                 detail = f"JSON 解析失败: {e}"
         check(f"GET {path}", ok, detail)
 
+    # ---------- 6b. 知行趋势线（通达信自定义公式）----------
+    print("\n[6b] 知行趋势线（通达信自定义指标公式「知行趋势线-ZG」）")
+    # 不带 ind 参数 → 不该算指标（省一次 TQ 调用）
+    st, b, ms, _ = http(f"{base}/api/stock/chart?code=600519.SH&period=day")
+    if st == 200:
+        try:
+            d = json.loads(b.decode("utf-8", "replace"))
+            check("个股K线不带 ind 参数时不返回指标",
+                  d.get("indicator") is None, f"indicator={type(d.get('indicator')).__name__}")
+        except Exception as e:
+            check("个股K线不带 ind 参数时不返回指标", False, str(e)[:120])
+    else:
+        print("       (跳过：/api/stock/chart 不可用)")
+
+    # 带 ind=zhixing → 指标长度必须与 K 线根数一致（末尾对齐）
+    st, b, ms, _ = http(f"{base}/api/stock/chart?code=600519.SH&period=day&ind=zhixing")
+    if st == 200:
+        try:
+            d = json.loads(b.decode("utf-8", "replace"))
+            ind = d.get("indicator") or {}
+            vals = ind.get("values") or []
+            nbars = len(d.get("bars") or [])
+            if not vals:
+                # 通达信不可用 / 公式不在客户端里 —— 不算失败，但要看得出来
+                check("个股K线带 ind=zhixing 返回指标", True,
+                      "指标为空（通达信不可用或客户端里没这个公式）—— 跳过长度校验")
+            else:
+                check("个股K线带 ind=zhixing 返回指标",
+                      ind.get("name") == "知行短期趋势线",
+                      f"name={ind.get('name')}")
+                check("指标长度 == K线根数（末尾对齐）",
+                      len(vals) == nbars, f"指标{len(vals)} vs K线{nbars}")
+                check("指标值都是数字或 null",
+                      all(v is None or isinstance(v, (int, float)) for v in vals), "")
+        except Exception as e:
+            check("个股K线带 ind=zhixing 返回指标", False, str(e)[:120])
+    else:
+        check("个股K线带 ind=zhixing 返回指标", False, f"status={st}")
+
+    # 不支持的周期 → 不该返回指标（分时是新浪数据源，年K是 Python 聚合的）
+    st, b, ms, _ = http(f"{base}/api/index/kline?code=000001.SH&period=year&ind=zhixing")
+    if st == 200:
+        try:
+            d = json.loads(b.decode("utf-8", "replace"))
+            check("指数年K不返回指标（年线是聚合的，公式没有年周期）",
+                  d.get("indicator") is None, "")
+        except Exception as e:
+            check("指数年K不返回指标", False, str(e)[:120])
+
+    # 白名单闸门。
+    # ⚠️ 这里**故意不 import tdx_client** —— 本脚本的硬约束：
+    #    "绝不能 import stock_dashboard / tdx_client"（模块导入有副作用，
+    #    会 init+close 一个通达信 TQ 槽位，烧光 4 个 TQ 就再也起不来）。
+    #    白名单的实际拦截由上面的 HTTP 检查走真实路径覆盖（那条路经过白名单）。
+    try:
+        tsrc = open(os.path.join(PROJECT_DIR, "tdx_client.py"), encoding="utf-8").read()
+        check("知行趋势线在自定义公式白名单里",
+              '"知行趋势线-ZG"' in tsrc, "")
+        check("get_custom_indicator 有白名单闸门",
+              "CUSTOM_INDICATOR_FORMULAS" in tsrc and "不在白名单" in tsrc, "")
+    except Exception as e:
+        check("知行趋势线白名单检查", False, str(e)[:120])
+
     # ---------- 7. 告警链路状态 ----------
     print("\n[7] 告警链路")
     st, b, ms, _ = http(f"{base}/api/alerts")

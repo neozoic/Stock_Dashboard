@@ -303,6 +303,7 @@
         <option value="month">月 K</option>
         <option value="year">年 K</option>
       </select>
+      <label class="dr-chk" id="ov-i-zxt-lbl" title="通达信自定义指标公式「知行趋势线-ZG」的短期趋势线"><input type="checkbox" id="ov-i-zxt">知行趋势线</label>
       <span class="ov-note" id="ov-note"></span>
     </div>
     <div class="ov-stats" id="ov-stats"></div>
@@ -340,6 +341,7 @@
       <label class="dr-chk on"><input type="checkbox" id="dr-i-vol" checked>成交量</label>
       <label class="dr-chk on"><input type="checkbox" id="dr-i-macd" checked>MACD</label>
       <label class="dr-chk on"><input type="checkbox" id="dr-i-kdj" checked>KDJ</label>
+      <label class="dr-chk" id="dr-i-zxt-lbl" title="通达信自定义指标公式「知行趋势线-ZG」的短期趋势线"><input type="checkbox" id="dr-i-zxt">知行趋势线</label>
       <span class="dr-legend" title="背景色 = 0AMV 活跃市值的多/空头区间（大盘级信号）">
         <i class="lg lg-long"></i>多头区间<i class="lg lg-short"></i>空头波段
       </span>
@@ -639,7 +641,7 @@
     return bandRange(dnum, st, en, off);
   }
 
-  function render(bars, name, period) {
+  function render(bars, name, period, indicator) {
     var realDates = bars.map(function (b) { return b.date; });
     // 区间色带要用**真实日期**算（末尾补的空位会让 last 变成空串）
     var areas = buildMarkArea(realDates, period || cur.period);
@@ -660,6 +662,14 @@
     var kdj = calcKDJ(bars);
     macd.dif.push(null); macd.dea.push(null); macd.hist.push(null);
     kdj.K.push(null); kdj.D.push(null); kdj.J.push(null);
+
+    // 知行短期趋势线（通达信自定义公式「知行趋势线-ZG」算的，后端已按 bars 末尾对齐）
+    // 末尾同样补 null —— 少了这个会整体错位一格
+    var zxt = null;
+    if (indicator && indicator.values && indicator.values.length) {
+      zxt = indicator.values.slice();
+      zxt.push(null);
+    }
 
     var opt = {
       animation: false,
@@ -740,7 +750,9 @@
         }
       },
       legend: {
-        data: [name, "DIF", "DEA", "K", "D", "J"], top: 0,
+        // 知行趋势线是可选的 —— 关掉时不要在图例里留一个空条目
+        data: zxt ? [name, "DIF", "DEA", "K", "D", "J", "知行趋势线"]
+                  : [name, "DIF", "DEA", "K", "D", "J"], top: 0,
         itemWidth: 10, itemHeight: 8, itemGap: 10,
         textStyle: { color: COLOR_MUTED, fontSize: 11 }
       },
@@ -880,6 +892,18 @@
         }
       ]
     };
+    // 知行短期趋势线 —— 叠加在主图 K 线上（价格刻度，同一个 y 轴）。
+    // z:5 压在 K 线(z:3)之上。颜色用青色（#2f9fb2）：红绿是涨跌语义色不能用，
+    // 琥珀(#b8841c)已经被均价/DIF 占了。
+    if (zxt) {
+      opt.series.push({
+        name: "知行趋势线", type: "line", xAxisIndex: 0, yAxisIndex: 0,
+        data: zxt, symbol: "none", showSymbol: false, z: 5,
+        lineStyle: { width: 1.3, color: "#2f9fb2" },
+        itemStyle: { color: "#2f9fb2" },
+        endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
+      });
+    }
     chart.setOption(opt, true);
   }
 
@@ -962,9 +986,33 @@
     box.innerHTML = items.join("");
   }
 
+  // ---- 知行趋势线（通达信自定义指标公式「知行趋势线-ZG」）----
+  // 年K 不支持：年线是 Python 按自然年聚合的（TDX 没有年周期），公式没有年周期
+  function ovZxtEnabled() {
+    var el = document.getElementById("ov-i-zxt");
+    return !!(el && el.checked) && cur.period !== "year";
+  }
+
+  // 周期切到年K时把开关置灰并自动取消勾选（别让用户以为能画）
+  function syncOvZxt() {
+    var el = document.getElementById("ov-i-zxt");
+    var lbl = document.getElementById("ov-i-zxt-lbl");
+    if (!el || !lbl) return;
+    var ok = cur.period !== "year";
+    el.disabled = !ok;
+    lbl.classList.toggle("dr-dim", !ok);
+    lbl.title = ok
+      ? "通达信自定义指标公式「知行趋势线-ZG」的短期趋势线"
+      : "年K 不支持 —— 年线是按自然年聚合的，通达信公式没有年周期";
+    if (!ok && el.checked) { el.checked = false; lbl.classList.remove("on"); }
+  }
+
   function load() {
     var url = "/api/index/kline?code=" + encodeURIComponent(cur.code) +
               "&period=" + encodeURIComponent(cur.period);
+    // 知行趋势线：勾选了才让后端算（走通达信公式，多一次 TQ 调用）。
+    // 年K 不支持（年线是 Python 聚合的，通达信公式没有年周期）。
+    if (ovZxtEnabled()) url += "&ind=zhixing";
     document.getElementById("ov-meta").textContent = "加载中…";
     // 请求序号闸门：快速切周期/指数时旧响应后到会盖掉新周期的图。
     // （drawer 的 loadStockChart 有 drSeq，这里原来漏了。）
@@ -979,7 +1027,7 @@
         }
         klineMeta.dataDate = d.data_date || null;
         klineMeta.patched = !!d.tail_patched;
-        render(d.bars || [], d.name || cur.code, d.period || cur.period);
+        render(d.bars || [], d.name || cur.code, d.period || cur.period, d.indicator);
         updateMeta(d.name || cur.code, d.count || 0);
       })
       .catch(function () {
@@ -1326,6 +1374,28 @@
     return p;
   }
 
+  // ---- 知行趋势线（通达信自定义指标公式「知行趋势线-ZG」）----
+  // 分时不支持：分时图的数据源是新浪分钟线（通达信本地 1 分钟缓存停在几个月前），
+  // 而公式算的是通达信自己的数据 —— 两份数据对不上，画了就是错的。
+  function drZxtEnabled() {
+    var el = document.getElementById("dr-i-zxt");
+    return !!(el && el.checked) && dr.period !== "minute";
+  }
+
+  // 切到分时时把开关置灰并自动取消勾选
+  function syncDrZxt() {
+    var el = document.getElementById("dr-i-zxt");
+    var lbl = document.getElementById("dr-i-zxt-lbl");
+    if (!el || !lbl) return;
+    var ok = dr.period !== "minute";
+    el.disabled = !ok;
+    lbl.classList.toggle("dr-dim", !ok);
+    lbl.title = ok
+      ? "通达信自定义指标公式「知行趋势线-ZG」的短期趋势线"
+      : "分时不支持 —— 分时是新浪分钟线，通达信公式没有分钟数据";
+    if (!ok && el.checked) { el.checked = false; lbl.classList.remove("on"); }
+  }
+
   function drGrids(n) {
     var indH = 13, gap = 3, top = 5;
     var mainH = 90 - n * (indH + gap);
@@ -1345,6 +1415,7 @@
     document.getElementById("dr-close").addEventListener("click", closeDrawer);
     document.getElementById("dr-period").addEventListener("change", function () {
       dr.period = this.value;
+      syncDrZxt();
       loadStockChart();
     });
     document.getElementById("dr-date").addEventListener("change", function () {
@@ -1358,6 +1429,12 @@
         // 指标开关只改布局，不必重新取数
         renderStockChart(dr.last);
       });
+    });
+    // 知行趋势线：数据在后端算（通达信公式），所以开关变化要**重新取数**，
+    // 不像 MACD/KDJ 那样只重画
+    document.getElementById("dr-i-zxt").addEventListener("change", function () {
+      this.parentNode.classList.toggle("on", this.checked);
+      loadStockChart();
     });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape") closeDrawer();
@@ -1380,6 +1457,9 @@
       openDrawer(qc.toUpperCase(), "", [], [], per, qd);
       fillDrawerMeta();
     }
+    // 知行趋势线的可用性要按**最终周期**同步 —— 放在深链接解析之后，
+    // 否则 ?period=minute 直达时 dr.period 还是默认值，开关不会置灰
+    syncDrZxt();
   }
 
   function openDrawer(code, name, tags, reasons, period, date) {
@@ -1389,6 +1469,9 @@
     dr.reasons = reasons || [];
     dr.period = period || "day";
     dr.date = date || "";
+    // 周期变了，知行趋势线的可用性要跟着变
+    // （从分时点表格行进来时 dr.period 变回 day，开关要重新可用）
+    if (typeof syncDrZxt === "function") syncDrZxt();
     document.getElementById("dr-name").textContent = dr.name;
     document.getElementById("dr-code").textContent = code;
     document.getElementById("dr-period").value = dr.period;
@@ -1419,6 +1502,9 @@
     var url = "/api/stock/chart?code=" + encodeURIComponent(dr.code) +
               "&period=" + encodeURIComponent(dr.period);
     if (dr.period === "minute" && dr.date) url += "&date=" + encodeURIComponent(dr.date);
+    // 知行趋势线：勾选了才让后端算（走通达信公式，多一次 TQ 调用）。
+    // 分时不支持 —— 分时是新浪分钟线，通达信公式算的是通达信自己的数据。
+    if (drZxtEnabled()) url += "&ind=zhixing";
     document.getElementById("dr-note").textContent = "加载中…";
     fetch(url, { cache: "no-store" })
       .then(function (r) { return r.json(); })
@@ -1631,6 +1717,19 @@
           borderColor: COLOR_UP, borderColor0: COLOR_DOWN
         }
       });
+      // ---- 知行短期趋势线（通达信自定义公式「知行趋势线-ZG」）----
+      // 叠加在主图 K 线上（价格刻度，同一个 y 轴），z:5 压在 K 线(z:3)之上。
+      // 颜色用青色（#2f9fb2）：红绿是涨跌语义色不能用，琥珀(#b8841c)被均价占了。
+      // 后端已把长度对齐到 bars（末尾对齐），这里直接用。
+      if (d.indicator && d.indicator.values && d.indicator.values.length) {
+        series.push({
+          name: "知行趋势线", type: "line", xAxisIndex: 0, yAxisIndex: 0,
+          data: d.indicator.values, symbol: "none", showSymbol: false, z: 5,
+          lineStyle: { width: 1.3, color: "#2f9fb2" },
+          itemStyle: { color: "#2f9fb2" },
+          endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
+        });
+      }
       // ---- 0AMV 多/空区间背景色（与大盘概览同一套区间）----
       // 区间是**大盘级**信号，个股用同一套日期区间。
       // 独立成一个 series 且 z 压到 K 线下面（z:3）——
@@ -1758,7 +1857,13 @@
       cur.code = this.value; load();
     });
     document.getElementById("ov-period").addEventListener("change", function () {
-      cur.period = this.value; load();
+      cur.period = this.value; syncOvZxt(); load();
+    });
+    // 知行趋势线：数据在后端算（通达信公式），所以开关变化要**重新取数**，
+    // 不像 MACD/KDJ 那样只重画
+    document.getElementById("ov-i-zxt").addEventListener("change", function () {
+      this.parentNode.classList.toggle("on", this.checked);
+      load();
     });
     window.addEventListener("resize", function () { chart.resize({ silent: true }); });
     // 深链接：/select?date=20261202 直接看那天的选股结果
@@ -1769,6 +1874,7 @@
     loadSelectSummary();
     loadBands();
     initDrawer();
+    syncOvZxt();
   });
 })();
 </script>

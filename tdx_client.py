@@ -1137,6 +1137,90 @@ def get_formula_indicator(formula_name: str, formula_arg: str = "",
 
 
 # ============================================================
+# 自定义指标公式（通达信客户端公式库里注册的）
+# ============================================================
+# 内置公式（MA/KDJ/...）走 BUILTIN_FORMULAS；自定义公式是**另一套** ——
+# 用户自己导入通达信客户端的公式，没有公开文档，公式文本在磁盘上也搜不到，
+# 唯一能用的办法就是**按名字问客户端**（DLL 去客户端的公式库里查）。
+#
+# 白名单是**代码层的闸门**：公式名会原样发给 DLL，前端只能请求这里列出的名字。
+#
+# 「知行趋势线-ZG」实测输出三条（2026-12-06 探针）：
+#   知行短期趋势线 —— 数值序列，价格刻度，长度 == 绑定的K线根数，**末尾对齐** ✅ 能画
+#   知行多空线     —— **恒为 None**：DRAWLINE 之类的画线输出，DLL 序列化不出数值
+#   OUTPUT2        —— 1 个元素，股票的板块/概念标签文本，不是线
+# 所以只取数值那条。
+CUSTOM_INDICATOR_FORMULAS = {
+    "知行趋势线-ZG": ("知行短期趋势线",),
+}
+
+
+def _to_float_or_none(v):
+    """公式返回的值是**字符串**（'1459'）或 None；转 float，非法给 None"""
+    if v is None or v == "":
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if f != f:          # NaN
+        return None
+    return f
+
+
+def get_custom_indicator(formula_name: str, stock_code: str, period: str = "1d",
+                         count: int = 250, dividend_type: int = 1,
+                         timeout: float = 30.0) -> Optional[Dict]:
+    """计算客户端里的自定义指标公式。
+
+    Args:
+        formula_name:   必须在 CUSTOM_INDICATOR_FORMULAS 内，否则抛 ValueError
+        stock_code:     600519.SH 这种带交易所后缀的代码
+        period:         通达信周期（1d / 1w / 1mon ...）
+        count:          绑定的K线根数 —— **决定指标序列的长度**：
+                        公式返回的是绑定窗口的**最后** N 根，与图上的K线末尾对齐
+        dividend_type:  复权方式（1=前复权），必须跟图表口径一致，否则除权日会错位
+        timeout:        单次 TQ 调用超时（秒）
+
+    Returns:
+        {线名: [float|None, ...]}；失败/公式不存在返回 None
+    """
+    name = (formula_name or "").strip()
+    if name not in CUSTOM_INDICATOR_FORMULAS:
+        raise ValueError(f"自定义公式不在白名单: {formula_name}")
+    want = CUSTOM_INDICATOR_FORMULAS[name]
+    if not _ensure_ready_silent():
+        return None
+    # 绑定数据上下文（best-effort）：
+    # set_data_info 失败时公式照样能算，只是用的可能是上一次的上下文，
+    # 所以这里**不**拿它的返回值当成败判据 —— 判据是最终有没有拿到线。
+    _call_with_timeout(
+        tq.formula_set_data_info,
+        stock_code=stock_code, stock_period=period,
+        count=int(count), dividend_type=int(dividend_type),
+        timeout=timeout, default=None,
+        label=f"formula_set_data_info({stock_code})",
+    )
+    raw = _call_with_timeout(
+        tq.formula_zb,
+        formula_name=name, formula_arg="", xsflag=0,
+        timeout=timeout, default=None, label=f"formula_zb({name})",
+    )
+    if raw is None:
+        return None
+    raw = _jsonable(raw)
+    data = (raw or {}).get("Data")
+    if not isinstance(data, dict):
+        return None
+    out = {}
+    for line in want:
+        vals = data.get(line)
+        if isinstance(vals, list):
+            out[line] = [_to_float_or_none(v) for v in vals]
+    return out or None
+
+
+# ============================================================
 # 批量并发
 # ============================================================
 

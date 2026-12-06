@@ -401,6 +401,61 @@ INDICATOR_FORMULAS = ("MA", "KDJ", "MACD", "BOLL", "VOL", "RSI", "WR", "DMA", "A
 _CODE_PATTERN = re.compile(r"^[0-9A-Za-z]{4,10}\.(SH|SZ|BJ)$")
 _FORMULA_ARG_PATTERN = re.compile(r"^[0-9,.\-]{0,40}$")
 
+# ============================================================
+# 知行趋势线-ZG（通达信客户端里的自定义指标公式）
+# ============================================================
+# 走 tdx_client.get_custom_indicator → tq.formula_zb（按名字问客户端公式库）。
+# 公式有三条输出，只有「知行短期趋势线」是数值序列能画：
+#   知行多空线 = DRAWLINE 类画线输出，DLL 恒返 None；OUTPUT2 = 板块标签文本。
+#
+# 支持的周期（→ 通达信周期）：
+#   day/week/month ✅
+#   个股分时 ❌ —— 数据源是新浪分钟线（通达信本地 1 分钟缓存停在几个月前），
+#                    公式算的是通达信自己的数据，两者对不上
+#   指数年K ❌   —— 年K 是 Python 按自然年聚合的（TDX 没有年周期），公式没有年周期
+_ZHIXING_FORMULA = "知行趋势线-ZG"
+_ZHIXING_LINE = "知行短期趋势线"
+_ZHIXING_PERIOD = {"day": "1d", "week": "1w", "month": "1mon"}
+
+
+def _fetch_zhixing(code, period, count, n_bars):
+    """算知行短期趋势线，返回与 bars 等长的数值数组（**末尾对齐**）。
+
+    返回 None = 这个周期不支持 / 调用失败 —— 前端就不画，不报错、不弹提示。
+
+    末尾对齐的根据：formula_set_data_info 绑定 (股票, 周期, count) 后，
+    公式返回的是绑定窗口的**最后** N 个值，与图表那批K线一一对应
+    （实测 250 根 K 线 ↔ 250 个值，末值对得上）。
+    """
+    tdx_period = _ZHIXING_PERIOD.get(period)
+    if not tdx_period or not TDX_OK:
+        return None
+    try:
+        res = tdx_client.get_custom_indicator(
+            _ZHIXING_FORMULA, code, period=tdx_period, count=int(count))
+    except Exception as e:
+        logger.warning("知行趋势线计算失败 %s %s: %s", code, period, type(e).__name__)
+        return None
+    if not res:
+        return None
+    vals = res.get(_ZHIXING_LINE) or []
+    if not vals:
+        return None
+    # 长度对齐到 bars：多了截尾（取最后 N 根），少了前面补 None
+    if len(vals) > n_bars:
+        vals = vals[-n_bars:]
+    elif len(vals) < n_bars:
+        vals = [None] * (n_bars - len(vals)) + list(vals)
+    return vals
+
+
+def _zhixing_indicator_payload(code, period, count, n_bars):
+    """给图表接口用的 indicator 字段。拿不到就是 None。"""
+    vals = _fetch_zhixing(code, period, count, n_bars)
+    if not vals:
+        return None
+    return {"name": _ZHIXING_LINE, "formula": _ZHIXING_FORMULA, "values": vals}
+
 
 def _normalize_bars(raw):
     """通达信 K 线 dict -> [{date, open, high, low, close, volume}]"""
@@ -2361,6 +2416,7 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(urlparse(self.path).query)
         code = (qs.get("code", [""])[0] or "").strip().upper()
         period = (qs.get("period", ["day"])[0] or "day").strip().lower()
+        want_zhixing = (qs.get("ind", [""])[0] or "").strip().lower() == "zhixing"
         if code not in INDEX_CODES:
             self._send_json_response(400, {"ok": False, "code": 400, "error": "invalid_code",
                                            "message": "code 仅支持 %s"
@@ -2429,6 +2485,13 @@ class Handler(BaseHTTPRequestHandler):
             # True = 尾部几根是用实时源补的（TDX 本地日线还没下完）
             "tail_patched": patched,
             "bars": out,
+            # 知行短期趋势线（通达信自定义公式）。
+            # 年K 不支持 —— 它是 Python 按自然年聚合的（TDX 没有年周期）。
+            # 注意：末根可能被 _patch_index_tail 用实时源补过，
+            # 而公式算的是 TDX 自己那份数据 → 末根可能有极小偏差。
+            "indicator": (_zhixing_indicator_payload(
+                code, period, _INDEX_PERIOD_SPEC[period][1], len(out))
+                if want_zhixing else None),
         })
 
     def _serve_stock_chart(self):
@@ -2445,6 +2508,7 @@ class Handler(BaseHTTPRequestHandler):
         code = (qs.get("code", [""])[0] or "").strip().upper()
         period = (qs.get("period", ["day"])[0] or "day").strip().lower()
         raw_date = (qs.get("date", [""])[0] or "").strip()
+        want_zhixing = (qs.get("ind", [""])[0] or "").strip().lower() == "zhixing"
         if not code or not _CODE_PATTERN.match(code):
             self._send_json_response(400, {"ok": False, "code": 400, "error": "invalid_code",
                                            "message": "code 需形如 600519.SH / 000001.SZ"})
@@ -2516,6 +2580,11 @@ class Handler(BaseHTTPRequestHandler):
             "note": note,
             "available_dates": avail_dates,
             "bars": bars,
+            # 知行短期趋势线（通达信自定义公式）—— 只有请求了才算，
+            # 分时是新浪数据源，公式算不了（见 _ZHIXING_PERIOD 注释）
+            "indicator": (_zhixing_indicator_payload(
+                code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars))
+                if want_zhixing else None),
         })
 
     def _serve_select_summary(self):
