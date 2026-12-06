@@ -468,6 +468,103 @@ def main() -> int:
         else:
             check(f"{pg} 页面可访问", False, f"status={sp}")
 
+    # ---------- 14. 0AMV 定时推送 ----------
+    print("\n[14] 0AMV 活跃市值定时推送（14:45 实时 / 15:15 收盘）")
+    # ⚠️ 绝不能 import stock_dashboard —— 那是带副作用的（会 init+close 一个
+    #    通达信 TQ 槽位）。oamv_push 本身是零副作用的，可以 import。
+    before = threading.active_count()
+    try:
+        import oamv_push
+        check("oamv_push 可导入", True)
+        check("导入不创建后台线程（导入无副作用）",
+              threading.active_count() == before,
+              f"{before} -> {threading.active_count()}")
+        check("导入不加载 stock_dashboard（不开 TQ 槽位）",
+              "stock_dashboard" not in sys.modules,
+              f"stock_dashboard已加载={'stock_dashboard' in sys.modules}")
+    except Exception as e:
+        check("oamv_push 可导入", False, str(e)[:120])
+        oamv_push = None
+
+    if oamv_push is not None:
+        # 涨跌幅口径：(值/前收-1)*100，与 compass_0amv/signal_0amv.py 一致
+        chg = oamv_push.compute_change_pct(110.0, 100.0)
+        check("涨跌幅口径正确（(值/前收-1)*100）",
+              chg is not None and abs(chg - 10.0) < 1e-6, f"chg={chg}")
+        check("前收无效时涨跌幅返回 None",
+              oamv_push.compute_change_pct(100.0, 0) is None
+              and oamv_push.compute_change_pct(100.0, None) is None, "")
+        # 前收必须取"date < 今天"的最后一条，不能取最后一条
+        prev = oamv_push.resolve_prev_close()
+        check("前收可解析（day.vdat / 快照 / CSV 三选一）", bool(prev),
+              f"{prev.get('source')} @ {prev.get('date')}" if prev else "都取不到")
+        if prev:
+            check("前收的日期早于今天",
+                  int(prev.get("date") or 0) < int(oamv_push._today_int()),
+                  f"date={prev.get('date')}")
+        st_o = oamv_push.status()
+        check("status() 含调度时刻与推送标记",
+              "schedule" in st_o and "pushed_intraday" in st_o
+              and "pushed_close" in st_o, "")
+        check("调度时刻是 14:45 / 15:15",
+              st_o.get("schedule", {}).get("intraday_at") == "14:45"
+              and st_o.get("schedule", {}).get("close_at") == "15:15",
+              f"{st_o.get('schedule')}")
+
+    # 行情卡片构造（红涨绿跌）
+    if feishu_push is not None:
+        mcard = feishu_push.build_market_card(
+            "📊 活跃市值 · 14:45 实时", "活跃市值 (Z_SK0AMV)",
+            [("当前值", "147,871.80"), ("涨跌幅", "-2.07%"),
+             ("前收", "150,961.11"), ("数据时点", "14:45:00")], up=False)
+        mh = mcard.get("card", {}).get("header", {})
+        check("行情卡片构造正确",
+              mcard.get("msg_type") == "interactive"
+              and bool(mcard.get("card", {}).get("elements")), "")
+        check("行情卡片下跌时是绿头",
+              mh.get("template") == "green", f"template={mh.get('template')}")
+        mcard_up = feishu_push.build_market_card(
+            "📊 活跃市值", "活跃市值 (Z_SK0AMV)", [("涨跌幅", "+1.00%")], up=True)
+        check("行情卡片上涨时是红头",
+              mcard_up.get("card", {}).get("header", {}).get("template") == "red", "")
+        try:
+            json.dumps(mcard, ensure_ascii=False)
+            check("行情卡片可 JSON 序列化", True)
+        except Exception as e:
+            check("行情卡片可 JSON 序列化", False, str(e)[:120])
+
+    # 停掉涨跌停的飞书推送：limit_up / limit_down 不应入队
+    try:
+        import alert_monitor as _am
+        check("limit_up 不再进飞书白名单",
+              "limit_up" not in _am.FEISHU_ALERT_TYPES,
+              f"白名单={sorted(_am.FEISHU_ALERT_TYPES)}")
+        check("limit_down 不再进飞书白名单",
+              "limit_down" not in _am.FEISHU_ALERT_TYPES,
+              f"白名单={sorted(_am.FEISHU_ALERT_TYPES)}")
+        check("big_inflow 仍在飞书白名单里",
+              "big_inflow" in _am.FEISHU_ALERT_TYPES, "")
+        # 真的调一次 send_feishu_alert：limit_up 必须返回 False（不入队）
+        _a = _am.Alert("600519.SH", "贵州茅台", _am.AlertType.LIMIT_UP,
+                       1.0e8, 10.0, 10.0)
+        _r = _am.send_feishu_alert(_a)
+        check("limit_up 告警不入队（send_feishu_alert 返回 False）",
+              _r is False, f"ret={_r}")
+    except Exception as e:
+        check("涨跌停白名单检查", False, str(e)[:120])
+
+    # 看板侧的 0AMV 推送状态端点（只读；看板没重启到该版本就跳过）
+    st, b, ms, _ = http(f"{base}/api/oamv/push-status")
+    if st == 200:
+        try:
+            d = json.loads(b.decode("utf-8", "replace"))
+            check("GET /api/oamv/push-status 返回调度信息",
+                  d.get("ok") is True and "schedule" in d, "")
+        except Exception as e:
+            check("GET /api/oamv/push-status 返回调度信息", False, str(e)[:120])
+    elif st == 404:
+        print("       (跳过：看板未重启到含 /api/oamv/push-status 的版本)")
+
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
     failed = len(_results) - passed
