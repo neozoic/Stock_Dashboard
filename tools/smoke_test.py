@@ -511,6 +511,19 @@ def main() -> int:
               and st_o.get("schedule", {}).get("close_at") == "15:15",
               f"{st_o.get('schedule')}")
 
+        # 调度时序（假时钟）：真实推送一天只两次，平时验证不了 ——
+        # 这里用假时钟跑一遍 14:38 取数 / 14:45 实时 / 15:15 收盘 的时序。
+        # 仿真会把时钟、交易日判断、推送函数、状态文件全换成假的，跑完复原。
+        try:
+            tools_dir = os.path.join(PROJECT_DIR, "tools")
+            if tools_dir not in sys.path:
+                sys.path.insert(0, tools_dir)
+            import oamv_test as _ot
+            ok_sched = _ot._simulate_schedule()
+            check("调度时序自检（取数/实时/收盘/去重/失败告警）", ok_sched, "")
+        except Exception as e:
+            check("调度时序自检（取数/实时/收盘/去重/失败告警）", False, str(e)[:120])
+
     # 行情卡片构造（红涨绿跌）
     if feishu_push is not None:
         mcard = feishu_push.build_market_card(

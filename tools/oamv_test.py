@@ -24,6 +24,8 @@ import argparse
 import json
 import os
 import sys
+import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # 项目根目录（用 abspath 不用 resolve —— resolve 会把映射盘展开成 UNC）
@@ -72,6 +74,121 @@ def _mock_cases():
     return ok_all
 
 
+def _simulate_schedule():
+    """用假时钟跑一遍调度，验证时序与去重。
+
+    为什么要有这个：真实推送一天只发生两次，平时根本验证不了调度逻辑。
+    这里把 oamv_push 的时钟换成假的、交易日判断改成 True、
+    推送函数换成记录器，然后按时间点跑一遍 _tick()，断言该发生的事发生了。
+
+    返回 True=全过
+    """
+    import oamv_push as O
+    import feishu_push as F
+
+    tmpdir = tempfile.mkdtemp(prefix="oamv_sim_")
+    state_file = os.path.join(tmpdir, "state.json")
+    snap_file = os.path.join(tmpdir, "snap.json")
+
+    orig = {
+        "now": O._now, "trading": O._is_trading_day, "fetch": O._start_fetch,
+        "state": O.STATE_FILE, "snap": O.INTRADAY_SNAPSHOT,
+        "market": F.notify_market, "system": F.notify_system,
+    }
+
+    events = []
+    clock = {"t": datetime(2026, 12, 8, 14, 37, 0)}
+    # 假分时快照：日期 = 假"今天"，值取真实量级
+    def _write_snap(date_int):
+        with open(snap_file, "w", encoding="utf-8") as f:
+            json.dump({"code": "Z_SK0AMV", "date": date_int,
+                       "last_time": 144500, "last_point_time": 144500,
+                       "last_time_text": "14:45:00", "last_value": 143500.0,
+                       "point_count": 100, "updated_at": "2026-12-08 14:45:00"},
+                      f, ensure_ascii=False)
+
+    O._now = lambda: clock["t"]
+    O._is_trading_day = lambda now=None: True
+    O._start_fetch = lambda cfg: events.append("fetch") or True
+    O.STATE_FILE = state_file
+    O.INTRADAY_SNAPSHOT = snap_file
+    F.notify_market = lambda *a, **k: events.append("push_market:%s" % a[0]) or True
+    F.notify_system = lambda *a, **k: events.append("push_system:%s" % a[0]) or True
+
+    ok_all = True
+    try:
+        def tick_at(hh, mm, label=""):
+            clock["t"] = datetime(2026, 12, 8, hh, mm, 0)
+            before = len(events)
+            O._tick()
+            new = events[before:]
+            print("  %02d:%02d  %s" % (hh, mm, ("→ " + " , ".join(new)) if new else "（无动作）"))
+            return new
+
+        print("  --- 场景 A：数据按时就位 ---")
+        _write_snap(20261208)
+        tick_at(14, 37)
+        tick_at(14, 38)
+        tick_at(14, 45)
+        tick_at(14, 46)
+        tick_at(15, 15)
+        tick_at(15, 16)
+
+        seq = list(events)
+        print("  事件序列:", seq)
+        checks = [
+            ("取数只发生一次", seq.count("fetch") == 1),
+            ("总共推了两张卡",
+             len([x for x in seq if x.startswith("push_market")]) == 2),
+            ("两次都是行情卡（没有误报失败）",
+             not any(x.startswith("push_system") for x in seq)),
+            ("实时卡在收盘卡之前",
+             seq.index("push_market:📊 活跃市值 · 14:45 实时")
+             < seq.index("push_market:📊 活跃市值 · 当日收盘")),
+        ]
+        for name, cond in checks:
+            print("  [%s] %s" % ("OK" if cond else "**FAIL**", name))
+            ok_all = ok_all and cond
+
+        print()
+        print("  --- 场景 B：数据没到（应推失败告警卡，且不无限重试）---")
+        events.clear()
+        os.remove(state_file) if os.path.exists(state_file) else None
+        _write_snap(20261204)          # 故意写成不是今天的日期
+        tick_at(14, 38)
+        tick_at(14, 45)
+        # 宽限期 300s → 14:50 才推
+        tick_at(14, 49)
+        tick_at(14, 51)
+        tick_at(14, 55)
+        seq2 = list(events)
+        print("  事件序列:", seq2)
+        pushes2 = [x for x in seq2 if x.startswith("push_")]
+        checks2 = [
+            ("宽限期内（14:45 / 14:49）不推", len(pushes2) == 1),
+            ("宽限期过了（14:51）推了一张失败告警卡",
+             len(pushes2) == 1 and pushes2[0].startswith("push_system")),
+            ("失败后不再重复推（14:55 无动作）", len(pushes2) == 1),
+        ]
+        for name, cond in checks2:
+            print("  [%s] %s" % ("OK" if cond else "**FAIL**", name))
+            ok_all = ok_all and cond
+    finally:
+        O._now = orig["now"]
+        O._is_trading_day = orig["trading"]
+        O._start_fetch = orig["fetch"]
+        O.STATE_FILE = orig["state"]
+        O.INTRADAY_SNAPSHOT = orig["snap"]
+        F.notify_market = orig["market"]
+        F.notify_system = orig["system"]
+        try:
+            import shutil
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        except Exception:
+            pass
+    return ok_all
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="0AMV 定时推送自检")
     ap.add_argument("--push", action="store_true", help="真推一张行情卡片")
@@ -79,6 +196,8 @@ def main() -> int:
                     help="配合 --push：推「当日收盘」那张卡（默认是「实时」那张）")
     ap.add_argument("--status", action="store_true", help="只看状态")
     ap.add_argument("--mock", action="store_true", help="用假数据验证涨跌幅计算")
+    ap.add_argument("--schedule", action="store_true",
+                    help="用假时钟跑一遍调度（验证 14:38/14:45/15:15 的时序）")
     args = ap.parse_args()
 
     print("=" * 62)
@@ -102,6 +221,12 @@ def main() -> int:
         print("\n  --- 涨跌幅计算自检 ---")
         ok = _mock_cases()
         print("\n  [%s] 涨跌幅计算" % ("OK" if ok else "FAIL"))
+        return 0 if ok else 1
+
+    if args.schedule:
+        print("\n  --- 调度时序自检（假时钟）---")
+        ok = _simulate_schedule()
+        print("\n  [%s] 调度时序" % ("OK" if ok else "FAIL"))
         return 0 if ok else 1
 
     if args.status:

@@ -411,7 +411,9 @@ def push_intraday(state=None):
     pushed = _push_market_card(title, snap, prev)
     if state is not None:
         state["last_error"] = "" if pushed else "推送入队失败"
-        state["last_pushed"] = {"kind": "intraday", "at": _now().strftime("%Y-%m-%d %H:%M:%S")}
+        if pushed:
+            state["last_pushed"] = {"kind": "intraday",
+                                    "at": _now().strftime("%Y-%m-%d %H:%M:%S")}
     return pushed, ("已推送 %s" % title) if pushed else "推送入队失败"
 
 
@@ -431,7 +433,9 @@ def push_close(state=None):
     pushed = _push_market_card(title, snap, prev)
     if state is not None:
         state["last_error"] = "" if pushed else "推送入队失败"
-        state["last_pushed"] = {"kind": "close", "at": _now().strftime("%Y-%m-%d %H:%M:%S")}
+        if pushed:
+            state["last_pushed"] = {"kind": "close",
+                                    "at": _now().strftime("%Y-%m-%d %H:%M:%S")}
     return pushed, ("已推送 %s" % title) if pushed else "推送入队失败"
 
 
@@ -485,20 +489,32 @@ def _tick():
 
     # ① 到点起取数（**先取前收再启指南针** —— 指南针一开 day.vdat 就被锁）
     fetch_at = _at(cfg["fetch_start_at"], now)
+    fetch_end = _at(cfg["fetch_end_at"], now)
     if fetch_at and now >= fetch_at and not st.get("fetch_started"):
         prev = resolve_prev_close()
         st["prev_close"] = prev or {}
         st["fetch_started"] = True
-        st["fetch_started_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
         changed = True
-        ok = _start_fetch(cfg)
-        st["fetch_started_ok"] = bool(ok)
-        if not ok:
-            st["last_error"] = "取数脚本拉起失败"
-        print("[oamv-push] %s 起取数（前收 %s）" % (
-            now.strftime("%H:%M:%S"),
-            "%s @%s" % (_fmt_num(prev["value"]), _date_text(prev["date"]))
-            if prev else "未取到"), flush=True)
+        if fetch_end and now >= fetch_end:
+            # 取数窗口已经关了（机器关机/休眠错过，醒来时已过 fetch_end_at）
+            # → 别再启指南针：那时候开视图也拿不到当天的盘中数据，纯浪费。
+            # 但**推送照常补**（下面的 ② ③ 照跑）—— 宁可推一张失败告警卡，
+            # 也别让用户以为今天这条推送被静默吞了。
+            st["fetch_started_ok"] = False
+            st["last_error"] = ("错过取数窗口（%s 已过，机器可能关机/休眠过）"
+                                % cfg["fetch_end_at"])
+            print("[oamv-push] %s 已过取数窗口 %s，跳过取数"
+                  % (now.strftime("%H:%M:%S"), cfg["fetch_end_at"]), flush=True)
+        else:
+            st["fetch_started_at"] = now.strftime("%Y-%m-%d %H:%M:%S")
+            ok = _start_fetch(cfg)
+            st["fetch_started_ok"] = bool(ok)
+            if not ok:
+                st["last_error"] = "取数脚本拉起失败"
+            print("[oamv-push] %s 起取数（前收 %s）" % (
+                now.strftime("%H:%M:%S"),
+                "%s @%s" % (_fmt_num(prev["value"]), _date_text(prev["date"]))
+                if prev else "未取到"), flush=True)
 
     # ② 14:45 盘中实时
     changed |= _maybe_push(now, cfg, st, "intraday")
