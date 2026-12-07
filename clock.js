@@ -257,14 +257,20 @@ function _etWallToUtc(y, mo, d, hour, minute) {
   return wall + off;
 }
 
-// 下一个夜盘开始时刻（夜盘属于**下一个交易日**，起点在交易日前一天 21:00）
+// 下一个夜盘开始时刻（夜盘属于**下一个交易日**，起点在交易日前一天 20:00）
+//
+// ⚠️ 为什么是 20:00 而不是交易所的 21:00（2026-12-06 用户指出）：
+//   交易所（Nasdaq/NYSE Arca/24X）在 **20:00-21:00 ET 每日暂停**（清算/维护/公司行为），
+//   夜盘 21:00 才开始。但 **ATS（Blue Ocean）20:00 ET 就开市**，而且
+//   **NSCC 的 24×5 清算也是周日晚 20:00 ET 起** —— 所以"能不能下单"从 20:00 就成立。
+//   指示器按**可交易口径**：20:00 起算夜盘，色条上 20:00-21:00 单独标成"隔夜ATS"。
 function _usNextNightStart(nowMs, y, mo, d) {
   for (let n = 0; n <= 8; n++) {
     const [yy, mm, dd] = _addDays(y, mo, d, n);
     const w = _weekdayOf(yy, mm, dd);
     if (w >= 1 && w <= 5) {                 // 周一~周五才是交易日
       const [py, pm, pd] = _addDays(yy, mm, dd, -1);
-      const t = _etWallToUtc(py, pm, pd, 21, 0);
+      const t = _etWallToUtc(py, pm, pd, 20, 0);
       if (t > nowMs) return t;
     }
   }
@@ -297,7 +303,10 @@ function _us235Status(now) {
     dayOpen: "盘中开盘 09:30 ET",
     dayClose: "收盘 16:00 ET",
     afterEnd: "盘后结束 20:00 ET",
-    nightOpen: "夜盘开盘 21:00 ET",
+    // 休市时 → 下一个可交易时刻（隔夜 ATS 20:00 ET 开）
+    nightOpen: "夜盘开盘 20:00 ET（隔夜ATS）",
+    // ATS 窗口内 → 交易所本部的夜盘开市
+    exchOpen: "交易所夜盘开市 21:00 ET",
   };
 
   const closed = () => {
@@ -335,8 +344,17 @@ function _us235Status(now) {
       text: `盘后 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 20, 0) - nowMs)}`,
       next: EV.afterEnd };
   }
-  // 20:00-21:00 每日休市窗口 → 今晚 21:00 开夜盘
+  // 20:00-21:00：交易所的"每日暂停"窗口，但**隔夜 ATS(Blue Ocean) + NSCC 清算
+  // 已经开了**，券商能接单 —— 按可交易口径，这一段算夜盘（灯亮）。
+  // 周五/周六没有夜盘（ATS 只在周日到周四晚上开），此时仍是休市。
   if (curMin < 1260) {
+    const [ny2, nm2, nd2] = _addDays(y, mo, d, 1);
+    const nwd = _weekdayOf(ny2, nm2, nd2);
+    if (nwd >= 1 && nwd <= 5) {
+      return { state: "night",
+        text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(ny2, nm2, nd2, 4, 0) - nowMs)}`,
+        next: EV.exchOpen };
+    }
     const t = _usNextNightStart(nowMs, y, mo, d);
     if (t === null) return { state: "closed", text: "已收盘" };
     return { state: "closed", text: `距夜盘开盘 ${fmtDuration(t - nowMs)}`,
@@ -367,6 +385,9 @@ function usStatus(now) {
 // ============================================================
 const TL_KINDS = {
   night:  { c: "rgba(64,201,196,.42)",  s: "#40c9c4", t: "夜盘" },
+  // 隔夜ATS：20:00-21:00 交易所暂停，但 ATS + 清算已开、券商能接单。
+  // 用夜盘同一个色相但更淡 —— 视觉上是"夜盘的一段"，语义上也确实是。
+  ats:    { c: "rgba(64,201,196,.24)",  s: "#40c9c4", t: "隔夜ATS（交易所未开）" },
   pre:    { c: "rgba(124,140,248,.42)", s: "#7c8cf8", t: "盘前" },
   open:   { c: "rgba(246,70,93,.5)",    s: "#f6465d", t: "盘中" },
   after:  { c: "rgba(255,159,67,.4)",   s: "#ff9f43", t: "盘后" },
@@ -392,13 +413,15 @@ const US_TL_OLD = [
   { s: 1200, e: 1440, kind: "night"  },
 ];
 
-// 美股 23/5：夜盘 21:00→04:00，20:00-21:00 是每日休市窗口
+// 美股 23/5（可交易口径）：
+//   交易所夜盘 21:00→04:00；20:00-21:00 交易所暂停，但隔夜 ATS + 清算已开、
+//   券商能接单，所以单独标成 "ats"（同一色相、更淡），算作夜盘。
 const US_TL_NEW = [
   { s: 0,    e: 240,  kind: "night"  },
   { s: 240,  e: 570,  kind: "pre"    },
   { s: 570,  e: 960,  kind: "open"   },
   { s: 960,  e: 1200, kind: "after"  },
-  { s: 1200, e: 1260, kind: "closed" },
+  { s: 1200, e: 1260, kind: "ats"    },
   { s: 1260, e: 1440, kind: "night"  },
 ];
 
