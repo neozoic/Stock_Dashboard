@@ -234,8 +234,8 @@
   }
   .dr-legend .lg-long { background: rgba(246, 70, 93, .32); }
   .dr-legend .lg-short { background: rgba(46, 189, 133, .32); }
-  .dr-legend .lg-zxt1 { background: #2f9fb2; }
-  .dr-legend .lg-zxt2 { background: #d9629f; }
+  .dr-legend .lg-zxt1 { background: #e8ecf3; }
+  .dr-legend .lg-zxt2 { background: #e8b33e; }
   .drawer-chart { flex: 1; min-height: 0; position: relative; }
   .drawer-foot {
     font-size: var(--t-11); color: var(--ink-3); padding-top: 8px; line-height: 1.7;
@@ -374,10 +374,29 @@
   var COLOR_DOWN = "#2ebd85";
   var COLOR_MUTED = "#8b94a7";
   var COLOR_AXIS = "rgba(255,255,255,.08)";
-  // 知行趋势线两条线的配色（分类色板里的两个色相）。
-  // 红绿是涨跌语义色不能用；琥珀(#b8841c)已被均价/DIF 占；这里用青 + 品红。
-  var ZXT_COLORS = { "知行短期趋势线": "#2f9fb2", "知行多空线": "#d9629f" };
-  var ZXT_FALLBACK = ["#2f9fb2", "#d9629f", "#4a90e2", "#c96a2e", "#b8841c"];
+  // 知行趋势线两条线的配色 —— **跟通达信里的一致**（用户 2026-12-06 指出）。
+  // 公式源码：
+  //     知行短期趋势线:EMA(EMA(C,10),10),COLORFFFFFF,LINETHICK1;
+  //     知行多空线:(MA(CLOSE,M1)+MA(CLOSE,M2)+MA(CLOSE,M3)+MA(CLOSE,M4))/4;
+  // 短期趋势线显式写了 COLORFFFFFF → 白；多空线没写颜色 → 用通达信的**默认黄**
+  //（作者特意覆盖成白，正说明默认不是白）。
+  //
+  // 取值用主题令牌而不是通达信的纯白/纯黄：通达信是黑底配 #FFFF00，
+  // 这里是 #121722 深底，纯白会刺眼、纯黄太扎眼。
+  //   白 → --ink-1 #e8ecf3；黄 → --warn #e8b33e
+  // 宽度也照搬：短期趋势线是 LINETHICK1（粗一点），多空线是常规线宽。
+  var ZXT_STYLE = {
+    "知行短期趋势线": { color: "#e8ecf3", width: 1.6 },
+    "知行多空线":     { color: "#e8b33e", width: 1.1 }
+  };
+  var ZXT_FALLBACK = [
+    { color: "#e8ecf3", width: 1.6 }, { color: "#e8b33e", width: 1.1 },
+    { color: "#4a90e2", width: 1.2 }, { color: "#c96a2e", width: 1.2 },
+    { color: "#b8841c", width: 1.2 }
+  ];
+  function zxtStyle(name, i) {
+    return ZXT_STYLE[name] || ZXT_FALLBACK[i % ZXT_FALLBACK.length];
+  }
 
   var chart = null;
   var bands = [];       // 0AMV 多/空头区间
@@ -913,14 +932,14 @@
     // endLabel 只给第一条（短期趋势线）：两根线末端常常挨得很近，
     // 两个标签会叠成一团。多空线靠图例区分（index 图有 legend，侧栏有图例条）。
     zxtLines.forEach(function (ln, i) {
-      var c = ZXT_COLORS[ln.name] || ZXT_FALLBACK[i % ZXT_FALLBACK.length];
+      var st = zxtStyle(ln.name, i);
       opt.series.push({
         name: ln.name, type: "line", xAxisIndex: 0, yAxisIndex: 0,
         data: ln.values, symbol: "none", showSymbol: false, z: 5,
-        lineStyle: { width: 1.3, color: c },
-        itemStyle: { color: c },
+        lineStyle: { width: st.width, color: st.color },
+        itemStyle: { color: st.color },
         endLabel: {
-          show: i === 0, formatter: "{a}", color: c, fontSize: 10, distance: 2
+          show: i === 0, formatter: "{a}", color: st.color, fontSize: 10, distance: 2
         }
       });
     });
@@ -1750,16 +1769,16 @@
         if (zlg) zlg.style.display = "";
         d.indicator.lines.forEach(function (ln, i) {
           if (!ln || !ln.values || !ln.values.length) return;
-          var c = ZXT_COLORS[ln.name] || ZXT_FALLBACK[i % ZXT_FALLBACK.length];
+          var st = zxtStyle(ln.name, i);
           series.push({
             name: ln.name, type: "line", xAxisIndex: 0, yAxisIndex: 0,
             data: ln.values, symbol: "none", showSymbol: false, z: 5,
-            lineStyle: { width: 1.3, color: c },
-            itemStyle: { color: c },
+            lineStyle: { width: st.width, color: st.color },
+            itemStyle: { color: st.color },
             // endLabel 只给第一条：两根线末端常常挨得很近，两个标签会叠成一团。
             // 侧栏没有 series 图例，靠下面的图例条区分（index 图有 legend）。
             endLabel: {
-              show: i === 0, formatter: "{a}", color: c, fontSize: 10, distance: 2
+              show: i === 0, formatter: "{a}", color: st.color, fontSize: 10, distance: 2
             }
           });
         });
