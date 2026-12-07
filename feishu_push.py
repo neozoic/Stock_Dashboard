@@ -62,7 +62,7 @@ __all__ = [
     "is_configured", "channel_name", "build_alert_card", "build_system_card",
     "build_market_card",
     "enqueue_card", "enqueue_text", "notify_alert", "notify_system",
-    "notify_market",
+    "notify_market", "notify_reminder",
     "status", "shutdown",
 ]
 
@@ -787,6 +787,35 @@ def notify_market(title, subtitle, fields, up=True):
         return enqueue_card(card)
     except Exception as e:
         logger.error("飞书行情卡片构造失败: %s", type(e).__name__)
+        return False
+
+
+def notify_reminder(name, type_label, detail):
+    """推送一张自选提醒卡片（2026-12-07 新增）。
+
+    只留三样：**标的、提醒类型、一个关键数值**。
+    不放代码行、不放时间、不放"详情见看板" —— 沿用 2026-12-07 那轮
+    飞书精简的克制原则：提醒要看的是"哪只、怎么了"，其余都是噪音。
+
+    ```
+    ┌─ 🔔 提醒 · 贵州茅台
+    │  周 KDJ J ≤ 13
+    │  周 KDJ J = 8.42
+    └──────────────────
+    ```
+
+    header 用 `warn`（橙）—— 和 web toast 的左边条同色，语义一致
+    （"注意"，不是"错误"）。红绿保留给涨跌语义，不在这里用。
+    """
+    try:
+        title = "🔔 提醒 · %s" % (name or "未知标的")
+        lines = [type_label or "提醒"]
+        if detail:
+            lines.append(detail)
+        card = build_system_card(title, lines, level="warn")
+        return enqueue_card(card)
+    except Exception as e:
+        logger.error("飞书提醒卡片构造失败: %s", type(e).__name__)
         return False
 
 
