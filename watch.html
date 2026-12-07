@@ -285,7 +285,7 @@
       if (kind !== "hk" && kind !== "etf" && kind !== "fund") {
         var c = (it.code || "").toUpperCase();
         kind = c.endsWith(".HK") ? "hk"
-             : (/^\d{6}$/.test(c) ? "fund"              // 场外基金 = 6 位纯数字
+             : (/\.OT$/.test(c) || /^\d{6}$/.test(c) ? "fund"   // 场外基金 .OT
                 : (/^(51|52|56|58|15|16|18)/.test(c.split(".")[0]) ? "etf" : ""));
       }
       var badge = kind

@@ -82,6 +82,11 @@
   color: var(--warn-ink); background: var(--warn-wash);
   border-color: var(--warn-line);
 }
+/* 场外基金：中性灰（红绿保留给涨跌语义） */
+.dh-mkt.is-fund {
+  color: var(--ink-2); background: rgba(139, 148, 167, .18);
+  border-color: var(--line-2);
+}
 .drawer-close {
   background: transparent; border: 1px solid var(--line-1);
   color: var(--ink-3); border-radius: var(--r-sm);

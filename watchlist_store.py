@@ -62,12 +62,17 @@ _LOCK = threading.RLock()
 # 代码格式：
 #   A 股/ETF  600519.SH / 510300.SH / 159915.SZ（6 位数字 + 市场）
 #   港股      00700.HK / 01810.HK（**5 位数字** + .HK）
-#   场外基金  005561 / 161725（**6 位纯数字，无后缀**，2026-12-07 新增）
+#   场外基金  005561.OT / 161725.OT（**6 位数字 + .OT**，2026-12-07 新增）
 # ⚠️ 港股是 5 位不是 6 位 —— TQ 的格式校验也认 00700.HK（实测通过）。
-# ⚠️ 场外基金用**纯 6 位数字**：通达信里场外基金就是 6 位不带市场前缀
-#    （用户给的 005561 创金红利低波A / 005562 创金红利低波C 就是这样），
-#    且 A 股/ETF 必须带 .SH/.SZ/.BJ 才唯一 —— 所以纯 6 位没有歧义。
-_CODE_RE = re.compile(r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK|\d{6})$")
+# ⚠️ 场外基金的后缀 **.OT** 来自通达信：dsmarket.dat 里
+#    `GUIMarketSet04=33,34,56,57,58` / `GUIMarketName04=开放式基金,货币型基金,...`
+#    实测 `tq.get_stock_list(market='开放式基金', list_type=1)` 返回
+#    `{"Code": "005561.OT", "Name": "创金红利低波A"}` —— **通达信认 .OT**，
+#    而裸代码 `005561` 在 `get_market_data` 里直接不认（返回 None）。
+#    所以**存 .OT 形式**，将来本地下载了数据就能直接喂 TQ。
+#    搜索时用户输裸代码 005561 也要能命中（`bare` 匹配已覆盖）。
+_CODE_RE = re.compile(
+    r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK|\d{6}(\.OT)?)$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _VALID_SIDES = ("buy", "sell")
 _VALID_KINDS = ("stock", "etf", "hk", "fund")
@@ -98,12 +103,14 @@ def _now_str():
 def guess_kind(code):
     """按代码猜 stock / etf / hk / fund（仅用于 UI 徽章，不参与计算）
 
-    ⚠️ **纯 6 位数字 = 场外基金**（2026-12-07）。理由见 `_CODE_RE` 的注释：
-    A 股/ETF 必须带市场后缀才是完整代码，纯 6 位在通达信语境里就是场外基金。
+    ⚠️ **纯 6 位数字或 .OT 后缀 = 场外基金**（2026-12-07）。理由见 `_CODE_RE`
+    的注释：通达信里场外基金就是 6 位 + `.OT`。
     """
     c = (code or "").upper()
     if c.endswith(".HK"):
         return "hk"
+    if c.endswith(".OT"):
+        return "fund"
     if "." not in c and len(c) == 6 and c.isdigit():
         return "fund"
     c = c.split(".")[0]

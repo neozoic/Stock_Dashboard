@@ -420,7 +420,7 @@ INDICATOR_FORMULAS = ("MA", "KDJ", "MACD", "BOLL", "VOL", "RSI", "WR", "DMA", "A
 # 代码格式：A 股/ETF 6 位 + SH/SZ/BJ；港股 **5 位** + .HK；
 #             场外基金 **6 位纯数字**（2026-12-07 新增，如 005561 创金红利低波A）
 # （港股格式是实测确认的：TQ 认 00700.HK，而 00700.HKEX / 000700.HK 都不认）
-_CODE_PATTERN = re.compile(r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK|\d{6})$")
+_CODE_PATTERN = re.compile(r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK|\d{6}(\.OT)?)$")
 _FORMULA_ARG_PATTERN = re.compile(r"^[0-9,.\-]{0,40}$")
 
 # ============================================================
@@ -1056,6 +1056,25 @@ def _fetch_stock_daily_sina(code, count=250, adjust="qfq"):
 
 def _is_hk(code):
     return (code or "").strip().upper().endswith(".HK")
+
+
+def _is_fund_code(code):
+    """是不是场外基金。
+
+    认 `005561.OT`（通达信格式，market 33「开放式基金」）和裸 `005561`。
+
+    ⚠️ **通达信认 .OT，但本地默认没有数据**（2026-12-07 实测）：
+      * `get_stock_list(market='开放式基金')` → `{"Code":"005561.OT","Name":"创金红利低波A"}` ✓
+      * `get_market_data(['005561.OT'],'1d')` → **不报错**（认格式）但 **0 根**
+        —— `vipdoc/ot/` 是空目录，没在客户端打开过就没数据（和港股同一机制）
+      * `refresh_kline(['005561.OT'],'1d')` → 触发不了下载
+      * 裸代码 `005561` → TQ 直接不认（返回 None）
+    ⇒ 现在净值走 akshare；用户若在通达信里打开过该基金，本地就有数据了。
+    """
+    c = (code or "").strip().upper()
+    if c.endswith(".OT"):
+        c = c[:-3]
+    return len(c) == 6 and c.isdigit()
 
 
 def _fetch_hk_daily(code, count=250):
@@ -2489,6 +2508,7 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_health()
         elif route == "/api/alerts":
             self._serve_alerts()
+            self._serve_alerts()
         elif route == "/api/feishu/status":
             self._serve_feishu_status()
         elif route == "/api/select/summary":
@@ -2765,6 +2785,23 @@ class Handler(BaseHTTPRequestHandler):
                     note = "港股数据源：akshare"
                 else:
                     note = "港股日线获取失败（akshare 接口不通或该股无数据）"
+            elif _is_fund_code(code):
+                # 场外基金（6 位纯数字）：**通达信这版拿不到**（见 _is_fund_code
+                # 的实测记录），只能走 akshare 的**单位净值走势**序列。
+                # 净值没有开高低收 → open=前一日净值、high/low=max/min、volume=0，
+                # 前端据此画**净值折线**而不是蜡烛图（蜡烛图会满屏十字星）。
+                import watchlist_search as _ws
+                fund_bars = _ws.fund_nav_bars(code)
+                if period == "day":
+                    bars = fund_bars[-count:]
+                elif fund_bars:
+                    bars = _aggregate_by_period(fund_bars, period)[-count:]
+                source = "akshare-nav"
+                if bars:
+                    note = ("场外基金数据源：akshare 单位净值"
+                            "（无成交量；通达信客户端不支持场外基金）")
+                else:
+                    note = "场外基金净值获取失败（akshare 接口不通或该基金无数据）"
             else:
                 if TDX_OK:
                     try:
@@ -2783,6 +2820,13 @@ class Handler(BaseHTTPRequestHandler):
                         note = "通达信本地无该股数据，已改用新浪日线"
             prev_close = bars[-2]["close"] if len(bars) >= 2 else None
         else:
+            # 场外基金没有分时（只有每日净值）→ 明确报 400，
+            # 别返回空图让人以为"今天没数据"。
+            if _is_fund_code(code):
+                self._send_json_response(400, {
+                    "ok": False, "code": 400, "error": "period_unavailable",
+                    "message": "场外基金只有每日净值，没有分时数据"})
+                return
             all_min = _fetch_stock_minute_sina(code)
             if not all_min:
                 self._send_json_response(503, {"ok": False, "code": 503,

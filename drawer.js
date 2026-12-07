@@ -403,6 +403,7 @@
   var drPosSeq = 0;          // 持仓请求序号（与 K 线请求到达顺序不定，两边都要覆盖）
   var drRemindTypes = null;  // 提醒类型元数据（GET /api/remind/types 的缓存）
   var drRemindBusy = false;  // 提醒保存中（防连击）
+  var drLastSource = "";      // 当前图表的数据源（场外基金=akshare-nav）
   var _mounted = false;
   var _inited = false;
   var _opts = {};            // init(opts) 存下来：onOpsRegistered 回调等
@@ -478,9 +479,14 @@
     // 但**保留勾选状态**（切回日K时用户的偏好还在）
     // period 由调用方传入（数据自带的周期），不读全局 dr.period ——
     // 勾选指标时重绘的是 dr.last，它可能还是上一个周期的数据。
+    //
+    // ⚠️ 场外基金（source=akshare-nav）**没有成交量** —— 净值序列的 volume 恒为 0，
+    //    画出来是一排 0 的柱子，纯粹占地方还误导（看着像"当天没成交"）。
+    //    所以成交量面板直接不画，**保留勾选状态**（切回 A 股时偏好还在）。
     var isMin = (period || dr.period) === "minute";
+    var isFund = drLastSource === "akshare-nav";
     var p = [];
-    if (document.getElementById("dr-i-vol").checked) p.push("vol");
+    if (!isFund && document.getElementById("dr-i-vol").checked) p.push("vol");
     if (!isMin && document.getElementById("dr-i-macd").checked) p.push("macd");
     if (!isMin && document.getElementById("dr-i-kdj").checked) p.push("kdj");
     return p;
@@ -699,7 +705,13 @@
         var lbl = box.parentNode;
         if (lbl) lbl.classList.toggle("is-disabled", !inWl);
       });
+    // ⚠️ 提示文案要**双向**清：先打开一只不在自选的（显示"加入自选后才能设置提醒"），
+    //    再打开在自选的 —— 这条提示必须消失，否则会一直挂着误导用户。
     if (!inWl) _remindMsg("加入自选后才能设置提醒", "");
+    else if (_el("remind-msg") &&
+             _el("remind-msg").textContent === "加入自选后才能设置提醒") {
+      _remindMsg("", "");
+    }
   }
 
   function submitRemind() {
@@ -1020,8 +1032,10 @@
     var el = document.getElementById("dr-mkt");
     if (!el) return;
     var c = (dr.code || "").toUpperCase();
+    // ⚠️ 顺序要紧：纯 6 位数字 = 场外基金（要先判，否则会被 ETF 前缀规则误判）
     var kind = c.endsWith(".HK") ? "hk"
-             : (/^(51|52|56|58|15|16|18)/.test(c.split(".")[0]) ? "etf" : "");
+             : (/\.OT$/.test(c) || /^\d{6}$/.test(c) ? "fund"
+                : (/^(51|52|56|58|15|16|18)/.test(c.split(".")[0]) ? "etf" : ""));
     if (!kind) {
       el.hidden = true;
       el.textContent = "";
@@ -1030,8 +1044,8 @@
     }
     el.hidden = false;
     el.className = "dh-mkt is-" + kind;
-    el.textContent = kind === "hk" ? "港" : "E";
-    el.title = kind === "hk" ? "港股" : "ETF";
+    el.textContent = kind === "hk" ? "港" : (kind === "fund" ? "基" : "E");
+    el.title = kind === "hk" ? "港股" : (kind === "fund" ? "场外基金" : "ETF");
   }
 
   function openDrawer(code, name, tags, reasons, period, date) {
@@ -1127,6 +1141,10 @@
   function renderStockChart(d) {
     if (!d || !drChart) return;
     var bars = d.bars || [];
+    // 数据源要**先记下来** —— drPanels() 在算面板时要判断是不是场外基金
+    // （场外基金没有成交量面板）。它得读的是"当前这次渲染"的数据源，
+    // 所以这里先更新，再调 drPanels()。
+    drLastSource = d.source || "";
     // 知行趋势线的图例条：先藏起来，有指标时再显示
     var zlg0 = document.getElementById("dr-zxt-legend");
     if (zlg0) zlg0.style.display = "none";
@@ -1157,12 +1175,21 @@
                            : "KDJ 的 D 线（默认不画，勾上才显示）")
         : "KDJ 没打开，K / D 用不上";
     });
+    // 成交量开关：场外基金没有成交量（净值序列 volume 恒为 0）→ 置灰
+    var volEl = document.getElementById("dr-i-vol");
+    if (volEl) {
+      var isFund = drLastSource === "akshare-nav";
+      volEl.parentNode.classList.toggle("dr-dim", isFund);
+      volEl.parentNode.title = isFund
+        ? "场外基金没有成交量（只有净值）" : "";
+    }
     var note = [];
     if (d.source) {
       // ⚠️ akshare（港股走这个）以前会落到 else 分支被标成"通达信" —— 港股实际
       //    拿不到 TQ 数据（按需单只下载），标错会误导排查。
       var SRC_LABEL = { sina: "数据源：新浪", tdx: "数据源：通达信",
-                        akshare: "数据源：akshare" };
+                        akshare: "数据源：akshare",
+                        "akshare-nav": "数据源：akshare 单位净值" };
       note.push(SRC_LABEL[d.source] || ("数据源：" + d.source));
     }
     if (d.data_date) note.push("截至 " + d.data_date);
@@ -1267,7 +1294,7 @@
     }
 
     yAxis.push({
-      scale: true, gridIndex: 0, name: "价格",
+      scale: true, gridIndex: 0, name: drLastSource === "akshare-nav" ? "净值" : "价格",
       nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
       nameGap: 6,
       axisLabel: { color: COLOR_MUTED, fontSize: 10 },
@@ -1311,6 +1338,18 @@
           }
         });
       }
+    } else if (drLastSource === "akshare-nav") {
+      // ---- 场外基金：画**净值折线**，不是蜡烛图 ----
+      // 场外基金没有开/高/低/收，只有单位净值。蜡烛图会画成满屏十字星
+      // （high==low==|open-close|），完全没法看 —— 折线才是净值走势该有的样子。
+      series.push({
+        name: dr.name || "净值", type: "line", data: closes,
+        xAxisIndex: 0, yAxisIndex: 0, z: 3,
+        symbol: "none", showSymbol: false,
+        lineStyle: { width: 1.6, color: COLOR_UP },
+        itemStyle: { color: COLOR_UP },
+        areaStyle: { color: "rgba(246, 70, 93, .08)" }
+      });
     } else {
       series.push({
         name: dr.name, type: "candlestick", data: kdata, xAxisIndex: 0, yAxisIndex: 0, z: 3,

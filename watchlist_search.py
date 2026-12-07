@@ -72,6 +72,10 @@ def _normalize_query(q):
     m = re.match(r"^(\d{6})\s*\.\s*(sh|sz|bj)$", s, re.I)
     if m:
         return "%s.%s" % (m.group(1), m.group(2).upper())
+    # 005561.OT（场外基金，通达信格式）
+    m = re.match(r"^(\d{6})\s*\.\s*ot$", s, re.I)
+    if m:
+        return "%s.OT" % m.group(1)
     return s
 
 
@@ -233,7 +237,13 @@ def _fund_save_disk(items, ts):
 
 
 def _fund_fetch():
-    """真去拉一次（12.4 秒）。返回 items 或 None"""
+    """真去拉一次（12.4 秒）。返回 items 或 None
+
+    代码存成 **`005561.OT`** —— 通达信的场外基金代码格式（market 33 开放式基金）。
+    实测 `tq.get_stock_list(market='开放式基金')` 返回的就是 `005561.OT`，
+    且 `get_market_data(['005561.OT'])` 能被 TQ 认（裸 `005561` 直接不认）。
+    将来本地下载了通达信的基金数据，就能直接喂 TQ。
+    """
     try:
         import akshare as ak
         df = ak.fund_name_em()
@@ -245,7 +255,7 @@ def _fund_fetch():
             ftype = str(row["基金类型"]).strip()
             if not any(t in ftype for t in _FUND_KEEP_TYPES):
                 continue
-            items.append({"code": code,
+            items.append({"code": code + ".OT",
                           "name": str(row["基金简称"]).strip(),
                           "kind": "fund"})
         return items or None
@@ -528,9 +538,98 @@ def quotes(codes):
 
 
 def _is_fund(code):
-    """是不是场外基金（6 位纯数字、无后缀）"""
-    c = (code or "").strip()
+    """是不是场外基金。
+
+    认两种形态：
+      * `005561.OT` —— 存储/展示用的正式形态（通达信的格式）
+      * `005561`    —— 用户直接输的裸代码（akshare 接口要这个）
+    """
+    c = (code or "").strip().upper()
+    if c.endswith(".OT"):
+        c = c[:-3]
     return len(c) == 6 and c.isdigit()
+
+
+def _fund_bare(code):
+    """剥掉 .OT 后缀 → akshare 要的裸 6 位代码"""
+    c = (code or "").strip().upper()
+    if c.endswith(".OT"):
+        c = c[:-3]
+    return c
+
+
+# ============================================================
+# 场外基金净值序列（画 K 线用）
+# ============================================================
+# ⚠️ **通达信这版拿不到场外基金**（2026-12-07 实测）：
+#    - `tq.get_market_data(['005561'], '1d')` → None
+#    - `tq.get_more_info('005561')` → 空
+#    - 不在 `get_stock_list()` 的 5226 只里（全是 A 股/ETF）
+#   通达信 GUI 里那条净值曲线走的是它自己的另一条通路，不经 TQ。
+#   ⇒ 场外基金只能走 akshare 的净值序列。
+#
+# 净值序列 → bars 的映射（场外基金没有开/高/低/收，只有净值）：
+#   close = 当日单位净值
+#   open  = 前一日单位净值
+#   high  = max(open, close)   low = min(open, close)
+#   volume = 0（没有成交量）
+# 前端据此画成**净值折线**而不是蜡烛图（蜡烛图会是满屏十字星）。
+
+_NAV_CACHE = {"ts": 0.0, "items": {}}     # code -> bars
+_NAV_TTL = 3600.0                          # 净值每天只更新一次，缓存 1 小时
+
+
+def fund_nav_bars(code):
+    """场外基金的净值序列（升序，最新在后）。返回 bars 列表或 []。
+
+    数据源：`ak.fund_open_fund_info_em(symbol, indicator='单位净值走势')`
+    —— 实测 005561 有 **2089 根**（2018-04 至今），`日增长率` 无 NaN。
+
+    ⚠️ 单只 0.8~1.1 秒 → 缓存 1 小时。
+    """
+    c = (code or "").strip()
+    if not _is_fund(c):
+        return []
+    bare = _fund_bare(c)
+    now = time.time()
+    with _LOCK:
+        hit = _NAV_CACHE["items"].get(c)
+        if hit is not None and now - _NAV_CACHE["ts"] < _NAV_TTL:
+            return hit
+    try:
+        import akshare as ak
+        df = ak.fund_open_fund_info_em(symbol=bare, indicator="单位净值走势")
+    except Exception as e:
+        logger.warning("取场外基金 %s 净值失败: %s", c, type(e).__name__)
+        with _LOCK:
+            old = _NAV_CACHE["items"].get(c)
+        return old or []
+    if df is None or not len(df):
+        return []
+    bars = []
+    prev_nav = None
+    for _, row in df.iterrows():
+        try:
+            nav = float(row["单位净值"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        d = str(row["净值日期"])[:10]
+        if not d or nav <= 0:
+            continue
+        if prev_nav is None:
+            prev_nav = nav
+        bars.append({
+            "date": d,
+            "open": prev_nav, "high": max(prev_nav, nav),
+            "low": min(prev_nav, nav), "close": nav,
+            "volume": 0.0,
+        })
+        prev_nav = nav
+    if bars:
+        with _LOCK:
+            _NAV_CACHE["items"][c] = bars
+            _NAV_CACHE["ts"] = now
+    return bars
 
 
 def _fund_quotes(codes):
@@ -552,7 +651,8 @@ def _fund_quotes(codes):
 
     def _one(code):
         try:
-            df = ak.fund_open_fund_info_em(symbol=code, indicator="单位净值走势")
+            df = ak.fund_open_fund_info_em(symbol=_fund_bare(code),
+                                           indicator="单位净值走势")
             if df is None or not len(df) or len(df) < 2:
                 return code, None
             last = df.iloc[-1]

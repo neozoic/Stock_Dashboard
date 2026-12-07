@@ -838,7 +838,9 @@ def main() -> int:
 
         # ---------- 场外基金（2026-12-07 新增）----------
         # 用户报「搜不到创金红利低波 A/C」→ 根因是 ETF 源只有场内品种。
-        # 场外基金走 fund_name_em，代码是 **6 位纯数字**。
+        # 场外基金走 fund_name_em，代码用**通达信格式 `005561.OT`**
+        # （dsmarket.dat: GUIMarketSet04=33 → 开放式基金；
+        #   实测 tq.get_stock_list(market='开放式基金') 返回 005561.OT）。
         st, b, _m, _h = http(f"{base}/api/watchlist/search?q=005561", timeout=40)
         if st == 200:
             d = json.loads(b.decode("utf-8", "replace"))
@@ -847,6 +849,10 @@ def main() -> int:
                   f"{[x.get('code') for x in funds[:2]]}")
             check("搜索响应带 fund_ready 字段",
                   "fund_ready" in d, str(list(d.keys())))
+            # 代码必须是通达信的 .OT 格式（裸代码 TQ 不认）
+            check("场外基金代码是通达信 .OT 格式",
+                  any(str(x.get("code", "")).endswith(".OT") for x in funds),
+                  f"{[x.get('code') for x in funds[:2]]}")
         else:
             check("搜 005561 能找到场外基金", False, f"status={st}")
 
@@ -857,10 +863,26 @@ def main() -> int:
             d = json.loads(b.decode("utf-8", "replace"))
             codes = [x.get("code") for x in d.get("items") or []]
             check("口语简称「创金红利低波」能模糊命中 005561/005562",
-                  "005561" in codes and "005562" in codes, f"{codes[:4]}")
+                  "005561.OT" in codes and "005562.OT" in codes, f"{codes[:4]}")
         else:
             check("口语简称「创金红利低波」能模糊命中 005561/005562", False,
                   f"status={st}")
+
+        # 场外基金 K 线：走 akshare 净值序列，且分时要明确报 400
+        st, b, _m, _h = http(f"{base}/api/stock/chart?code=005561.OT&period=day",
+                             timeout=40)
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            check("场外基金 K 线有数据（akshare 净值序列）",
+                  d.get("source") == "akshare-nav" and d.get("count", 0) > 0,
+                  f"source={d.get('source')} count={d.get('count')}")
+        else:
+            check("场外基金 K 线有数据（akshare 净值序列）", False, f"status={st}")
+        st, b, _m, _h = http(f"{base}/api/stock/chart?code=005561.OT&period=minute",
+                             timeout=40)
+        check("场外基金分时报 400（只有净值没有分时）",
+              st == 400 and json.loads(b.decode()).get("error") == "period_unavailable",
+              f"status={st}")
 
         st, b, _m, _h = http(f"{base}/api/watchlist/position?code=600519.SH")
         if st == 200:
