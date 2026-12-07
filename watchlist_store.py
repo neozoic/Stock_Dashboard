@@ -62,11 +62,15 @@ _LOCK = threading.RLock()
 # 代码格式：
 #   A 股/ETF  600519.SH / 510300.SH / 159915.SZ（6 位数字 + 市场）
 #   港股      00700.HK / 01810.HK（**5 位数字** + .HK）
+#   场外基金  005561 / 161725（**6 位纯数字，无后缀**，2026-12-07 新增）
 # ⚠️ 港股是 5 位不是 6 位 —— TQ 的格式校验也认 00700.HK（实测通过）。
-_CODE_RE = re.compile(r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK)$")
+# ⚠️ 场外基金用**纯 6 位数字**：通达信里场外基金就是 6 位不带市场前缀
+#    （用户给的 005561 创金红利低波A / 005562 创金红利低波C 就是这样），
+#    且 A 股/ETF 必须带 .SH/.SZ/.BJ 才唯一 —— 所以纯 6 位没有歧义。
+_CODE_RE = re.compile(r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK|\d{6})$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _VALID_SIDES = ("buy", "sell")
-_VALID_KINDS = ("stock", "etf", "hk")
+_VALID_KINDS = ("stock", "etf", "hk", "fund")
 
 # ETF 代码前缀（用于 kind 缺省时猜）
 _ETF_PREFIXES = ("51", "52", "56", "58", "15", "16", "18")
@@ -92,10 +96,16 @@ def _now_str():
 
 
 def guess_kind(code):
-    """按代码猜 stock / etf / hk（仅用于 UI 徽章，不参与计算）"""
+    """按代码猜 stock / etf / hk / fund（仅用于 UI 徽章，不参与计算）
+
+    ⚠️ **纯 6 位数字 = 场外基金**（2026-12-07）。理由见 `_CODE_RE` 的注释：
+    A 股/ETF 必须带市场后缀才是完整代码，纯 6 位在通达信语境里就是场外基金。
+    """
     c = (code or "").upper()
     if c.endswith(".HK"):
         return "hk"
+    if "." not in c and len(c) == 6 and c.isdigit():
+        return "fund"
     c = c.split(".")[0]
     return "etf" if c.startswith(_ETF_PREFIXES) else "stock"
 
@@ -158,7 +168,7 @@ def validate_code(code):
     c = (code or "").strip().upper()
     if not _CODE_RE.match(c):
         raise WatchlistError(400, "invalid_code",
-                             "code 需形如 600519.SH / 510300.SH / 159915.SZ / 00700.HK")
+                             "code 需形如 600519.SH / 510300.SH / 159915.SZ / 00700.HK / 005561")
     return c
 
 
@@ -321,7 +331,8 @@ def add_item(code, name=None, kind=None):
     c = validate_code(code)
     k = (kind or "").strip().lower()
     if k and k not in _VALID_KINDS:
-        raise WatchlistError(400, "invalid_kind", "kind 仅支持 stock / etf")
+        raise WatchlistError(400, "invalid_kind",
+                             "kind 仅支持 stock / etf / hk / fund")
     with _LOCK:
         data = load()
         it = find_item(data, c)

@@ -27,6 +27,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
@@ -266,26 +267,37 @@ def main() -> int:
     # 前端脚本出错时页面会整块白屏，而 HTTP 接口仍然正常 ——
     # 只有单独做语法检查才能发现（2026-11-22 改动中真的踩到过）。
     print("\n[9] 前端 JS 语法")
-    html_path = os.path.join(PROJECT_DIR, "dashboard.html")
-    try:
-        import re
-        with open(html_path, "r", encoding="utf-8") as f:
-            html = f.read()
-        blocks = re.findall(r"<script(?![^>]*src=)[^>]*>(.*?)</script>", html, re.S)
-        check("dashboard.html 含内联脚本", len(blocks) > 0, f"{len(blocks)} 块")
-        node = shutil.which("node")
-        if node and blocks:
-            tmp = os.path.join(tempfile.gettempdir(), "_dash_smoke_js.js")
+    # ⚠️ **所有**带内联 <script> 的页面都要查 —— 原来只查 dashboard.html，
+    #    watch.html / select.html 的内联脚本从来没被检查过。
+    #    2026-12-07 就因此漏掉过一个三元表达式的括号错误
+    #    （`: (/^\d{6}$/.test(c) ? "fund")` —— 括号里只有一个分支），
+    #    页面直接白屏，只有 Playwright 才测出来。
+    node = shutil.which("node")
+    for html_name in ("dashboard.html", "select.html", "watch.html", "index.html"):
+        html_path = os.path.join(PROJECT_DIR, html_name)
+        if not os.path.exists(html_path):
+            continue
+        try:
+            import re
+            with open(html_path, "r", encoding="utf-8") as f:
+                html = f.read()
+            blocks = re.findall(r"<script(?![^>]*src=)[^>]*>(.*?)</script>", html, re.S)
+            if not blocks:
+                print("       (%s 无内联脚本，跳过)" % html_name)
+                continue
+            if not node:
+                print("       (跳过：未找到 node)")
+                break
+            tmp = os.path.join(tempfile.gettempdir(),
+                               "_smoke_js_%s.js" % html_name.replace(".html", ""))
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write("\n".join(blocks))
             r = subprocess.run([node, "--check", tmp], capture_output=True,
                                text=True, encoding="utf-8", errors="replace", timeout=60)
-            check("内联 JS 语法正确 (node --check)", r.returncode == 0,
+            check("%s 内联 JS 语法正确 (node --check)" % html_name, r.returncode == 0,
                   (r.stderr or "").strip().splitlines()[0] if r.returncode else "")
-        elif not node:
-            print("       (跳过：未找到 node)")
-    except Exception as e:
-        check("前端 JS 语法检查", False, str(e))
+        except Exception as e:
+            check("%s 内联 JS 语法检查" % html_name, False, str(e)[:120])
 
     # ---------- 10. 飞书推送模块 ----------
     # 只做**离线**检查：不真的发消息、不起后台线程、不打印任何密钥。
@@ -823,6 +835,32 @@ def main() -> int:
         check("空 q 返回 400 empty_query",
               st == 400 and json.loads(b.decode()).get("error") == "empty_query",
               f"status={st}")
+
+        # ---------- 场外基金（2026-12-07 新增）----------
+        # 用户报「搜不到创金红利低波 A/C」→ 根因是 ETF 源只有场内品种。
+        # 场外基金走 fund_name_em，代码是 **6 位纯数字**。
+        st, b, _m, _h = http(f"{base}/api/watchlist/search?q=005561", timeout=40)
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            funds = [x for x in d.get("items") or [] if x.get("kind") == "fund"]
+            check("搜 005561 能找到场外基金", bool(funds),
+                  f"{[x.get('code') for x in funds[:2]]}")
+            check("搜索响应带 fund_ready 字段",
+                  "fund_ready" in d, str(list(d.keys())))
+        else:
+            check("搜 005561 能找到场外基金", False, f"status={st}")
+
+        # 口语简称 vs 正式简称不连续 → bigram 模糊匹配
+        st, b, _m, _h = http(
+            f"{base}/api/watchlist/search?q=" + quote("创金红利低波"), timeout=40)
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            codes = [x.get("code") for x in d.get("items") or []]
+            check("口语简称「创金红利低波」能模糊命中 005561/005562",
+                  "005561" in codes and "005562" in codes, f"{codes[:4]}")
+        else:
+            check("口语简称「创金红利低波」能模糊命中 005561/005562", False,
+                  f"status={st}")
 
         st, b, _m, _h = http(f"{base}/api/watchlist/position?code=600519.SH")
         if st == 200:

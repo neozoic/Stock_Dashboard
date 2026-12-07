@@ -61,6 +61,10 @@
   .wl-cand .c-kind.hk {
     background: rgba(46, 189, 133, .14); color: var(--down-ink);
   }
+  /* 场外基金：中性紫蓝（不是红绿 —— 红绿保留给涨跌语义） */
+  .wl-cand .c-kind.fund {
+    background: rgba(139, 148, 167, .18); color: var(--ink-2);
+  }
   .wl-hint {
     font-size: var(--t-11); color: var(--ink-3);
     padding: 6px 10px;
@@ -109,6 +113,11 @@
   .wl-mkt.is-etf {
     color: var(--warn-ink); background: var(--warn-wash);
     border-color: var(--warn-line);
+  }
+  /* 场外基金：中性灰（不是红绿 —— 红绿保留给涨跌语义） */
+  .wl-mkt.is-fund {
+    color: var(--ink-2); background: rgba(139, 148, 167, .18);
+    border-color: var(--line-2);
   }
   /* ---------- 当日涨幅 + 「延」标记 ----------
      「延」= 今天还没开盘，这个涨幅其实是**上一交易日**的。
@@ -273,15 +282,16 @@
       // 市场标记挂在「标的名称」单元格的右上角 —— 与侧栏头部同一套规则/配色。
       // 优先用后端给的 kind，缺失时按代码兜底。
       var kind = it.kind;
-      if (kind !== "hk" && kind !== "etf") {
+      if (kind !== "hk" && kind !== "etf" && kind !== "fund") {
         var c = (it.code || "").toUpperCase();
         kind = c.endsWith(".HK") ? "hk"
-             : (/^(51|52|56|58|15|16|18)/.test(c.split(".")[0]) ? "etf" : "");
+             : (/^\d{6}$/.test(c) ? "fund"              // 场外基金 = 6 位纯数字
+                : (/^(51|52|56|58|15|16|18)/.test(c.split(".")[0]) ? "etf" : ""));
       }
       var badge = kind
         ? '<span class="wl-mkt is-' + kind + '" title="' +
-          (kind === "hk" ? "港股" : "ETF") + '">' +
-          (kind === "hk" ? "港" : "E") + "</span>"
+          (kind === "hk" ? "港股" : (kind === "fund" ? "场外基金" : "ETF")) + '">' +
+          (kind === "hk" ? "港" : (kind === "fund" ? "基" : "E")) + "</span>"
         : "";
       // 当日涨幅：盘中=实时、盘后=当日收盘；**未开盘时其实是上一交易日的**，
       // 后端给 change_delayed=true，这里在右上角标「延」区分。
@@ -359,22 +369,28 @@
   }
 
   // ============ 搜索 ============
-  var KIND_LABEL = { stock: "股票", etf: "ETF", hk: "港股" };
+  var KIND_LABEL = { stock: "股票", etf: "ETF", hk: "港股", fund: "场外基金" };
 
-  function renderResults(items, q, hkReady) {
+  function renderResults(items, q, hkReady, fundReady) {
     var box = document.getElementById("wl-results");
     var meta = document.getElementById("wl-meta");
     // 港股全量列表还在后台拉（~50 秒）→ 必须说清楚，不能显示"无结果"
     var hkHint = hkReady === false
       ? '<div class="wl-hint">港股列表后台加载中（约 50 秒），稍后再搜一次即可搜到港股</div>'
       : "";
+    // 场外基金列表同理（~18 秒，2026-12-07 加）——
+    // 没有这个提示，用户搜「创金红利低波」看到"无结果"会以为不支持场外基金。
+    var fundHint = fundReady === false
+      ? '<div class="wl-hint">场外基金列表后台加载中（约 18 秒），稍后再搜一次即可搜到场外基金</div>'
+      : "";
+    var hints = hkHint + fundHint;
     if (!items.length) {
-      box.innerHTML = hkHint + '<div class="wl-empty">没有匹配的标的</div>';
+      box.innerHTML = hints + '<div class="wl-empty">没有匹配的标的</div>';
       meta.textContent = "「" + q + "」无结果";
       return;
     }
     meta.textContent = "「" + q + "」找到 " + items.length + " 个";
-    box.innerHTML = hkHint + items.map(function (it) {
+    box.innerHTML = hints + items.map(function (it) {
       var added = !!it.added;
       var kind = it.kind || "stock";
       return '<div class="wl-cand' + (added ? " is-added" : "") + '">' +
@@ -411,7 +427,7 @@
             "搜索失败：" + ((d && d.message) || (d && d.error) || "");
           return;
         }
-        renderResults(d.items || [], q, d.hk_ready);
+        renderResults(d.items || [], q, d.hk_ready, d.fund_ready);
       })
       .catch(function () {
         if (seq !== searchSeq) return;

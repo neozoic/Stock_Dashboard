@@ -2,12 +2,23 @@
 自选监控的搜索与行情
 ====================
 
-- `search(q)`：股票 + ETF 的代码/名称模糊匹配
+- `search(q)`：股票 + ETF + 场外基金 + 港股 的代码/名称模糊匹配
 - `quotes(codes)`：批量现价
 
 **为什么单独一个模块**：这两个都要打网络/TQ，且各有缓存策略，
 跟 `watchlist_store.py` 的纯逻辑分开放 —— 后者可以被冒烟测试直接 import
 （硬约束：绝不能 import stock_dashboard / tdx_client）。
+
+## 数据源一览
+
+| 类别 | 来源 | 规模 | 耗时 | 缓存 |
+|---|---|---|---|---|
+| A 股 | `tdx_client.get_a_share_list()` | 5585 | 复用 tdx_client 的 1h 缓存 | — |
+| 场内 ETF | `ak.fund_etf_category_sina('ETF基金')` | 1746 | 5.9s | 6h 内存 |
+| **场外基金** | `ak.fund_name_em()` | 30725→7921 | **12.4s** | **24h 磁盘 + 后台预热** |
+| 港股 | `ak.stock_hk_spot()` | 2807 | **49s** | **24h 磁盘 + 后台预热** |
+
+⚠️ 东财 `fund_etf_spot_em()` 在本机**连不上**（ConnectionError），别用。
 """
 
 import json
@@ -30,9 +41,19 @@ _HK_TTL = 24 * 3600.0
 _HK_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "logs", "hk_list.json")
 
+# 场外基金列表：`ak.fund_name_em()` 要 **12.4 秒**（30725 只全基金）——
+# 同样走**磁盘缓存 + 后台预热**。只留「指数型-股票」+「股票型」
+# （6582 + 1339 = 7921 只）：这两类最像"股票基金"（ETF 联接就在指数型-股票里），
+# 债基/货基/FOF 跟看盘无关，排除掉能把列表砍到 1/4。
+_FUND_TTL = 24 * 3600.0
+_FUND_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "logs", "fund_list.json")
+_FUND_KEEP_TYPES = ("指数型-股票", "股票型")
+
 _LOCK = threading.Lock()
 _ETF_CACHE = {"items": None, "ts": 0.0}
 _HK_CACHE = {"items": None, "ts": 0.0, "loading": False}
+_FUND_CACHE = {"items": None, "ts": 0.0, "loading": False}
 
 
 def _normalize_query(q):
@@ -52,6 +73,39 @@ def _normalize_query(q):
     if m:
         return "%s.%s" % (m.group(1), m.group(2).upper())
     return s
+
+
+# ============================================================
+# 名称模糊匹配（bigram 覆盖率）
+# ============================================================
+# 为什么需要：用户的口语简称和基金正式简称**经常不连续**。
+#   用户搜「创金红利低波」→ 实际名称「创金合信中证红利低波动指数A」
+#   中间插了「合信中证」，所以**子串匹配必然搜不到**。
+#
+# 做法：把查询串切成 2 字一组（bigram），看名称里包含多少个。
+#   「创金红利低波」→ [创金, 金红, 红利, 利低, 低波]
+#   「创金合信中证红利低波动指数A」含 创金✓ 红利✓ 低波✓ → 3/5 = 0.6 ≥ 阈值 ✓
+#
+# ⚠️ 只在**子串匹配没命中任何东西**时才启用（第二轮）——
+#    否则「600519」这种精确查询也要扫 18000 条，拖慢搜索。
+
+_BIGRAM_MIN_COVER = 0.5     # 覆盖率阈值
+_BIGRAM_MIN_HITS = 2        # 至少命中几个 bigram（防止单字查询误匹配一片）
+
+
+def _bigrams(s):
+    """2 字一组。长度 < 2 返回空"""
+    s = (s or "").strip()
+    return [s[i:i + 2] for i in range(len(s) - 1)]
+
+
+def _bigram_cover(q, name):
+    """名称对查询串的 bigram 覆盖率。返回 (覆盖率, 命中数)"""
+    gs = _bigrams(q)
+    if not gs:
+        return 0.0, 0
+    hits = sum(1 for g in gs if g in name)
+    return hits / float(len(gs)), hits
 
 
 def _a_share_list():
@@ -141,6 +195,111 @@ def _hk_fetch():
         return None
 
 
+# ============================================================
+# 场外基金（2026-12-07 新增）
+# ============================================================
+# 为什么需要：用户要搜「创金红利低波 A/C」（005561 / 005562）搜不到。
+# 根因：现有 ETF 源 `fund_etf_category_sina('ETF基金')` 是**场内** ETF 列表
+# （1746 只），场外基金根本不在里面 —— 而 `fund_name_em()`（全基金 30725 只）
+# 里有，只是之前没接。
+#
+# 代码格式：场外基金是 **6 位纯数字无后缀**（通达信里就是这样）。
+# A 股/ETF 必须带 .SH/.SZ/.BJ 才唯一 —— 所以纯 6 位没有歧义。
+
+def _fund_load_disk():
+    """读磁盘缓存。返回 (items, ts) 或 (None, 0)"""
+    try:
+        with open(_FUND_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        items = d.get("items")
+        if isinstance(items, list) and items:
+            return items, float(d.get("ts") or 0)
+    except (OSError, ValueError):
+        pass
+    return None, 0.0
+
+
+def _fund_save_disk(items, ts):
+    """原子写磁盘缓存"""
+    try:
+        os.makedirs(os.path.dirname(_FUND_FILE), exist_ok=True)
+        tmp = _FUND_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"ts": ts, "count": len(items), "items": items},
+                      f, ensure_ascii=False)
+        os.replace(tmp, _FUND_FILE)
+    except OSError as e:
+        logger.warning("写场外基金列表缓存失败: %s", type(e).__name__)
+
+
+def _fund_fetch():
+    """真去拉一次（12.4 秒）。返回 items 或 None"""
+    try:
+        import akshare as ak
+        df = ak.fund_name_em()
+        items = []
+        for _, row in df.iterrows():
+            code = str(row["基金代码"]).strip()
+            if not (len(code) == 6 and code.isdigit()):
+                continue
+            ftype = str(row["基金类型"]).strip()
+            if not any(t in ftype for t in _FUND_KEEP_TYPES):
+                continue
+            items.append({"code": code,
+                          "name": str(row["基金简称"]).strip(),
+                          "kind": "fund"})
+        return items or None
+    except Exception as e:
+        logger.warning("拉场外基金列表失败: %s", type(e).__name__)
+        return None
+
+
+def fund_list():
+    """场外基金列表。返回 (items, ready)。
+
+    `ready=False` 表示后台还在预热 —— 前端要提示"基金列表加载中"
+    而不是"没有匹配结果"（否则用户会以为基金不支持）。
+    """
+    with _LOCK:
+        now = time.time()
+        if _FUND_CACHE["items"] is not None and now - _FUND_CACHE["ts"] < _FUND_TTL:
+            return _FUND_CACHE["items"], True
+    items, ts = _fund_load_disk()
+    if items and now - ts < _FUND_TTL:
+        with _LOCK:
+            _FUND_CACHE["items"] = items
+            _FUND_CACHE["ts"] = ts
+        return items, True
+    # 磁盘缓存过期 → 后台重拉，本轮先用旧缓存（宁可搜到旧的）
+    warm_fund_list_async()
+    return items or [], False
+
+
+def warm_fund_list_async():
+    """后台预热场外基金列表。返回 True=已起线程。"""
+    with _LOCK:
+        if _FUND_CACHE["loading"]:
+            return False
+        _FUND_CACHE["loading"] = True
+
+    def _worker():
+        t0 = time.time()
+        items = _fund_fetch()
+        with _LOCK:
+            _FUND_CACHE["loading"] = False
+            if items:
+                _FUND_CACHE["items"] = items
+                _FUND_CACHE["ts"] = time.time()
+        if items:
+            _fund_save_disk(items, time.time())
+            logger.info("场外基金列表已就绪: %d 只（%.1fs）",
+                        len(items), time.time() - t0)
+
+    t = threading.Thread(target=_worker, name="fund-list-warm", daemon=True)
+    t.start()
+    return True
+
+
 def hk_list():
     """港股代码+名称。返回 (items, ready)。
 
@@ -202,23 +361,26 @@ def warm_hk_list_async():
 
 
 def search(q, limit=20):
-    """模糊搜索。返回 ([{code, name, kind}], hk_ready)。
+    """模糊搜索。返回 ([{code, name, kind}], hk_ready, fund_ready)。
 
     ⚠️ 不要用 stock_dashboard._stock_name —— 它首次调用线性扫 5000+ 条且永不过期。
     """
     raw = (q or "").strip()
     if not raw:
-        return [], True
+        return [], True, True
     limit = max(1, min(int(limit or 20), 50))
 
     q_up = raw.upper()
     q_norm = _normalize_query(raw).upper()
 
     hits_code, hits_name = [], []
+    hits_fuzzy = []               # bigram 模糊命中（第二轮才启用）
 
     pool = [{"code": it.get("Code"), "name": it.get("Name") or "", "kind": "stock"}
             for it in _a_share_list() if it.get("Code")]
     pool += _etf_list()
+    fund_items, fund_ready = fund_list()
+    pool += fund_items
     hk_items, hk_ready = hk_list()
     pool += hk_items
 
@@ -227,7 +389,7 @@ def search(q, limit=20):
         name = it["name"] or ""
         if not code:
             continue
-        bare = code.split(".")[0]            # 600519 / 00700（不带市场后缀）
+        bare = code.split(".")[0]            # 600519 / 00700 / 005561（不带市场后缀）
         if q_norm and code == q_norm:
             hits_code.insert(0, it)          # 完全匹配（600519.SH）排最前
         elif bare == q_up:
@@ -239,15 +401,29 @@ def search(q, limit=20):
         elif raw in name:
             hits_name.append(it)
 
+    # 第二轮：子串啥都没命中时，才启用 bigram 模糊匹配
+    # （口语简称 vs 正式简称不连续，如「创金红利低波」→「创金合信中证红利低波动指数A」）
+    if not hits_code and not hits_name and len(raw) >= 3:
+        scored = []
+        for it in pool:
+            name = it["name"] or ""
+            if not name:
+                continue
+            cover, hits = _bigram_cover(raw, name)
+            if hits >= _BIGRAM_MIN_HITS and cover >= _BIGRAM_MIN_COVER:
+                scored.append((cover, it))
+        scored.sort(key=lambda x: -x[0])
+        hits_fuzzy = [it for _, it in scored]
+
     out, seen = [], set()
-    for it in hits_code + hits_name:
+    for it in hits_code + hits_name + hits_fuzzy:
         if it["code"] in seen:
             continue
         seen.add(it["code"])
         out.append(it)
         if len(out) >= limit:
             break
-    return out, hk_ready
+    return out, hk_ready, fund_ready
 
 
 def _sina_hk_quotes(codes):
@@ -301,6 +477,12 @@ def quotes(codes):
     港股走新浪 —— TQ 的港股快照要求该票在通达信里打开过（按需单只下载），
     没打开过就是 `Now=0.000`，不能依赖。
 
+    **场外基金走 `ak.fund_open_fund_info_em`**（2026-12-07 新增）：
+    场外基金没有盘中价格，只有**每日净值**。取最近两条：
+    最新一条 = 现价（单位净值），前一条 = 昨收 → 涨跌幅就能照常算。
+    ⚠️ 单只 1.1 秒，**必须并行**（4 只并行总耗时 1.3 秒）。
+    ⚠️ 净值在**收盘后才更新**，所以盘中看到的最新净值其实是昨天的。
+
     ⚠️ **不要碰 market_flow_cache_put** —— source 用错名字会被 fresh_other
        误判成"别人在拉"，把看板全市场补拉截断到 800 只、榜单排名错。
     """
@@ -308,8 +490,9 @@ def quotes(codes):
     out = {c: {"price": None, "pre_close": None} for c in codes}
     if not codes:
         return out
+    fund_codes = [c for c in codes if _is_fund(c)]
     hk_codes = [c for c in codes if c.upper().endswith(".HK")]
-    a_codes = [c for c in codes if c not in hk_codes]
+    a_codes = [c for c in codes if c not in hk_codes and c not in fund_codes]
 
     if a_codes:
         try:
@@ -336,4 +519,58 @@ def quotes(codes):
         for c, v in _sina_hk_quotes(hk_codes).items():
             if c in out:
                 out[c].update(v)
+
+    if fund_codes:
+        for c, v in _fund_quotes(fund_codes).items():
+            if c in out:
+                out[c].update(v)
+    return out
+
+
+def _is_fund(code):
+    """是不是场外基金（6 位纯数字、无后缀）"""
+    c = (code or "").strip()
+    return len(c) == 6 and c.isdigit()
+
+
+def _fund_quotes(codes):
+    """场外基金净值。返回 {code: {"price": 单位净值, "pre_close": 前一日净值}}。
+
+    `ak.fund_open_fund_info_em(symbol, indicator='单位净值走势')` 返回
+    `净值日期 / 单位净值 / 日增长率` 三列，取最后两行。
+
+    ⚠️ 单只 1.1 秒 → **必须并行**（实测 4 只并行总耗时 1.3 秒）。
+    """
+    if not codes:
+        return {}
+    try:
+        import akshare as ak
+        from concurrent.futures import ThreadPoolExecutor
+    except Exception as e:
+        logger.warning("场外基金行情不可用: %s", type(e).__name__)
+        return {}
+
+    def _one(code):
+        try:
+            df = ak.fund_open_fund_info_em(symbol=code, indicator="单位净值走势")
+            if df is None or not len(df) or len(df) < 2:
+                return code, None
+            last = df.iloc[-1]
+            prev = df.iloc[-2]
+            return code, (float(last["单位净值"]), float(prev["单位净值"]))
+        except Exception:
+            return code, None
+
+    out = {}
+    try:
+        with ThreadPoolExecutor(max_workers=min(8, len(codes))) as ex:
+            for code, val in ex.map(_one, codes):
+                if not val:
+                    continue
+                price, pre = val
+                if price and price > 0:
+                    out[code] = {"price": price,
+                                 "pre_close": pre if pre and pre > 0 else None}
+    except Exception as e:
+        logger.warning("批量取场外基金净值失败: %s", type(e).__name__)
     return out

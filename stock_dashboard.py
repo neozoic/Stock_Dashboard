@@ -417,9 +417,10 @@ INDUSTRY_PREFIXES = ("881",)
 # /api/minute 与 /api/indicator 的参数白名单/校验
 MINUTE_PERIODS = ("1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mon")
 INDICATOR_FORMULAS = ("MA", "KDJ", "MACD", "BOLL", "VOL", "RSI", "WR", "DMA", "ASI")
-# 代码格式：A 股/ETF 6 位 + SH/SZ/BJ；港股 **5 位** + .HK
+# 代码格式：A 股/ETF 6 位 + SH/SZ/BJ；港股 **5 位** + .HK；
+#             场外基金 **6 位纯数字**（2026-12-07 新增，如 005561 创金红利低波A）
 # （港股格式是实测确认的：TQ 认 00700.HK，而 00700.HKEX / 000700.HK 都不认）
-_CODE_PATTERN = re.compile(r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK)$")
+_CODE_PATTERN = re.compile(r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK|\d{6})$")
 _FORMULA_ARG_PATTERN = re.compile(r"^[0-9,.\-]{0,40}$")
 
 # ============================================================
@@ -2488,8 +2489,6 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_health()
         elif route == "/api/alerts":
             self._serve_alerts()
-        elif route == "/api/remind/_probe":
-            self._serve_remind_probe()
         elif route == "/api/feishu/status":
             self._serve_feishu_status()
         elif route == "/api/select/summary":
@@ -3213,7 +3212,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = 20
         try:
             import watchlist_search as wsearch
-            items, hk_ready = wsearch.search(q, limit=limit)
+            items, hk_ready, fund_ready = wsearch.search(q, limit=limit)
         except Exception as e:
             logger.warning("自选搜索失败: %s", type(e).__name__)
             self._send_json_response(500, {
@@ -3230,8 +3229,12 @@ class Handler(BaseHTTPRequestHandler):
             it["added"] = it["code"] in have
         # hk_ready=False → 港股全量列表还在后台拉（49 秒），前端要提示"加载中"
         # 而不是显示"无结果"
+        # fund_ready=False → 场外基金列表还在后台拉（18 秒），同理
+        #   ⚠️ 2026-12-07 用户报「搜不到创金红利低波」时就是这个状态：
+        #   没有提示 = 用户以为不支持场外基金
         self._send_json_response(200, {"ok": True, "q": q, "items": items,
-                                       "hk_ready": hk_ready})
+                                       "hk_ready": hk_ready,
+                                       "fund_ready": fund_ready})
 
     def _serve_watchlist_position(self):
         """GET /api/watchlist/position?code= — 单只标的的持仓与操作记录
@@ -3718,43 +3721,6 @@ class Handler(BaseHTTPRequestHandler):
             health["market_flow_cache"] = {"error": "unavailable"}
         self._send_json_response(200, health)
 
-    def _serve_remind_probe(self):
-        """⚠️ 临时探测端点（2026-12-07，验证完即删）—— /api/remind/_probe?code=600519.SH
-
-        用途：实测 TQ 的 `get_more_info` 到底下不发 `ZAF` / `ZAFYesterday`。
-        `_FUND_FLOW_FIELDS` 列了这两个字段，但 `_normalize_flow` 只拷贝 raw 里
-        **实际存在**的键 —— 光看白名单不能确定。
-
-        **必须在看板进程内调**（复用 mode 1 的 TQ 连接）；
-        独立进程 import tdx_client 会 init+close 一个槽位 —— 4 个烧光通达信就废了。
-        """
-        from urllib.parse import urlparse, parse_qs
-        qs = parse_qs(urlparse(self.path).query)
-        code = (qs.get("code", ["600519.SH"])[0] or "").strip().upper()
-        try:
-            import tdx_client
-            raw = tdx_client.get_more_info(code)          # 不传 field_list，拿全量
-            norm = tdx_client._normalize_flow(code, raw)
-            # 引擎实际走的是**带 field_list** 的那次调用 —— 必须单独验
-            # （传了 field_list 之后 TQ 会不会照样返回 ZAF/ZAFYesterday？）
-            slim = tdx_client.get_more_info(code, ["ZAF", "ZAFYesterday", "Now"])
-            self._send_json_response(200, {
-                "ok": True, "code": code,
-                "raw_keys": sorted(raw.keys()) if isinstance(raw, dict) else [],
-                "norm": norm,
-                "has_ZAF": "ZAF" in norm,
-                "has_ZAFYesterday": "ZAFYesterday" in norm,
-                "slim": slim,
-                "slim_has_ZAF": isinstance(slim, dict) and "ZAF" in slim,
-                "slim_has_ZAFYesterday":
-                    isinstance(slim, dict) and "ZAFYesterday" in slim,
-                "slim_has_Now": isinstance(slim, dict) and "Now" in slim,
-            })
-        except Exception as e:
-            self._send_json_response(500, {"ok": False, "code": 500,
-                                           "error": "probe_failed",
-                                           "message": str(e)[:200]})
-
     def _serve_alerts(self):
         """实时异动监测状态"""
         global _alert_monitor_inst
@@ -3902,8 +3868,14 @@ def main(port=None, fetch_interval=180):
             print("  港股列表: [..] 后台预热中（约 50 秒，落盘 logs/hk_list.json）", flush=True)
         else:
             print("  港股列表: [OK] 已有缓存", flush=True)
+        # 场外基金列表（2026-12-07）：ak.fund_name_em() 要 12.4 秒，
+        # 同样后台预热 + 落盘 logs/fund_list.json。
+        if _wsearch.warm_fund_list_async():
+            print("  场外基金列表: [..] 后台预热中（约 12 秒，落盘 logs/fund_list.json）", flush=True)
+        else:
+            print("  场外基金列表: [OK] 已有缓存", flush=True)
     except Exception as e:
-        logger.warning("港股列表预热启动失败: %s", type(e).__name__)
+        logger.warning("港股/场外基金列表预热启动失败: %s", type(e).__name__)
 
     # 立即拉一次（独立线程）
     def initial_fetch():
