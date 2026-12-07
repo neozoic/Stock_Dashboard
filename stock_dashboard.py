@@ -217,6 +217,20 @@ except Exception as e:
     logger.warning("oamv_push 加载失败: %s", e)
     OAMV_OK = False
 
+# === 自选提醒（盘中每 5 分钟 + 15:05 收盘确认）===
+# ⚠️ `remind_engine` 顶层只 import 纯函数模块 `remind_calc`，
+#    tdx_client / feishu_push / akshare 都在函数内延迟 import ——
+#    这里 import 它**不会**烧 TQ 槽位。
+try:
+    import remind_engine
+    REMIND_OK = True
+except Exception as e:
+    logger.warning("remind_engine 加载失败: %s", e)
+    REMIND_OK = False
+
+# 提醒总开关。设 REMIND_ENABLED=0 时不启线程（默认开）。
+_REMIND_ENABLED = os.environ.get("REMIND_ENABLED", "1").strip() != "0"
+
 
 def _notify_tdx_down(message: str):
     """通达信客户端不可用时的通知回调 — 写日志 + 飞书消息
@@ -2511,6 +2525,9 @@ class Handler(BaseHTTPRequestHandler):
         # 提醒事件（给 web toast 拉未读）—— 同样用精确等号
         elif route == "/api/reminders":
             self._serve_reminders()
+        # 提醒类型元数据（前端渲染勾选框/徽章用）—— 单一真相源是 remind_calc
+        elif route == "/api/remind/types":
+            self._serve_remind_types()
         else:
             # 兜底：仅放行显式白名单内的静态文件（前端实际需要的资源）。
             # 任何 dotfile（.env/.git/...）、源码、未列名文件一律 404，
@@ -3337,6 +3354,23 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._send_json_response(200, {"ok": True, "item": item})
 
+    def _serve_remind_types(self):
+        """GET /api/remind/types — 提醒类型元数据
+
+        **单一真相源是 `remind_calc.REMIND_TYPES`** —— 前端（watch.html 的徽章 +
+        drawer.js 的勾选框）都从这里取，不各自抄一份。
+        `ready=false` 的类型是「条件待补充」：UI 可勾选、存储支持，但引擎不注册
+        判定函数，永不触发。
+        """
+        try:
+            import remind_calc
+            types = remind_calc.REMIND_TYPES
+        except Exception as e:
+            logger.warning("读提醒类型失败: %s", type(e).__name__)
+            self._send_json_response(200, {"ok": True, "types": []})
+            return
+        self._send_json_response(200, {"ok": True, "types": types})
+
     def _serve_reminders(self):
         """GET /api/reminders?since=<id>&limit=<n> — 给 web toast 拉未读提醒
 
@@ -3808,6 +3842,18 @@ def main(port=None, fetch_interval=180):
     if OAMV_OK:
         oamv_thread = make_thread(oamv_push.loop, 20, stop_event)
 
+    # 自选提醒循环（盘中每 5 分钟 + 15:05 收盘确认）。同样"模块不可用就不启线程"。
+    remind_thread = None
+    if REMIND_OK and _REMIND_ENABLED:
+        try:
+            remind_thread = make_thread(remind_engine.loop,
+                                        remind_engine.INTERVAL_SEC, stop_event)
+        except Exception as e:
+            logger.warning("提醒线程启动失败: %s", e)
+            remind_thread = None
+    elif REMIND_OK:
+        print("  自选提醒: [SKIP] REMIND_ENABLED=0，已暂停", flush=True)
+
     # 港股全量列表（2807 只）拉一次要 **49 秒** —— 放后台线程预热，
     # 缓存落盘到 logs/hk_list.json（TTL 24h）。这样用户搜港股时已经就绪，
     # 看板重启也不用重拉。失败只记日志，不影响启动。
@@ -3878,6 +3924,9 @@ def main(port=None, fetch_interval=180):
             # 0AMV 线程也会往飞书队列入队 —— 必须排在 feishu_push.shutdown()
             # 之前 join 掉，否则它 shutdown 之后又入队的消息就永远发不出去了
             join_list.append(("oamv_push_loop", oamv_thread))
+        if remind_thread is not None:
+            # 提醒线程同理：它也往飞书入队 + 写事件流
+            join_list.append(("remind_loop", remind_thread))
         for name, th in join_list:
             th.join(timeout=10)
             if th.is_alive():

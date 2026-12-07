@@ -132,6 +132,17 @@
   }
   .wl-toggle input { accent-color: var(--info); cursor: pointer; }
   .wl-remind { color: var(--ink-4); text-align: center; }
+  /* 提醒徽章：**只用中性色** —— 红绿永久保留给涨跌语义，
+     提醒是"注意"不是"涨/跌"。待定类型（条件未给）用虚线边区分。 */
+  .wl-rm {
+    display: inline-block; min-width: 20px; padding: 1px 5px; margin: 0 2px 1px 0;
+    border-radius: var(--r-pill);
+    font-size: var(--t-10); line-height: 1.5; white-space: nowrap;
+    color: var(--ink-2); background: var(--surface-2);
+    border: 1px solid var(--line-1);
+  }
+  .wl-rm.is-pending { color: var(--ink-4); border-style: dashed; }
+  .wl-rm-none { color: var(--ink-4); }
   /* 盈亏涨跌色 —— 用 common.css 的 .pos / .neg 语义色 */
   .wl-table td.pos { color: var(--up-ink); }
   .wl-table td.neg { color: var(--down-ink); }
@@ -204,9 +215,25 @@
   var refreshTimer = null;
   var lastItems = [];
   var lastSummary = null;
+  // 提醒类型元数据（type -> {label, short, title, ready}）。
+  // 单一真相源是后端 remind_calc.REMIND_TYPES —— 这里只缓存，不自己维护一份。
+  var REMIND_META = {};
   // 「标的代码」列默认隐藏（用户 2026-12-07 定的），开关状态存 localStorage
   var showCode = false;
   try { showCode = localStorage.getItem("wl_show_code") === "1"; } catch (e) {}
+
+  function loadRemindTypes() {
+    return fetch("/api/remind/types", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        var list = (d && d.types) || [];
+        var m = {};
+        list.forEach(function (t) { if (t && t.type) m[t.type] = t; });
+        REMIND_META = m;
+        return m;
+      })
+      .catch(function () { return REMIND_META; });   // 拿不到就按 type 原样显示
+  }
 
   // ============ 格式化 ============
   function fmtNum(v, digits) {
@@ -262,8 +289,20 @@
       var dly = it.change_delayed
         ? '<span class="dly" title="今天还没开盘 —— 这是上一交易日的涨幅">延</span>'
         : "";
-      // 「提醒」列：功能后续补充（用户 2026-12-07 定的），先给占位。
-      // ⚠️ 不要留空 <td> —— 列宽会塌，看着像渲染坏了。
+      // 「提醒」列：**只显示，不交互**（2026-12-07 上线）。
+      // 勾选在侧栏里改 —— 行内放 checkbox 有两个坑：
+      //   ① 行点击委托（#wl-body）会开侧栏，checkbox 必须 stopPropagation，漏了就弹侧栏；
+      //   ② renderList 每 30s 整表 innerHTML 重建，会打断正在进行的点击。
+      // ⚠️ 不能留空 <td> —— 列宽会塌，看着像渲染坏了。
+      var rm = Array.isArray(it.remind) ? it.remind : [];
+      var rmHtml = rm.length
+        ? rm.map(function (t) {
+            var m = REMIND_META[t];
+            return '<span class="wl-rm' + (m && m.ready ? "" : " is-pending") +
+              '" title="' + esc(m ? m.title : t) + '">' +
+              esc(m ? m.short : t) + "</span>";
+          }).join("")
+        : '<span class="wl-rm-none">—</span>';
       return '<tr data-code="' + esc(it.code) + '" data-name="' + esc(it.name) + '">' +
         '<td class="wl-name">' + esc(it.name || "--") + badge + "</td>" +
         '<td class="num wl-chg ' + chgCls + '">' + fmtPct(it.change_pct) + dly + "</td>" +
@@ -273,7 +312,7 @@
         '<td class="num">' + fmtNum(it.price, 3) + "</td>" +
         '<td class="num">' + (it.qty > 0 ? fmtNum(it.cost, 4) : "--") + "</td>" +
         '<td class="num">' + esc(it.qty) + "</td>" +
-        '<td class="wl-remind" title="提醒功能后续支持">—</td>' +
+        '<td class="wl-remind">' + rmHtml + "</td>" +
         "</tr>";
     });
     box.innerHTML = '<table class="wl-table' + (showCode ? "" : " wl-hide-code") +
@@ -490,12 +529,17 @@
     SD.mount();
     SD.init({
       // 登记/撤销操作后 → 清单要跟着刷新（成本线在抽屉里已自动更新）
-      onOpsRegistered: function () { loadList(); }
+      onOpsRegistered: function () { loadList(); },
+      // 提醒勾选保存后 → 「提醒」列的徽章要跟着刷新
+      onRemindChanged: function () { loadList(); }
     });
     bind();
-    loadList();
-    // 0AMV 区间背景（失败就隐藏图例，drawer.js 内部处理）
-    SD.bands.fetch().catch(function () {});
+    // 先拉提醒类型元数据（徽章要 short/title），再拉清单 —— 否则第一屏徽章是裸 type
+    loadRemindTypes().then(function () {
+      loadList();
+      // 0AMV 区间背景（失败就隐藏图例，drawer.js 内部处理）
+      SD.bands.fetch().catch(function () {});
+    });
   });
 })();
 </script>

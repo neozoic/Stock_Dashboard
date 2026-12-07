@@ -160,7 +160,15 @@
     h.insertBefore(t, h.firstChild);          // 新的在顶部
     t.__timer = setTimeout(function () { dismiss(t); }, LIFE_MS);
 
-    while (h.children.length > MAX_VISIBLE) dismiss(h.lastElementChild);
+    // ⚠️ 超出的从最老的开始挤掉。**不能**写 `while (h.children.length > MAX)` ——
+    // `dismiss()` 只加 `is-out` 类、延迟 220ms 才真正移除节点，`children.length`
+    // 不会立刻变小 → 死循环，浏览器直接卡死（2026-12-07 实测踩到）。
+    // 所以只数「还没被 dismiss 过」的节点。
+    var live = [];
+    for (var i = 0; i < h.children.length; i++) {
+      if (!h.children[i].__gone) live.push(h.children[i]);
+    }
+    while (live.length > MAX_VISIBLE) dismiss(live.pop());
     return t;
   }
 
@@ -244,6 +252,9 @@
 
   function start() {
     if (timer) return;
+    // 宿主**必须先于内容存在**：`aria-live` 区域如果在注入内容的同时才创建，
+    // 读屏器不会播报（它只播报"已存在区域"里的变化）。
+    ensureHost();
     poll();
     timer = setInterval(poll, POLL_MS);
     // 后台标签的 setInterval 会被浏览器节流到 ~1/min，计时会漂移；

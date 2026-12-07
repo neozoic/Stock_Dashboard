@@ -399,8 +399,10 @@
   var dr = { code: "", name: "", period: "day", date: "", tags: [], reasons: [] };
   var drSummary = null;      // 最近一次汇总数据（按代码取名称/标签用）
   var drSeq = 0;             // 请求序号（丢弃过期响应）
-  var drPos = null;          // 自选持仓 {code,name,in_watchlist,qty,cost,ops}
+  var drPos = null;          // 自选持仓 {code,name,in_watchlist,qty,cost,ops,remind}
   var drPosSeq = 0;          // 持仓请求序号（与 K 线请求到达顺序不定，两边都要覆盖）
+  var drRemindTypes = null;  // 提醒类型元数据（GET /api/remind/types 的缓存）
+  var drRemindBusy = false;  // 提醒保存中（防连击）
   var _mounted = false;
   var _inited = false;
   var _opts = {};            // init(opts) 存下来：onOpsRegistered 回调等
@@ -589,6 +591,13 @@
     '        <div class="ops-list" id="ops-list"></div>',
     '      </div>',
     '    </div>',
+    // ---- 提醒设置 ----
+    // ⚠️ 同样必须是 #dr-foot 的**兄弟节点**（理由见上面 #dr-ops 的注释）。
+    '    <div class="drawer-remind" id="dr-remind">',
+    '      <div class="remind-hd">提醒设置</div>',
+    '      <div class="remind-grid" id="remind-grid"></div>',
+    '      <div class="remind-msg" id="remind-msg"></div>',
+    '    </div>',
     '  </aside>',
     '</div>'
   ].join("\n");
@@ -632,7 +641,100 @@
     if (addBox) addBox.classList.toggle("is-shown", !inWl);
     if (form) form.classList.toggle("is-hidden", !inWl);
     if (!inWl) { _opsMsg("", ""); }
+    _syncRemindUi();
     _opsLayoutChanged();
+  }
+
+  // ---------- 提醒设置（2026-12-07）----------
+  // 类型元数据来自 GET /api/remind/types（单一真相源是 remind_calc.REMIND_TYPES），
+  // 这里只缓存一份，不自己维护。
+
+  function _remindMsg(text, kind) {
+    var el = _el("remind-msg");
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = "remind-msg" + (kind ? " is-" + kind : "");
+  }
+
+  function loadRemindTypes() {
+    if (drRemindTypes) return Promise.resolve(drRemindTypes);
+    return fetch("/api/remind/types", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        drRemindTypes = (d && d.types) || [];
+        _renderRemindTypes();
+        return drRemindTypes;
+      })
+      .catch(function () { drRemindTypes = []; return drRemindTypes; });
+  }
+
+  function _renderRemindTypes() {
+    var grid = _el("remind-grid");
+    if (!grid) return;
+    var types = drRemindTypes || [];
+    if (!types.length) {
+      grid.innerHTML = '<span class="remind-msg">提醒类型加载失败</span>';
+      return;
+    }
+    grid.innerHTML = types.map(function (t) {
+      var pend = t.ready ? "" : " is-pending";
+      var tag = t.ready ? "" : '<span class="tag" title="触发条件待补充，勾选后暂不触发">待定</span>';
+      return '<label class="remind-chk' + pend + '" title="' + esc(t.title || t.label || "") + '">' +
+        '<input type="checkbox" data-rtype="' + esc(t.type) + '">' +
+        esc(t.label || t.type) + tag + "</label>";
+    }).join("");
+    _syncRemindUi();
+  }
+
+  function _syncRemindUi() {
+    var grid = _el("remind-grid");
+    if (!grid) return;
+    var pos = drPos;
+    var inWl = !!(pos && pos.in_watchlist);
+    var cur = (pos && pos.remind) || [];
+    Array.prototype.forEach.call(
+      grid.querySelectorAll("input[data-rtype]"), function (box) {
+        box.checked = cur.indexOf(box.getAttribute("data-rtype")) >= 0;
+        box.disabled = !inWl;
+        var lbl = box.parentNode;
+        if (lbl) lbl.classList.toggle("is-disabled", !inWl);
+      });
+    if (!inWl) _remindMsg("加入自选后才能设置提醒", "");
+  }
+
+  function submitRemind() {
+    if (!dr.code || drRemindBusy) return Promise.resolve();
+    var grid = _el("remind-grid");
+    if (!grid) return Promise.resolve();
+    var types = [];
+    Array.prototype.forEach.call(
+      grid.querySelectorAll("input[data-rtype]"), function (box) {
+        if (box.checked) types.push(box.getAttribute("data-rtype"));
+      });
+    drRemindBusy = true;
+    _remindMsg("保存中…", "");
+    return fetch("/api/watchlist/remind", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      body: JSON.stringify({ code: dr.code, remind: types })
+    })
+      .then(function (r) { return r.json().then(function (d) { return { s: r.status, d: d }; }); })
+      .then(function (o) {
+        if (o.s !== 200 || o.d.ok === false) {
+          // 失败：**不清表单**（保持用户勾的样子），只显示原因
+          _remindMsg(o.d.message || o.d.error || "保存失败", "error");
+          return;
+        }
+        _remindMsg("已保存（" + (o.d.item.remind || []).length + " 项）", "ok");
+        if (drPos) { drPos.remind = o.d.item.remind || []; }
+        _syncRemindUi();
+        if (_opts.onRemindChanged) {
+          try { _opts.onRemindChanged(o.d.item); } catch (e) {}
+        }
+      })
+      .catch(function () { _remindMsg("网络错误，保存失败", "error"); })
+      .then(function () { drRemindBusy = false; });
   }
 
   function _renderOpsList() {
@@ -871,6 +973,17 @@
     }
     var addBtn = _el("ops-add-btn");
     if (addBtn) addBtn.addEventListener("click", addToWatchlist);
+    // 提醒勾选框用事件委托（checkbox 是 _renderRemindTypes 动态渲染的）
+    var rgrid = _el("remind-grid");
+    if (rgrid) {
+      rgrid.addEventListener("change", function (e) {
+        var t = e.target;
+        if (!t || !t.getAttribute || !t.getAttribute("data-rtype")) return;
+        submitRemind();
+      });
+    }
+    // 提醒类型元数据只拉一次（init 有 _inited 幂等守卫，不会重复绑事件/重复请求）
+    loadRemindTypes();
     // 撤销按钮用事件委托（列表是动态渲染的）
     var listBox = _el("ops-list");
     if (listBox) {
@@ -930,7 +1043,8 @@
     dr.date = date || "";
     // 换了标的 → 旧持仓不能留着（否则成本线会画错标的）
     drPos = null;
-    _syncOpsUi();
+    _remindMsg("", "");          // 上一只的保存提示不能残留
+    _syncOpsUi();                // 内部会调 _syncRemindUi() 复位勾选
     _renderOpsList();
     // 周期变了，知行趋势线的可用性要跟着变
     // （从分时点表格行进来时 dr.period 变回 day，开关要重新可用）

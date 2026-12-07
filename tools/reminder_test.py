@@ -533,6 +533,116 @@ def test_events():
 
 
 # ============================================================
+# 11. 引擎编排（假取数，绝不碰 TQ / 飞书）
+# ============================================================
+
+def test_engine():
+    print("\n[11] 引擎编排（假取数，不碰 TQ / 飞书）")
+    import tempfile
+    import remind_engine as E
+    import remind_state as S
+    import watchlist_store as W
+
+    tmp = tempfile.mkdtemp(prefix="remind_engine_")
+    wl = os.path.join(tmp, "watchlist.json")
+    st_path = os.path.join(tmp, "state.json")
+    ev_path = os.path.join(tmp, "events.json")
+
+    # 隔离：自选文件 / 状态文件 / 事件文件全指到 tmpdir
+    W.WATCHLIST_FILE = wl
+    S.STATE_FILE = st_path
+    S.EVENTS_FILE = ev_path
+
+    # 造两只标的：A 勾两个类型，B 勾一个待定类型
+    W.save({"version": 1, "updated_at": None, "items": [
+        {"code": "600519.SH", "name": "贵州茅台", "kind": "stock",
+         "added_at": "2026-12-07 09:00:00", "qty": 0, "cost": 0.0,
+         "remind": ["gain_sum", "kdj_j"], "ops": []},
+        {"code": "000001.SZ", "name": "平安银行", "kind": "stock",
+         "added_at": "2026-12-07 09:00:00", "qty": 0, "cost": 0.0,
+         "remind": ["s1"], "ops": []},          # 待定类型 → 永不触发
+    ]})
+
+    # ---- 假取数 ----
+    quotes = {"600519.SH": {"ZAF": 6.5, "ZAFYesterday": 1.0, "Now": 100.0}}
+    week = {"600519.SH": _mk_bars(60, start=40.0, step=-0.5)}   # 单调跌 → J 贴地
+    day = {"600519.SH": _mk_bars(60)}
+
+    def fake_quotes(codes, stop_event=None):
+        return {c: quotes.get(c) for c in codes}, False
+
+    def fake_bars(codes, period, count):
+        return week if period == "1w" else day
+
+    pushed = []
+    import feishu_push as F
+    orig_notify = F.notify_reminder
+    orig_run = E._should_run
+    orig_q, orig_b = E._fetch_quotes, E._fetch_bars
+    try:
+        E._fetch_quotes = fake_quotes
+        E._fetch_bars = fake_bars
+        E._should_run = lambda now: True
+        F.notify_reminder = lambda name, label, detail: (
+            pushed.append((name, label, detail)) or True)
+
+        n = E.tick()
+        check("首次 tick 触发 2 条（gain_sum + kdj_j）", n == 2, "n=%d" % n)
+        check("待定类型 s1 不触发", "平安银行" not in [p[0] for p in pushed])
+        check("飞书收到 2 张卡", len(pushed) == 2, str(pushed))
+        check("卡片带标的/类型/数值",
+              all(p[0] and p[1] and p[2] for p in pushed), str(pushed))
+
+        evs, last, reset = S.read_events(None, None, ev_path)
+        check("事件流写入 2 条", len(evs) == 2 and last == 2, "n=%d last=%r" % (len(evs), last))
+        check("事件带 feishu=true", all(e.get("feishu") is True for e in evs))
+        check("gain_sum 事件带方向 up",
+              any(e.get("type") == "gain_sum" and e.get("up") is True for e in evs),
+              str([(e["type"], e.get("up")) for e in evs]))
+
+        # ---- 边沿：条件仍满足 → 不重复 ----
+        pushed.clear()
+        n2 = E.tick()
+        check("条件持续满足 → 不重复触发", n2 == 0 and not pushed, "n=%d" % n2)
+
+        # ---- 回落 → 再满足 → 再次触发 ----
+        quotes["600519.SH"] = {"ZAF": 1.0, "ZAFYesterday": 0.5, "Now": 95.0}
+        n3 = E.tick()
+        check("条件回落后 → 不触发", n3 == 0, "n=%d" % n3)
+        quotes["600519.SH"] = {"ZAF": 7.0, "ZAFYesterday": 0.0, "Now": 100.0}
+        n4 = E.tick()
+        check("再次满足 → 再次触发", n4 == 1, "n=%d" % n4)
+
+        # ---- 取不到数据 ≠ 不满足（铁律）----
+        quotes.clear()
+        pushed.clear()
+        n5 = E.tick()
+        check("取不到数据 → 不触发", n5 == 0 and not pushed, "n=%d" % n5)
+        st = S.load_state(st_path)
+        check("取不到数据 → edge 保持原值（没被写成 False）",
+              st["edge"].get("600519.SH|gain_sum") is True,
+              str(st["edge"]))
+
+        # ---- 飞书入队失败 → 不影响状态 ----
+        quotes.update({"600519.SH": {"ZAF": 1.0, "ZAFYesterday": 0.0, "Now": 90.0}})
+        E.tick()                                # 回落
+        quotes["600519.SH"] = {"ZAF": 8.0, "ZAFYesterday": 0.0, "Now": 100.0}
+        F.notify_reminder = lambda *a: False    # 模拟队列满/未配置
+        pushed.clear()
+        n6 = E.tick()
+        check("飞书入队失败仍触发（状态与推送解耦）", n6 == 1, "n=%d" % n6)
+        evs2, _, _ = S.read_events(None, None, ev_path)
+        check("失败事件带 feishu=false",
+              evs2 and evs2[-1].get("feishu") is False,
+              str(evs2[-1].get("feishu") if evs2 else None))
+    finally:
+        E._fetch_quotes = orig_q
+        E._fetch_bars = orig_b
+        E._should_run = orig_run
+        F.notify_reminder = orig_notify
+
+
+# ============================================================
 
 def main():
     ap = argparse.ArgumentParser(description="自选提醒纯逻辑自检")
@@ -554,6 +664,7 @@ def main():
     test_aggregate(R)
     test_state()
     test_events()
+    test_engine()
 
     passed = sum(1 for _, ok, _ in _results if ok)
     failed = len(_results) - passed

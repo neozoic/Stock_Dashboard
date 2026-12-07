@@ -178,3 +178,38 @@
 .ops-add.is-shown { display: flex; }
 .ops-add .hint { font-size: var(--t-11); color: var(--ink-3); }
 .ops-form.is-hidden { display: none; }
+
+/* ============ 提醒设置（2026-12-07 新增）============
+   ⚠️ 同样是 #dr-foot 的**兄弟节点** + `flex: none` ——
+   理由与 .drawer-ops 完全相同（#dr-foot.innerHTML 会被 4 处覆盖；
+   可伸缩会把 .drawer-chart 挤扁）。 */
+.drawer-remind {
+  flex: none;
+  border-top: 1px solid var(--line-1);
+  margin-top: 8px; padding-top: 10px;
+}
+.remind-hd {
+  font-size: var(--t-11); color: var(--ink-3); margin-bottom: 6px;
+}
+.remind-grid {
+  display: flex; flex-wrap: wrap; gap: 6px 14px;
+}
+.remind-chk {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--t-11); color: var(--ink-2); cursor: pointer; user-select: none;
+}
+.remind-chk input { accent-color: var(--info); cursor: pointer; }
+.remind-chk.is-pending { color: var(--ink-4); }
+.remind-chk.is-pending input { accent-color: var(--ink-4); }
+.remind-chk .tag {
+  font-size: var(--t-10); color: var(--ink-4);
+  border: 1px dashed var(--line-2); border-radius: var(--r-pill);
+  padding: 0 5px; margin-left: 2px;
+}
+.remind-chk.is-disabled { opacity: .45; cursor: default; }
+.remind-chk.is-disabled input { cursor: default; }
+.remind-msg {
+  font-size: var(--t-11); min-height: 17px; margin-top: 5px; color: var(--ink-3);
+}
+.remind-msg.is-error { color: var(--warn-ink); }
+.remind-msg.is-ok { color: var(--down-ink); }
