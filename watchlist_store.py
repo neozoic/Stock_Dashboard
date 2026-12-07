@@ -1,0 +1,365 @@
+"""
+自选监控的数据层
+================
+
+自选清单 + 买卖操作记录 + 移动加权平均成本。
+
+**为什么独立成模块**：`tools/smoke_test.py` 的硬约束是「绝不能 import
+stock_dashboard / tdx_client」（模块导入会 init+close 一个通达信 TQ 槽位，
+烧光 4 个就再也起不来）。成本计算这类纯逻辑放这里，冒烟测试才能直接 import 验证。
+
+数据文件：`logs/watchlist.json`（已 gitignore）
+
+```json
+{
+  "version": 1,
+  "updated_at": "2026-12-07 10:12:33",
+  "items": [
+    {"code": "600519.SH", "name": "贵州茅台", "kind": "stock",
+     "added_at": "...", "qty": 1500, "cost": 11.0,
+     "ops": [{"id": "op-...", "date": "2026-12-05", "side": "buy",
+              "qty": 1000, "price": 10.0, "note": "",
+              "created_at": "...", "seq": 1}]}
+  ]
+}
+```
+
+`qty` / `cost` 是**派生字段** —— 每次写入后由 `_recompute(ops)` 重算落盘，
+唯一真相源是 `ops`。
+"""
+
+import json
+import math
+import os
+import re
+import threading
+from datetime import datetime, timezone, timedelta
+
+__all__ = [
+    "WatchlistError", "WatchlistCorrupted",
+    "recompute", "pnl_of", "validate_op", "make_op",
+    "load", "save", "find_item", "add_item", "remove_item",
+    "append_op", "delete_op", "position_of",
+]
+
+BJ_TZ = timezone(timedelta(hours=8))
+LOG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+WATCHLIST_FILE = os.path.join(LOG_DIR, "watchlist.json")
+
+# 进程内锁：无跨进程文件锁（项目现状），所以这个文件**只能由看板进程写**。
+# 锁住 read-modify-write 全过程，否则两个并发 POST 会互相覆盖（后写的丢掉先写的 op）。
+_LOCK = threading.RLock()
+
+_CODE_RE = re.compile(r"^[0-9A-Za-z]{4,10}\.(SH|SZ|BJ)$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_VALID_SIDES = ("buy", "sell")
+_VALID_KINDS = ("stock", "etf")
+
+# ETF 代码前缀（用于 kind 缺省时猜）
+_ETF_PREFIXES = ("51", "52", "56", "58", "15", "16", "18")
+
+
+class WatchlistError(Exception):
+    """业务错误 —— 带 HTTP 状态码与 snake_case error slug"""
+    def __init__(self, status, error, message):
+        super().__init__(message)
+        self.status = status
+        self.error = error
+        self.message = message
+
+
+class WatchlistCorrupted(WatchlistError):
+    """数据文件损坏 —— 必须让上层明确报出来，绝不能静默当空处理"""
+    def __init__(self, message):
+        super().__init__(500, "watchlist_corrupted", message)
+
+
+def _now_str():
+    return datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def guess_kind(code):
+    """按代码前缀猜 stock / etf（仅用于 UI 徽章，不参与计算）"""
+    c = (code or "").split(".")[0]
+    return "etf" if c.startswith(_ETF_PREFIXES) else "stock"
+
+
+# ============================================================
+# 成本计算（移动加权平均）
+# ============================================================
+
+def _op_sort_key(op):
+    """排序：操作日期 → 登记序号 → 登记时刻"""
+    return (op.get("date") or "", op.get("seq") or 0, op.get("created_at") or "")
+
+
+def recompute(ops):
+    """按 ops 重算 (数量, 成本价)。
+
+    **移动加权平均**：买入按加权平均摊薄成本价；**卖出只减数量、不改成本价**。
+
+    `cost` 是权威累加量（不是 total_cost）—— 卖出时**完全不碰 cost**，
+    这样「卖出不改成本价」在浮点层面精确成立。若维护 total_cost 再除，
+    末位会漂移 1e-12，同一标的多次操作累积后可能差 1 分钱。
+    """
+    qty = 0
+    cost = 0.0
+    for op in sorted(ops or [], key=_op_sort_key):
+        q = int(op["qty"])
+        p = float(op["price"])
+        if op["side"] == "buy":
+            new_qty = qty + q
+            cost = round((cost * qty + p * q) / new_qty, 4)
+            qty = new_qty
+        else:  # sell —— 成本价一字不改
+            qty -= q
+            if qty <= 0:
+                qty, cost = 0, 0.0     # 清仓归零
+    return qty, cost
+
+
+def pnl_of(price, cost, qty):
+    """(盈亏, 盈亏比%)；算不出来返回 (None, None) —— **不能当 0**。
+
+    盈亏比 = 浮盈或浮亏部分 / 成本 = (现价-成本)×数量 / (成本×数量) = (现价-成本)/成本
+    """
+    if price is None or qty <= 0 or cost <= 0:
+        return None, None
+    try:
+        p = float(price)
+    except (TypeError, ValueError):
+        return None, None
+    if not math.isfinite(p):
+        return None, None
+    return round((p - cost) * qty, 2), round((p - cost) / cost * 100, 4)
+
+
+# ============================================================
+# 校验
+# ============================================================
+
+def validate_code(code):
+    c = (code or "").strip().upper()
+    if not _CODE_RE.match(c):
+        raise WatchlistError(400, "invalid_code",
+                             "code 需形如 600519.SH / 510300.SH / 159915.SZ")
+    return c
+
+
+def validate_op(date, side, qty, price, note=None):
+    """逐项校验，抛 WatchlistError。返回规范化后的值。"""
+    d = (date or "").strip()
+    if not _DATE_RE.match(d):
+        raise WatchlistError(400, "invalid_date", "date 需为 YYYY-MM-DD")
+    try:
+        datetime.strptime(d, "%Y-%m-%d")
+    except ValueError:
+        raise WatchlistError(400, "invalid_date", "date 不是有效日期：%s" % d)
+
+    s = (side or "").strip().lower()
+    if s not in _VALID_SIDES:
+        raise WatchlistError(400, "invalid_side",
+                             "side 仅支持 buy / sell（收到 %r）" % side)
+
+    # ⚠️ isinstance(True, int) 是 True —— bool 必须显式拒
+    if isinstance(qty, bool) or not isinstance(qty, (int, float)):
+        raise WatchlistError(400, "invalid_qty", "qty 必须是数字")
+    if not math.isfinite(qty) or qty <= 0:
+        raise WatchlistError(400, "invalid_qty", "qty 必须大于 0")
+    if float(qty) != int(qty):
+        raise WatchlistError(400, "invalid_qty", "qty 必须是整数")
+    q = int(qty)
+
+    if isinstance(price, bool) or not isinstance(price, (int, float)):
+        raise WatchlistError(400, "invalid_price", "price 必须是数字")
+    # ⚠️ json.loads 认 NaN / Infinity，必须 math.isfinite 挡住
+    if not math.isfinite(price) or price <= 0:
+        raise WatchlistError(400, "invalid_price", "price 必须大于 0")
+    p = round(float(price), 6)
+
+    n = (note or "").strip()[:200]
+    return d, s, q, p, n
+
+
+def make_op(code, date, side, qty, price, note=None, seq=None):
+    d, s, q, p, n = validate_op(date, side, qty, price, note)
+    ts = datetime.now(BJ_TZ)
+    return {
+        "id": "op-%s-%04x" % (ts.strftime("%Y%m%d%H%M%S"), (seq or 0) & 0xFFFF),
+        "date": d, "side": s, "qty": q, "price": p, "note": n,
+        "created_at": ts.strftime("%Y-%m-%d %H:%M:%S"),
+        "seq": seq if seq is not None else 1,
+    }
+
+
+# ============================================================
+# 持久化
+# ============================================================
+
+def _empty():
+    return {"version": 1, "updated_at": None, "items": []}
+
+
+def load():
+    """读整个文件。
+
+    ⚠️ **绝不能** `except: return {}` —— 那会让下一次写入把用户全部自选
+    和操作记录清空。损坏时改名保留现场并抛 WatchlistCorrupted。
+    """
+    with _LOCK:
+        try:
+            with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            return _empty()
+        except (ValueError, OSError) as e:
+            ts = datetime.now(BJ_TZ).strftime("%Y%m%d%H%M%S")
+            try:
+                os.replace(WATCHLIST_FILE, "%s.corrupt-%s" % (WATCHLIST_FILE, ts))
+            except OSError:
+                pass
+            raise WatchlistCorrupted("watchlist.json 解析失败（已备份为 .corrupt-%s）：%s"
+                                     % (ts, type(e).__name__))
+        if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+            raise WatchlistCorrupted("watchlist.json 结构不对（items 不是数组）")
+        data.setdefault("version", 1)
+        data.setdefault("updated_at", None)
+        return data
+
+
+def save(data):
+    """原子写（tmp + os.replace）。失败**抛**，不吞掉 —— 静默失败 = UI 说成功但数据丢。"""
+    with _LOCK:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        data["updated_at"] = _now_str()
+        tmp = WATCHLIST_FILE + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, WATCHLIST_FILE)
+        except OSError as e:
+            raise WatchlistError(500, "write_failed", "写入失败：%s" % type(e).__name__)
+        return data
+
+
+def _refresh_item(item):
+    qty, cost = recompute(item.get("ops") or [])
+    item["qty"] = qty
+    item["cost"] = cost
+    return item
+
+
+def find_item(data, code):
+    for it in data.get("items") or []:
+        if it.get("code") == code:
+            return it
+    return None
+
+
+def position_of(code):
+    """给抽屉用：不在清单里返回 in_watchlist=False（**不是 404**）—— 抽屉要能无成本线地画图"""
+    c = validate_code(code)
+    data = load()
+    it = find_item(data, c)
+    if not it:
+        return {"code": c, "name": "", "in_watchlist": False,
+                "qty": 0, "cost": 0.0, "ops": []}
+    _refresh_item(it)
+    return {"code": c, "name": it.get("name") or "", "in_watchlist": True,
+            "qty": it["qty"], "cost": it["cost"], "ops": list(it.get("ops") or [])}
+
+
+def add_item(code, name=None, kind=None):
+    """幂等：已存在返回 (item, existed=True)"""
+    c = validate_code(code)
+    k = (kind or "").strip().lower()
+    if k and k not in _VALID_KINDS:
+        raise WatchlistError(400, "invalid_kind", "kind 仅支持 stock / etf")
+    with _LOCK:
+        data = load()
+        it = find_item(data, c)
+        if it:
+            # 允许补名称（之前 ETF 名称可能是空的）
+            if name and not it.get("name"):
+                it["name"] = name
+                save(data)
+            return it, True
+        it = {"code": c, "name": (name or "").strip(),
+              "kind": k or guess_kind(c), "added_at": _now_str(),
+              "qty": 0, "cost": 0.0, "ops": []}
+        data["items"].append(it)
+        save(data)
+        return it, False
+
+
+def remove_item(code):
+    c = validate_code(code)
+    with _LOCK:
+        data = load()
+        before = len(data["items"])
+        data["items"] = [it for it in data["items"] if it.get("code") != c]
+        if len(data["items"]) == before:
+            raise WatchlistError(404, "not_in_watchlist", "%s 不在自选清单里" % c)
+        save(data)
+        return True
+
+
+def append_op(code, date, side, qty, price, note=None):
+    """登记一笔操作。返回 (op, item)。"""
+    c = validate_code(code)
+    with _LOCK:
+        data = load()
+        it = find_item(data, c)
+        if not it:
+            raise WatchlistError(404, "not_in_watchlist",
+                                 "%s 不在自选清单里 —— 先加入自选再登记操作" % c)
+        ops = it.setdefault("ops", [])
+        seq = max([o.get("seq") or 0 for o in ops] or [0]) + 1
+        op = make_op(c, date, side, qty, price, note, seq=seq)
+
+        # 卖出不得超过持仓 —— **按时间重放校验**，不是比"当前总持仓"。
+        #
+        # ⚠️ 为什么不能只比当前总数（2026-12-07 实测踩到）：
+        #    回填一笔**更早日期**的卖出时，它在时间线上排在买入之前，
+        #    那一刻持仓可能是 0 —— 数量被压成负数再 clamp 到 0，
+        #    之后重放买入，结果"卖了却没卖掉"（qty 反而变多）。
+        #    只比总数的话这种操作会被放过去。
+        if op["side"] == "sell":
+            run = 0
+            for o in sorted(ops + [op], key=_op_sort_key):
+                q = int(o["qty"])
+                run = run + q if o["side"] == "buy" else run - q
+                if run < 0:
+                    # 定位到出问题的那一笔
+                    when = o.get("date")
+                    if o is op:
+                        raise WatchlistError(
+                            400, "insufficient_position",
+                            "%s 当日持仓不足（按时间重放，该日之前累计 %d，欲卖 %d）"
+                            % (when, run + q, q))
+                    raise WatchlistError(
+                        400, "insufficient_position",
+                        "已登记的操作在 %s 卖出 %d，但按时间重放时该日持仓不足 —— "
+                        "请先撤销或修正该笔操作" % (when, q))
+
+        ops.append(op)
+        _refresh_item(it)
+        save(data)
+        return op, it
+
+
+def delete_op(code, op_id):
+    c = validate_code(code)
+    with _LOCK:
+        data = load()
+        it = find_item(data, c)
+        if not it:
+            raise WatchlistError(404, "not_in_watchlist", "%s 不在自选清单里" % c)
+        ops = it.get("ops") or []
+        keep = [o for o in ops if o.get("id") != op_id]
+        if len(keep) == len(ops):
+            raise WatchlistError(404, "op_not_found", "找不到操作记录 %s" % op_id)
+        it["ops"] = keep
+        _refresh_item(it)
+        save(data)
+        return it

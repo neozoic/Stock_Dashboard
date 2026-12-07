@@ -458,18 +458,54 @@ def main() -> int:
     check("非法 code 返回 400", st5 == 400, f"status={st5}")
 
     # 前端：侧栏 DOM 与行点击挂钩
+    #
+    # ⚠️ 2026-12-07（C1）：侧栏 DOM 已从 select.html 搬进 drawer.js
+    #    （由 StockDrawer.mount() 注入，select.html 与 watch.html 共用）。
+    #    下面 4 条断言原来 grep 的是 /select 的 HTML，现在必须 grep /drawer.js ——
+    #    这是**已知必改项**，不是回归事故。
     st6, b6, _m6, _h6 = http(f"{base}/select")
     if st6 == 200:
         html = b6.decode("utf-8", "replace")
-        check("select.html 含侧栏容器", 'id="drawer"' in html, "")
-        check("select.html 含周期切换", 'id="dr-period"' in html, "")
-        check("select.html 含指标开关（成交量/MACD/KDJ）",
-              all(x in html for x in ("dr-i-vol", "dr-i-macd", "dr-i-kdj")), "")
-        check("select.html 含 KDJ 的 K / D 单独开关",
-              all(x in html for x in ("dr-i-k", "dr-i-d")), "")
+        check("select.html 引用了 drawer.js 与 drawer.css",
+              'src="drawer.js"' in html and 'href="drawer.css"' in html, "")
+        check("select.html 不再自带侧栏 DOM（已由 mount() 注入）",
+              'id="drawer"' not in html, "")
         check("select.html 汇总行带 data-code（可点开预览）",
               'data-code=' in html, "")
         check("select.html 含选股日期下拉", 'id="sel-date"' in html, "")
+
+    st6d, b6d, _m6d, _h6d = http(f"{base}/drawer.js")
+    if st6d == 200:
+        dj = b6d.decode("utf-8", "replace")
+        check("drawer.js 含侧栏容器", 'id="drawer"' in dj, "")
+        check("drawer.js 含周期切换", 'id="dr-period"' in dj, "")
+        check("drawer.js 含指标开关（成交量/MACD/KDJ）",
+              all(x in dj for x in ("dr-i-vol", "dr-i-macd", "dr-i-kdj")), "")
+        check("drawer.js 含 KDJ 的 K / D 单独开关",
+              all(x in dj for x in ("dr-i-k", "dr-i-d")), "")
+        check("drawer.js 暴露 StockDrawer（IIFE 的 global 参数绑定 window）",
+              "StockDrawer = {" in dj and "})(window)" in dj, "")
+        check("drawer.js 含别名块所需的 util/colors/bands",
+              all(x in dj for x in ("util:", "colors:", "bands:")), "")
+        check("drawer.js 含 0AMV 区间闭包依赖的 buildMarkArea",
+              "function buildMarkArea" in dj, "")
+    else:
+        check("GET /drawer.js", False, f"status={st6d}")
+
+    st6c, b6c, _m6c, _h6c = http(f"{base}/drawer.css")
+    if st6c == 200:
+        dc = b6c.decode("utf-8", "replace")
+        check("drawer.css 含侧栏样式",
+              all(x in dc for x in (".drawer-panel", ".drawer-chart", ".dr-chk")), "")
+        check("drawer.css 含 .sel-tag（renderMethodTags 产出它）",
+              ".sel-tag" in dc, "")
+    else:
+        check("GET /drawer.css", False, f"status={st6c}")
+
+    # drawer.js / drawer.css 要带 ETag（与第 3 组的静态资源行为一致）
+    if st6d == 200 and _h6d.get("ETag"):
+        st6e, _b6e, _m6e, _h6e = http(f"{base}/drawer.js", headers={"If-None-Match": _h6d.get("ETag")})
+        check("drawer.js 带 If-None-Match 返回 304", st6e == 304, f"status={st6e}")
 
     # 选股汇总：按日期查看
     st7, b7, _m7, _h7 = http(f"{base}/api/select/summary")

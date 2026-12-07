@@ -2128,8 +2128,18 @@ class Handler(BaseHTTPRequestHandler):
             return f"{parts.scheme}://{parts.netloc}" in allowed
         return True
 
+    # POST 路由白名单 —— ⚠️ 必须显式列举，不能退化成"任何 /api/* 都放行"
+    _POST_ROUTES = {
+        "/api/shutdown": "_serve_shutdown",
+        "/api/feishu/test": "_serve_feishu_test",
+        "/api/watchlist/add": "_serve_watchlist_add",
+        "/api/watchlist/remove": "_serve_watchlist_remove",
+        "/api/watchlist/ops": "_serve_watchlist_ops",
+        "/api/watchlist/ops/delete": "_serve_watchlist_ops_delete",
+    }
+
     def do_POST(self):
-        """POST 接口：优雅关停 + 飞书推送自检（都仅限本机 loopback 调用）。
+        """POST 接口：优雅关停 + 飞书推送自检 + 自选监控写操作（都仅限本机 loopback）。
 
         /api/shutdown 为什么需要它：通达信每个 TQ mode 只有一个槽位，持有它的
         进程被强杀时槽位不会释放（init 直接返回"返回ID小于0"）——每重启一次看板
@@ -2152,19 +2162,62 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
 
-        if route == "/api/feishu/test":
-            self._serve_feishu_test()
-            return
-
-        if route != "/api/shutdown":
+        handler = self._POST_ROUTES.get(route)
+        if not handler:
             self._send_json_response(404, {"ok": False, "code": 404, "error": "not_found"})
             return
+        # ⚠️ loopback 检查放在各 handler 内部（照 /api/shutdown 的做法）——
+        #    提到公共位置会改变 /api/feishu/test 的既有行为。
+        getattr(self, handler)()
+
+    def _serve_shutdown(self):
         if not self._is_loopback():
             logger.warning("拒绝非本机的关停请求: %s", self.client_address)
             self._send_json_response(403, {"ok": False, "code": 403, "error": "forbidden"})
             return
         self._send_json_response(200, {"ok": True, "action": "shutdown"})
         threading.Thread(target=_trigger_shutdown, daemon=True).start()
+
+    # ---------- POST body 读取（全仓原先零先例） ----------
+    _MAX_BODY = 64 * 1024
+
+    def _read_json_body(self):
+        """读并解析 JSON 请求体。返回 (obj, None) 或 (None, (status, error, message))。
+
+        ⚠️ 必须读满 Content-Length（read 可能短读）—— 就算当前 protocol_version
+        是 HTTP/1.0（响应后关连接、不存在请求串扰），读满也是唯一正确做法；
+        将来升 HTTP/1.1 时不读满会立刻变成真漏洞。
+        ⚠️ 上限 64KB + 超限置 close_connection —— 不读超限 body 就直接响应，
+        对端会以为发送成功。
+        """
+        raw_len = self.headers.get("Content-Length")
+        if raw_len is None:
+            return None, (411, "length_required", "缺少 Content-Length")
+        try:
+            n = int(raw_len)
+        except (TypeError, ValueError):
+            return None, (400, "bad_content_length", "Content-Length 非法")
+        if n < 0 or n > self._MAX_BODY:
+            self.close_connection = True
+            return None, (413, "body_too_large",
+                          "请求体超过 %d 字节" % self._MAX_BODY)
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = self.rfile.read(min(65536, n - len(buf)))
+            if not chunk:
+                return None, (400, "body_truncated", "请求体不完整")
+            buf += chunk
+        ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if ctype and ctype != "application/json":
+            return None, (415, "unsupported_media_type",
+                          "Content-Type 必须是 application/json")
+        try:
+            obj = json.loads(buf.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return None, (400, "bad_json", "请求体不是合法 JSON")
+        if not isinstance(obj, dict):
+            return None, (400, "bad_json", "请求体必须是 JSON 对象")
+        return obj, None
 
     def _serve_feishu_test(self):
         """POST /api/feishu/test — 发一条测试卡片到飞书，验证推送链路
@@ -2295,6 +2348,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_file("dashboard.html", "text/html; charset=utf-8")
         elif route == "/select" or route == "/select.html":
             self._serve_file("select.html", "text/html; charset=utf-8")
+        elif route == "/watch" or route == "/watch.html":
+            self._serve_file("watch.html", "text/html; charset=utf-8")
         elif route == "/api/data":
             self._serve_json()
         elif route == "/api/history":
@@ -2333,6 +2388,14 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_latest_snapshot()
         elif route.startswith("/api/data/period"):
             self._serve_period()
+        # ⚠️ 自选监控：用**精确等号**（不是 startswith）——
+        #    /api/watchlist 与 /api/watchlist/search 前缀冲突，靠顺序保证太脆
+        elif route == "/api/watchlist":
+            self._serve_watchlist()
+        elif route == "/api/watchlist/search":
+            self._serve_watchlist_search()
+        elif route == "/api/watchlist/position":
+            self._serve_watchlist_position()
         else:
             # 兜底：仅放行显式白名单内的静态文件（前端实际需要的资源）。
             # 任何 dotfile（.env/.git/...）、源码、未列名文件一律 404，
@@ -2343,9 +2406,12 @@ class Handler(BaseHTTPRequestHandler):
                 "dashboard.html": "text/html; charset=utf-8",
                 "index.html": "text/html; charset=utf-8",
                 "select.html": "text/html; charset=utf-8",
+                "watch.html": "text/html; charset=utf-8",
                 "common.css": "text/css; charset=utf-8",
                 "common.js": "application/javascript; charset=utf-8",
                 "clock.js": "application/javascript; charset=utf-8",
+                "drawer.js": "application/javascript; charset=utf-8",
+                "drawer.css": "text/css; charset=utf-8",
                 "echarts.min.js": "application/javascript; charset=utf-8",
                 "mock_data.js": "application/javascript; charset=utf-8",
                 "favicon.ico": "image/x-icon",
@@ -2871,6 +2937,200 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             logger.warning("读日线失败: %s", e)
         self._send_json_response(200, out)
+
+    # ============================================================
+    # 自选监控（watchlist）
+    # ============================================================
+
+    def _wl_error(self, e):
+        """把 watchlist_store 的异常转成统一 JSON 响应"""
+        status = getattr(e, "status", 500)
+        self._send_json_response(status, {
+            "ok": False, "code": status,
+            "error": getattr(e, "error", "internal"),
+            "message": getattr(e, "message", str(e))[:200],
+        })
+
+    def _serve_watchlist(self):
+        """GET /api/watchlist — 自选清单 + 现价 + 盈亏"""
+        try:
+            import watchlist_store as ws
+            import watchlist_search as wsearch
+            data = ws.load()
+        except Exception as e:
+            self._wl_error(e)
+            return
+        items = data.get("items") or []
+        codes = [it.get("code") for it in items if it.get("code")]
+        q = wsearch.quotes(codes)
+        out = []
+        total_pnl = 0.0
+        holding = 0
+        for it in items:
+            ws.recompute(it.get("ops") or [])       # 不落盘，只为保险
+            qty = it.get("qty") or 0
+            cost = it.get("cost") or 0.0
+            quote = q.get(it.get("code")) or {}
+            price = quote.get("price")
+            pnl, pnl_pct = ws.pnl_of(price, cost, qty)
+            if pnl is not None:
+                total_pnl += pnl
+            if qty > 0:
+                holding += 1
+            out.append({
+                "code": it.get("code"), "name": it.get("name") or "",
+                "kind": it.get("kind") or "stock",
+                "added_at": it.get("added_at"),
+                "qty": qty, "cost": cost,
+                "price": price,
+                "pre_close": quote.get("pre_close"),
+                "pnl": pnl, "pnl_pct": pnl_pct,
+                "ops_count": len(it.get("ops") or []),
+                # 「提醒」列后续再做（用户 2026-12-07 定的），先给占位
+                "remind": None,
+            })
+        self._send_json_response(200, {
+            "ok": True,
+            "updated_at": data.get("updated_at"),
+            "items": out,
+            "summary": {"count": len(out), "holding": holding,
+                        "total_pnl": round(total_pnl, 2)},
+        })
+
+    def _serve_watchlist_search(self):
+        """GET /api/watchlist/search?q=&limit= — 股票 + ETF 模糊搜索"""
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        q = (qs.get("q", [""])[0] or "").strip()
+        if not q:
+            self._send_json_response(400, {
+                "ok": False, "code": 400, "error": "empty_query",
+                "message": "q 不能为空"})
+            return
+        if len(q) > 40:
+            self._send_json_response(400, {
+                "ok": False, "code": 400, "error": "query_too_long",
+                "message": "q 最多 40 个字符"})
+            return
+        try:
+            limit = int(qs.get("limit", ["20"])[0] or "20")
+        except (TypeError, ValueError):
+            limit = 20
+        try:
+            import watchlist_search as wsearch
+            items = wsearch.search(q, limit=limit)
+        except Exception as e:
+            logger.warning("自选搜索失败: %s", type(e).__name__)
+            self._send_json_response(500, {
+                "ok": False, "code": 500, "error": "search_failed",
+                "message": "搜索失败"})
+            return
+        # 标出已在自选里的
+        try:
+            import watchlist_store as ws
+            have = {it.get("code") for it in (ws.load().get("items") or [])}
+        except Exception:
+            have = set()
+        for it in items:
+            it["added"] = it["code"] in have
+        self._send_json_response(200, {"ok": True, "q": q, "items": items})
+
+    def _serve_watchlist_position(self):
+        """GET /api/watchlist/position?code= — 单只标的的持仓与操作记录
+
+        ⚠️ 不在清单里返回 **200 + in_watchlist:false**（不是 404）——
+        抽屉要能无成本线地画图。
+        """
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        code = (qs.get("code", [""])[0] or "").strip()
+        try:
+            import watchlist_store as ws
+            pos = ws.position_of(code)
+        except Exception as e:
+            self._wl_error(e)
+            return
+        pos["ok"] = True
+        self._send_json_response(200, pos)
+
+    def _serve_watchlist_add(self):
+        """POST /api/watchlist/add — 加入自选（幂等）"""
+        if not self._is_loopback():
+            self._send_json_response(403, {"ok": False, "code": 403,
+                                           "error": "forbidden"})
+            return
+        body, err = self._read_json_body()
+        if err:
+            self._send_json_response(err[0], {"ok": False, "code": err[0],
+                                              "error": err[1], "message": err[2]})
+            return
+        try:
+            import watchlist_store as ws
+            item, existed = ws.add_item(body.get("code"), body.get("name"),
+                                        body.get("kind"))
+        except Exception as e:
+            self._wl_error(e)
+            return
+        self._send_json_response(200, {"ok": True, "item": item, "existed": existed})
+
+    def _serve_watchlist_remove(self):
+        """POST /api/watchlist/remove — 移出自选（连操作记录一起删，破坏性）"""
+        if not self._is_loopback():
+            self._send_json_response(403, {"ok": False, "code": 403,
+                                           "error": "forbidden"})
+            return
+        body, err = self._read_json_body()
+        if err:
+            self._send_json_response(err[0], {"ok": False, "code": err[0],
+                                              "error": err[1], "message": err[2]})
+            return
+        try:
+            import watchlist_store as ws
+            ws.remove_item(body.get("code"))
+        except Exception as e:
+            self._wl_error(e)
+            return
+        self._send_json_response(200, {"ok": True, "removed": True})
+
+    def _serve_watchlist_ops(self):
+        """POST /api/watchlist/ops — 登记一笔买入/卖出"""
+        if not self._is_loopback():
+            self._send_json_response(403, {"ok": False, "code": 403,
+                                           "error": "forbidden"})
+            return
+        body, err = self._read_json_body()
+        if err:
+            self._send_json_response(err[0], {"ok": False, "code": err[0],
+                                              "error": err[1], "message": err[2]})
+            return
+        try:
+            import watchlist_store as ws
+            op, item = ws.append_op(body.get("code"), body.get("date"),
+                                    body.get("side"), body.get("qty"),
+                                    body.get("price"), body.get("note"))
+        except Exception as e:
+            self._wl_error(e)
+            return
+        self._send_json_response(200, {"ok": True, "op": op, "item": item})
+
+    def _serve_watchlist_ops_delete(self):
+        """POST /api/watchlist/ops/delete — 撤销一条操作记录（会重算成本）"""
+        if not self._is_loopback():
+            self._send_json_response(403, {"ok": False, "code": 403,
+                                           "error": "forbidden"})
+            return
+        body, err = self._read_json_body()
+        if err:
+            self._send_json_response(err[0], {"ok": False, "code": err[0],
+                                              "error": err[1], "message": err[2]})
+            return
+        try:
+            import watchlist_store as ws
+            item = ws.delete_op(body.get("code"), body.get("op_id"))
+        except Exception as e:
+            self._wl_error(e)
+            return
+        self._send_json_response(200, {"ok": True, "item": item})
 
     def _serve_indicator(self):
         """GET /api/indicator?code=600519.SH&formula=KDJ&arg=9,3,3&period=1d&count=120 — 内置公式指标。

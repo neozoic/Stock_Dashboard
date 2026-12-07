@@ -1,0 +1,160 @@
+/* ============================================================
+   标的预览侧栏（drawer）样式
+   —— 从 select.html 抽出（2026-12-07），供 select.html 与 watch.html 共用。
+
+   为什么抽出来：侧栏原本全糊在 select.html 里，要在新页面复用只能拷一份；
+   拷两份的下场是改一处漏一处（common.js 头注释记着上次"三页各抄一份"的教训）。
+
+   加载顺序：common.css → **drawer.css** → 页面 <style>
+   （页面样式在后面，仍能覆盖这里的规则 —— 与 select.html 原有语义一致）
+   ============================================================ */
+
+/* ---------- 命中方法标签（drawer 的 renderMethodTags 产出 <span class="sel-tag">） ----------
+   ⚠️ 必须放在这里而不是 select.html：watch.html 没有选股汇总，
+   但它也要显示这些标签（用户加自选时可能带上标签），缺了就是裸文字。 */
+.sel-tag {
+  display: inline-block; padding: 1px 8px; border-radius: var(--r-pill);
+  font-size: var(--t-10); background: rgba(79, 156, 249, .14);
+  color: var(--info-ink); margin: 0 4px 3px 0; white-space: nowrap;
+}
+/* 标签颜色按**方法**区分（见 drawer.js 里的 METHOD_COLORS），
+   "多方法命中"的提示交给行首的竖条（tr.is-hot td:first-child）。 */
+.sel-dot {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  margin-right: 5px; vertical-align: middle; flex: none;
+}
+
+/* ============ 标的预览侧栏 ============ */
+.drawer {
+  /* 必须高于 .topbar 的 z-index:100，否则抽屉头部会被顶栏盖住 */
+  position: fixed; inset: 0; z-index: 200;
+  pointer-events: none; visibility: hidden;
+}
+.drawer.open { pointer-events: auto; visibility: visible; }
+.drawer-mask {
+  position: absolute; inset: 0;
+  background: rgba(6, 9, 16, .6);
+  opacity: 0; transition: opacity .2s ease;
+}
+.drawer.open .drawer-mask { opacity: 1; }
+.drawer-panel {
+  position: absolute; top: 0; right: 0; bottom: 0;
+  width: min(960px, 95vw);
+  background: var(--bg);
+  border-left: 1px solid var(--line-2);
+  box-shadow: -18px 0 48px rgba(0, 0, 0, .5);
+  transform: translateX(100%);
+  transition: transform .24s cubic-bezier(.4, 0, .2, 1);
+  display: flex; flex-direction: column;
+  padding: 14px 18px 12px;
+}
+.drawer.open .drawer-panel { transform: translateX(0); }
+.drawer-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 12px; padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-1);
+}
+.drawer-head .dh-name {
+  font-size: var(--t-18); font-weight: 600; color: var(--ink-1); line-height: 1.25;
+}
+.drawer-head .dh-code {
+  font-size: var(--t-11); color: var(--ink-3); margin-top: 3px;
+  font-variant-numeric: tabular-nums;
+}
+.drawer-head .dh-tags { margin-top: 7px; display: flex; flex-wrap: wrap; gap: 5px; }
+.drawer-close {
+  background: transparent; border: 1px solid var(--line-1);
+  color: var(--ink-3); border-radius: var(--r-sm);
+  width: 28px; height: 28px; font-size: 17px; line-height: 1;
+  cursor: pointer; flex: none;
+  transition: color .16s ease, border-color .16s ease;
+}
+.drawer-close:hover { color: var(--ink-1); border-color: var(--line-2); }
+.drawer-controls {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px;
+  padding: 11px 0 9px;
+}
+.dr-chk {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--t-11); color: var(--ink-3); cursor: pointer; user-select: none;
+}
+.dr-chk input { accent-color: var(--info); cursor: pointer; }
+.dr-chk.on { color: var(--ink-1); }
+.dr-chk.dr-dim { opacity: .38; cursor: default; }
+.dr-chk.dr-dim input { cursor: default; }
+.dr-note { font-size: var(--t-11); color: var(--ink-3); margin-left: auto; }
+.dr-legend {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--t-10); color: var(--ink-3); white-space: nowrap;
+}
+.dr-legend .lg {
+  display: inline-block; width: 11px; height: 9px; border-radius: 2px;
+  margin-left: 8px;
+}
+.dr-legend .lg-long { background: rgba(246, 70, 93, .32); }
+.dr-legend .lg-short { background: rgba(46, 189, 133, .32); }
+.dr-legend .lg-zxt1 { background: #e8ecf3; }
+.dr-legend .lg-zxt2 { background: #e8b33e; }
+.drawer-chart { flex: 1; min-height: 0; position: relative; }
+.drawer-foot {
+  font-size: var(--t-11); color: var(--ink-3); padding-top: 8px; line-height: 1.7;
+  border-top: 1px solid var(--line-1); margin-top: 8px;
+  max-height: 92px; overflow: auto;
+}
+.drawer-empty {
+  padding: 40px 10px; text-align: center; color: var(--ink-3); font-size: var(--t-12);
+}
+
+/* ============ 登记操作条（自选持仓的买卖登记）============
+   ⚠️ 必须是 #dr-foot 的**兄弟节点**，不能塞进 #dr-foot ——
+   #dr-foot 的 innerHTML 会被 4 处整块覆盖（openDrawer / fillDrawerMeta /
+   loadStockChart / renderStockChart），塞进去随时被清空。
+
+   ⚠️ flex: none —— .drawer-panel 是 flex column、.drawer-chart 是 flex:1，
+   这里若可伸缩，每登记一条操作图表就缩一点。 */
+.drawer-ops {
+  flex: none;
+  border-top: 1px solid var(--line-1);
+  margin-top: 8px; padding-top: 10px;
+}
+.ops-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.ops-row .field { min-width: 0; }
+.ops-row input[type=date]   { width: 138px; }
+.ops-row select             { width: 76px; }
+.ops-row input[type=number] { width: 104px; }
+.ops-row .btn               { flex: none; }
+.ops-msg {
+  font-size: var(--t-11); min-height: 17px; margin-top: 5px;
+  color: var(--ink-3);
+}
+.ops-msg.is-error { color: var(--warn-ink); }
+.ops-msg.is-ok    { color: var(--down-ink); }
+.ops-list {
+  max-height: 96px; overflow: auto; margin-top: 4px;
+  font-size: var(--t-11); color: var(--ink-3); line-height: 1.75;
+}
+.ops-list .op-item {
+  display: flex; align-items: baseline; gap: 8px;
+  border-bottom: 1px dashed rgba(255, 255, 255, .05);
+  padding: 2px 0;
+}
+.ops-list .op-item:last-child { border-bottom: 0; }
+.ops-list .op-date { width: 84px; flex: none; font-variant-numeric: tabular-nums; }
+.ops-list .op-side { width: 34px; flex: none; font-weight: 600; }
+.ops-list .op-side.buy  { color: var(--up-ink); }
+.ops-list .op-side.sell { color: var(--down-ink); }
+.ops-list .op-num { font-variant-numeric: tabular-nums; }
+.ops-list .op-del {
+  margin-left: auto; flex: none; cursor: pointer;
+  color: var(--ink-4); background: transparent; border: 0;
+  font-size: var(--t-11); padding: 0 4px;
+}
+.ops-list .op-del:hover { color: var(--warn-ink); }
+.ops-empty { color: var(--ink-4); padding: 4px 0; }
+/* 不在自选里时，登记条换成「加入自选」 */
+.ops-add { display: none; align-items: center; gap: 10px; }
+.ops-add.is-shown { display: flex; }
+.ops-add .hint { font-size: var(--t-11); color: var(--ink-3); }
+.ops-form.is-hidden { display: none; }
