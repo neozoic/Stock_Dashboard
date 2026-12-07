@@ -55,8 +55,8 @@ import time
 from datetime import datetime, timezone, timedelta
 
 __all__ = [
-    "loop", "status", "resolve_prev_close", "compute_change_pct",
-    "read_intraday_snapshot", "push_intraday", "push_close",
+    "loop", "status", "resolve_prev_close", "resolve_today_close",
+    "compute_change_pct", "read_intraday_snapshot", "push_intraday", "push_close",
 ]
 
 logger = logging.getLogger("oamv_push")
@@ -284,6 +284,39 @@ def resolve_prev_close(today_int=None):
     return best
 
 
+def resolve_today_close(today_int=None):
+    """取**今天**的收盘价（日线源）。今天还没数据返回 None。
+
+    与 `resolve_prev_close()` 同源同顺序，区别只在筛选条件：这里要
+    `date == today`，那里要 `date < today`。
+
+    ⚠️ 调用方必须自己保证"现在已收盘"（见 `_after_close()`）——
+    day.vdat 里的今天那根在**盘中是实时值**，盘中拿它当"收盘价"是错的。
+    """
+    today_int = int(today_int or _today_int())
+    for name, recs in (
+        ("day.vdat", _records_from_daily_series()),
+        ("snapshot", _records_from_snapshot()),
+        ("csv", _records_from_csv()),
+    ):
+        for r in recs:
+            try:
+                d = int(r["date"])
+                c = float(r["close"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if d == today_int and c:
+                return {"value": c, "date": d, "source": name}
+    return None
+
+
+def _after_close(now=None):
+    """现在是否已过 A 股收盘（北京时间 15:00）"""
+    now = now or _now()
+    close_at = _at("15:00", now)
+    return bool(close_at) and now >= close_at
+
+
 def read_intraday_snapshot():
     """读取数脚本落的分时快照。返回 dict 或 None"""
     try:
@@ -337,7 +370,7 @@ def _date_text(d):
 # 推送
 # ============================================================
 
-def _push_market_card(title, snap, prev, level_ok=True):
+def _push_market_card(title, snap, prev, level_ok=True, source=None):
     """推一张行情卡片。返回 True=推送成功入队"""
     import feishu_push
 
@@ -352,7 +385,7 @@ def _push_market_card(title, snap, prev, level_ok=True):
         ("前收", _fmt_num(prev_value)),
         ("数据时点", snap.get("last_time_text") or "-"),
         ("数据日期", _date_text(snap.get("date"))),
-        ("数据来源", "指南针 0AMV 分时"),
+        ("数据来源", source or "指南针 0AMV 分时"),
     ]
     return bool(feishu_push.notify_market(
         title, "活跃市值 (%s)" % OAMV_CODE, fields, up=(chg >= 0)))
@@ -395,6 +428,65 @@ def _gather_for_push(kind):
     return True, snap, prev, ""
 
 
+def _gather_for_close():
+    """收盘推送取数。返回 (ok, snap, prev, reason, source)
+
+    数据源优先级（**日线优先**）：
+
+      ① 日线里的今天那根 → **真实收盘价**
+      ② 分时快照（fde）  → 兜底
+
+    为什么日线优先：fde 的分时**只到 14:58:59，不是真实收盘**
+    （`compass_dds.py:264` 实测：fde 末值与 day.vdat 收盘差 0.019%）。
+    推"当日收盘"却用 14:58:59 的值，涨跌幅会差一点点。
+
+    为什么需要兜底：15:15 时取数脚本还开着指南针（跑到 15:20），
+    **day.vdat 被独占锁住读不到** —— 这时只能退到 fde。反过来，
+    GUI 自动化失手（登录竞态、视图没开起来）会让 fde 停在昨天，
+    那时只要锁已释放就能从日线拿到真收盘。两条路互相兜底，
+    不会再因为其中一条断了就推失败卡。
+    """
+    prev = resolve_prev_close()
+    if not prev:
+        return (False, None, None,
+                "取不到前收盘价（day.vdat / 快照 / CSV 都没有可用数据）", "")
+
+    # 只有已收盘才敢用日线的"今天那根" —— 盘中它是实时值，不是收盘价
+    if _after_close():
+        today = resolve_today_close()
+        if today:
+            snap = {"last_value": today["value"],
+                    "last_time_text": "收盘",
+                    "date": today["date"]}
+            return (True, snap, prev, "",
+                    "指南针 0AMV 日线（%s）" % today["source"])
+
+    ok, snap, _prev2, reason = _gather_for_push("close")
+    if ok:
+        return (True, snap, prev, "",
+                "指南针 0AMV 分时（fde，止于 14:58:59）")
+    return False, snap, prev, reason, ""
+
+
+def _intraday_ready():
+    """分时快照是否已是今天的有效数据"""
+    snap = read_intraday_snapshot()
+    if not snap:
+        return False
+    try:
+        return int(snap.get("date") or 0) == int(_today_int()) \
+            and bool(snap.get("last_value"))
+    except (TypeError, ValueError):
+        return False
+
+
+def _close_ready():
+    """收盘推送的数据是否就绪 —— 日线或分时**任一**可用即可"""
+    if _after_close() and resolve_today_close():
+        return True
+    return _intraday_ready()
+
+
 def push_intraday(state=None):
     """推 14:45 的盘中实时涨跌幅。返回 (是否成功, 说明)"""
     cfg = _cfg()
@@ -418,9 +510,12 @@ def push_intraday(state=None):
 
 
 def push_close(state=None):
-    """推 15:15 的当日收盘涨跌幅。返回 (是否成功, 说明)"""
+    """推 15:15 的当日收盘涨跌幅。返回 (是否成功, 说明)
+
+    数据源：**日线真实收盘优先，fde 分时兜底**（见 `_gather_for_close()`）。
+    """
     cfg = _cfg()
-    ok, snap, prev, reason = _gather_for_push("close")
+    ok, snap, prev, reason, source = _gather_for_close()
     if not ok:
         pushed = _push_failure(reason, [
             ("前收", _fmt_num((prev or {}).get("value")) if prev else "未取到"),
@@ -430,13 +525,14 @@ def push_close(state=None):
             state["last_error"] = reason
         return False, reason
     title = "📊 活跃市值 · 当日收盘"
-    pushed = _push_market_card(title, snap, prev)
+    pushed = _push_market_card(title, snap, prev, source=source)
     if state is not None:
         state["last_error"] = "" if pushed else "推送入队失败"
         if pushed:
             state["last_pushed"] = {"kind": "close",
-                                    "at": _now().strftime("%Y-%m-%d %H:%M:%S")}
-    return pushed, ("已推送 %s" % title) if pushed else "推送入队失败"
+                                    "at": _now().strftime("%Y-%m-%d %H:%M:%S"),
+                                    "source": source}
+    return pushed, ("已推送 %s（%s）" % (title, source)) if pushed else "推送入队失败"
 
 
 # ============================================================
@@ -538,14 +634,8 @@ def _maybe_push(now, cfg, st, kind):
     # 宽限期：取数要启指南针 + 开视图 + 下数据，2-4 分钟很正常
     deadline = at + timedelta(seconds=cfg["grace_sec"])
     if now < deadline:
-        snap = read_intraday_snapshot()
-        ready = False
-        if snap:
-            try:
-                ready = int(snap.get("date") or 0) == int(_today_int()) \
-                    and bool(snap.get("last_value"))
-            except (TypeError, ValueError):
-                ready = False
+        # 盘中只看分时；收盘**日线或分时任一**就绪即可（两条路互相兜底）
+        ready = _intraday_ready() if kind == "intraday" else _close_ready()
         if not ready:
             return False   # 还没到点交付 —— 下一轮再试
 
@@ -607,6 +697,7 @@ def status():
         "last_pushed": st.get("last_pushed"),
         "last_error": st.get("last_error") or "",
         "prev_close": prev or None,
+        "today_close": (resolve_today_close() if _after_close() else None),
         "intraday_snapshot": {
             "date": (snap or {}).get("date"),
             "last_time_text": (snap or {}).get("last_time_text"),
