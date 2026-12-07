@@ -343,6 +343,8 @@
       <label class="dr-chk on"><input type="checkbox" id="dr-i-vol" checked>成交量</label>
       <label class="dr-chk on"><input type="checkbox" id="dr-i-macd" checked>MACD</label>
       <label class="dr-chk on"><input type="checkbox" id="dr-i-kdj" checked>KDJ</label>
+      <label class="dr-chk dr-dim" id="dr-i-k-lbl" title="KDJ 的 K 线（默认不画，勾上才显示）"><input type="checkbox" id="dr-i-k">K</label>
+      <label class="dr-chk dr-dim" id="dr-i-d-lbl" title="KDJ 的 D 线（默认不画，勾上才显示）"><input type="checkbox" id="dr-i-d">D</label>
       <label class="dr-chk" id="dr-i-zxt-lbl" title="通达信自定义指标公式「知行趋势线-ZG」的短期趋势线"><input type="checkbox" id="dr-i-zxt">知行趋势线</label>
       <span class="dr-legend" id="dr-zxt-legend" style="display:none">
         <i class="lg lg-zxt1"></i>短期趋势线<i class="lg lg-zxt2"></i>多空线
@@ -403,6 +405,11 @@
   var curSelDate = "";  // 选股汇总当前查看的日期（空 = 最新）
   var ovSeq = 0;        // 大盘概览请求序号（丢弃过期响应）
   var selSeq = 0;       // 选股汇总请求序号（丢弃过期响应）
+  // KDJ 的图例选中状态：**默认只画 J**，K / D 要点图例才显示。
+  // 大盘图的 setOption(opt, true) 是 notMerge —— 每次重绘都会把图例状态复位，
+  // 所以用户点过的选择要存在这里，重绘时再灌回 legend.selected。
+  // （侧栏没有图例，那边用 K / D 勾选框，状态天然是 DOM 的，天然能跨重绘保留）
+  var kdjSel = { K: false, D: false, J: true };
   var state = null;     // 当前区间状态
   var latest = null;    // 最新一天的 活跃/死筹/活跃占比
   var stateDays = null; // 当前区间已持续几个交易日
@@ -788,6 +795,8 @@
         data: zxtLines.length
           ? [name, "DIF", "DEA", "K", "D", "J"].concat(zxtLines.map(function (l) { return l.name; }))
           : [name, "DIF", "DEA", "K", "D", "J"], top: 0,
+        // KDJ 默认只画 J —— 点图例里的 K / D 才显示
+        selected: kdjSel,
         itemWidth: 10, itemHeight: 8, itemGap: 10,
         textStyle: { color: COLOR_MUTED, fontSize: 11 }
       },
@@ -1469,6 +1478,14 @@
         renderStockChart(dr.last);
       });
     });
+    // K / D：KDJ 面板里按需显示（默认只画 J）
+    ["dr-i-k", "dr-i-d"].forEach(function (id) {
+      var el = document.getElementById(id);
+      el.addEventListener("change", function () {
+        el.parentNode.classList.toggle("on", el.checked);
+        renderStockChart(dr.last);
+      });
+    });
     // 知行趋势线：数据在后端算（通达信公式），所以开关变化要**重新取数**，
     // 不像 MACD/KDJ 那样只重画
     document.getElementById("dr-i-zxt").addEventListener("change", function () {
@@ -1602,6 +1619,16 @@
       var el = document.getElementById(id);
       el.parentNode.classList.toggle("dr-dim", isMin);
       el.parentNode.title = isMin ? "分时模式不适用（只有一个交易日的序列）" : "";
+    });
+    // K / D 开关：KDJ 面板没画的时候（KDJ 未勾选 / 分时）就不可用
+    var kdjOn = panels.indexOf("kdj") >= 0;
+    ["dr-i-k", "dr-i-d"].forEach(function (id) {
+      var el = document.getElementById(id);
+      el.parentNode.classList.toggle("dr-dim", !kdjOn);
+      el.parentNode.title = kdjOn
+        ? (id === "dr-i-k" ? "KDJ 的 K 线（默认不画，勾上才显示）"
+                           : "KDJ 的 D 线（默认不画，勾上才显示）")
+        : "KDJ 没打开，K / D 用不上";
     });
     var note = [];
     if (d.source) note.push(d.source === "sina" ? "数据源：新浪" : "数据源：通达信");
@@ -1852,18 +1879,24 @@
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { show: false }
         });
-        series.push({
-          name: "K", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: kdj.K,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#2f9fb2" },
-          itemStyle: { color: "#2f9fb2" },
-          endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
-        });
-        series.push({
-          name: "D", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: kdj.D,
-          symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#d9629f" },
-          itemStyle: { color: "#4a90e2" },
-          endLabel: { show: true, formatter: "{a}", color: "#4a90e2", fontSize: 10, distance: 2 }
-        });
+        // KDJ：**默认只画 J**，K / D 要勾上面的 K / D 开关才画
+        // （大盘图那边等价的是点图例里的 K / D）
+        if (document.getElementById("dr-i-k").checked) {
+          series.push({
+            name: "K", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: kdj.K,
+            symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#2f9fb2" },
+            itemStyle: { color: "#2f9fb2" },
+            endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
+          });
+        }
+        if (document.getElementById("dr-i-d").checked) {
+          series.push({
+            name: "D", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: kdj.D,
+            symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#d9629f" },
+            itemStyle: { color: "#4a90e2" },
+            endLabel: { show: true, formatter: "{a}", color: "#4a90e2", fontSize: 10, distance: 2 }
+          });
+        }
         series.push({
           name: "J", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: kdj.J,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#c96a2e" },
@@ -1906,6 +1939,13 @@
 
   document.addEventListener("DOMContentLoaded", function () {
     chart = echarts.init(document.getElementById("ov-chart"));
+    // 点图例里的 K / D / J 切换显示 —— 记下来，重绘后还要保持
+    chart.on("legendselectchanged", function (p) {
+      if (!p || !p.selected) return;
+      ["K", "D", "J"].forEach(function (n) {
+        if (n in p.selected) kdjSel[n] = !!p.selected[n];
+      });
+    });
     document.getElementById("ov-index").addEventListener("change", function () {
       cur.code = this.value; load();
     });

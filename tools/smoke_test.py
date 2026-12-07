@@ -465,6 +465,8 @@ def main() -> int:
         check("select.html 含周期切换", 'id="dr-period"' in html, "")
         check("select.html 含指标开关（成交量/MACD/KDJ）",
               all(x in html for x in ("dr-i-vol", "dr-i-macd", "dr-i-kdj")), "")
+        check("select.html 含 KDJ 的 K / D 单独开关",
+              all(x in html for x in ("dr-i-k", "dr-i-d")), "")
         check("select.html 汇总行带 data-code（可点开预览）",
               'data-code=' in html, "")
         check("select.html 含选股日期下拉", 'id="sel-date"' in html, "")
