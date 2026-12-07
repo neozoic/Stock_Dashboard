@@ -2488,6 +2488,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_health()
         elif route == "/api/alerts":
             self._serve_alerts()
+        elif route == "/api/remind/_probe":
+            self._serve_remind_probe()
         elif route == "/api/feishu/status":
             self._serve_feishu_status()
         elif route == "/api/select/summary":
@@ -3715,6 +3717,43 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             health["market_flow_cache"] = {"error": "unavailable"}
         self._send_json_response(200, health)
+
+    def _serve_remind_probe(self):
+        """⚠️ 临时探测端点（2026-12-07，验证完即删）—— /api/remind/_probe?code=600519.SH
+
+        用途：实测 TQ 的 `get_more_info` 到底下不发 `ZAF` / `ZAFYesterday`。
+        `_FUND_FLOW_FIELDS` 列了这两个字段，但 `_normalize_flow` 只拷贝 raw 里
+        **实际存在**的键 —— 光看白名单不能确定。
+
+        **必须在看板进程内调**（复用 mode 1 的 TQ 连接）；
+        独立进程 import tdx_client 会 init+close 一个槽位 —— 4 个烧光通达信就废了。
+        """
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        code = (qs.get("code", ["600519.SH"])[0] or "").strip().upper()
+        try:
+            import tdx_client
+            raw = tdx_client.get_more_info(code)          # 不传 field_list，拿全量
+            norm = tdx_client._normalize_flow(code, raw)
+            # 引擎实际走的是**带 field_list** 的那次调用 —— 必须单独验
+            # （传了 field_list 之后 TQ 会不会照样返回 ZAF/ZAFYesterday？）
+            slim = tdx_client.get_more_info(code, ["ZAF", "ZAFYesterday", "Now"])
+            self._send_json_response(200, {
+                "ok": True, "code": code,
+                "raw_keys": sorted(raw.keys()) if isinstance(raw, dict) else [],
+                "norm": norm,
+                "has_ZAF": "ZAF" in norm,
+                "has_ZAFYesterday": "ZAFYesterday" in norm,
+                "slim": slim,
+                "slim_has_ZAF": isinstance(slim, dict) and "ZAF" in slim,
+                "slim_has_ZAFYesterday":
+                    isinstance(slim, dict) and "ZAFYesterday" in slim,
+                "slim_has_Now": isinstance(slim, dict) and "Now" in slim,
+            })
+        except Exception as e:
+            self._send_json_response(500, {"ok": False, "code": 500,
+                                           "error": "probe_failed",
+                                           "message": str(e)[:200]})
 
     def _serve_alerts(self):
         """实时异动监测状态"""
