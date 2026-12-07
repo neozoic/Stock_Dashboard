@@ -1,0 +1,572 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+自选提醒 —— 纯逻辑自检 + 前后端 KDJ 黄金对拍
+
+用法:
+    python tools/reminder_test.py            # 全跑
+    python tools/reminder_test.py --no-node  # 跳过 Node 对拍（没装 node 时）
+
+为什么需要它
+------------
+提醒的两条规则都是「算错了不会报错、只会静默不触发或误触发」的典型：
+
+* `kdj_j` 的 J 值必须和**侧栏图上画的那条 J** 一致。前端 `drawer.js:calcKDJ`
+  是唯一权威实现（后端原本没有），所以这里**直接从 drawer.js 源码里抠出
+  `r2` + `calcKDJ` 丢给 Node 跑**，用它的输出当 golden 值逐值对拍 ——
+  比人肉核对可靠，也比"抄一份 JS 逻辑"更不容易漂移。
+* `gain_sum` 的边界（5.00% 不触发 / 5.01% 触发）和「缺失不当 0」
+  是最容易被改坏的地方。
+
+硬约束
+------
+* **绝不 import `stock_dashboard` / `tdx_client`** —— 会烧 TQ 槽位。
+  本脚本只 import `remind_calc`（零副作用），并**断言**它没把那两个模块拉进来。
+* **绝不 enqueue 任何飞书卡片** —— `feishu_push` 配的是生产群。
+"""
+import argparse
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+import threading
+
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if PROJECT_DIR not in sys.path:
+    sys.path.insert(0, PROJECT_DIR)
+
+_results = []
+
+
+def check(name, ok, detail=""):
+    _results.append((name, bool(ok), detail))
+    print("  [%s] %s%s" % ("PASS" if ok else "FAIL", name,
+                           ("  —— " + detail) if detail else ""))
+    return ok
+
+
+# ============================================================
+# 1. 导入无副作用
+# ============================================================
+
+def test_import_clean():
+    print("\n[1] 导入无副作用（不烧 TQ 槽位）")
+    before_threads = threading.active_count()
+    import remind_calc as R
+    after_threads = threading.active_count()
+
+    check("remind_calc 可导入", True)
+    check("导入不起线程", before_threads == after_threads,
+          "before=%d after=%d" % (before_threads, after_threads))
+    check("没把 tdx_client 拉进来", "tdx_client" not in sys.modules)
+    check("没把 stock_dashboard 拉进来", "stock_dashboard" not in sys.modules)
+    check("没把 feishu_push 拉进来", "feishu_push" not in sys.modules)
+    check("没把 akshare 拉进来", "akshare" not in sys.modules)
+    return R
+
+
+# ============================================================
+# 2. 类型元数据
+# ============================================================
+
+def test_types(R):
+    print("\n[2] 提醒类型元数据")
+    check("共 5 个类型", len(R.REMIND_TYPES) == 5,
+          str(R.REMIND_TYPE_IDS))
+    check("只有 gain_sum / kdj_j 已实现",
+          R.REMIND_READY_IDS == ["gain_sum", "kdj_j"],
+          str(R.REMIND_READY_IDS))
+    check("三个待定类型 ready=False",
+          all(not R.remind_meta(t)["ready"]
+              for t in ("s1", "brick_g2r", "brick_r2g")))
+    check("未知类型返回 None", R.remind_meta("nope") is None)
+    check("每个类型都有 short（表格徽章用）",
+          all(t.get("short") for t in R.REMIND_TYPES))
+
+
+# ============================================================
+# 3. 数值工具
+# ============================================================
+
+def test_num(R):
+    print("\n[3] 数值工具")
+    check("num_or_none('5.1') = 5.1", R.num_or_none("5.1") == 5.1)
+    check("num_or_none(None) = None", R.num_or_none(None) is None)
+    check("num_or_none('x') = None", R.num_or_none("x") is None)
+    check("num_or_none(True) = None（bool 必须拒）", R.num_or_none(True) is None)
+    check("num_or_none(nan) = None", R.num_or_none(float("nan")) is None)
+    check("num_or_none(inf) = None", R.num_or_none(float("inf")) is None)
+    check("num_or_none(0) = 0.0（0 是合法值）", R.num_or_none(0) == 0.0)
+
+    # ⚠️ 关键：JS Math.round 是 round-half-up，Python round() 是银行家舍入。
+    #    这两个值上 Python round() 会给出不同结果 —— 用它们钉住语义。
+    check("js_round2(2.675) = 2.68（JS 语义，非 Python round 的 2.67）",
+          R.js_round2(2.675) == 2.68, "got=%r" % R.js_round2(2.675))
+    check("js_round2(0.125) = 0.13（Python round 给 0.12）",
+          R.js_round2(0.125) == 0.13, "got=%r" % R.js_round2(0.125))
+    check("js_round2(-2.675) = -2.67",
+          R.js_round2(-2.675) == -2.67, "got=%r" % R.js_round2(-2.675))
+    check("js_round2(None) = None", R.js_round2(None) is None)
+    check("js_round2(nan) = None", R.js_round2(float("nan")) is None)
+
+
+def test_sma(R):
+    print("\n[4] tdx_sma（通达信 SMA(X,N,M)，不是算术平均）")
+    # SMA(X,3,1) 展开就是 Y = (X + 2*Y') / 3，seed=50
+    got = R.tdx_sma([100.0], 3, 1, seed=50.0)
+    check("SMA([100],3,1,seed=50) = (100+2*50)/3 = 66.67",
+          abs(got[0] - (100.0 + 2 * 50.0) / 3) < 1e-9, "got=%r" % got[0])
+    got2 = R.tdx_sma([100.0, 100.0], 3, 1, seed=50.0)
+    exp2 = (100.0 + 2 * ((100.0 + 2 * 50.0) / 3)) / 3
+    check("SMA 递推正确", abs(got2[1] - exp2) < 1e-9, "got=%r exp=%r" % (got2[1], exp2))
+    # 算术平均会给出 100 —— 证明我们不是算术平均
+    check("不是算术平均（算术平均会得 100）", abs(got[0] - 100.0) > 1.0)
+
+
+# ============================================================
+# 5. gain_sum 规则
+# ============================================================
+
+def test_gain(R):
+    print("\n[5] gain_sum（单日 >5% 或 连续两日加和 >5%）")
+    ok, d = R.gain_hit(5.0, 0.0)
+    check("ZAF=5.00 恰好不触发（严格大于）", ok is False, "detail=%s" % d)
+    ok, d = R.gain_hit(5.01, 0.0)
+    check("ZAF=5.01 单日触发", ok is True, "detail=%s" % d)
+    ok, d = R.gain_hit(3.0, 2.1)
+    check("3.0 + 2.1 = 5.1 两日加和触发", ok is True, "detail=%s" % d)
+    ok, d = R.gain_hit(3.0, 2.0)
+    check("3.0 + 2.0 = 5.0 两日加和恰好不触发", ok is False, "detail=%s" % d)
+    ok, d = R.gain_hit(-6.0, 0.0)
+    check("负涨幅不触发", ok is False, "detail=%s" % d)
+    ok, d = R.gain_hit(8.0, -5.0)
+    check("单日 8% 即使两日加和只有 3% 也触发（or 关系）",
+          ok is True, "detail=%s" % d)
+    # ⚠️ 最关键：缺失不能当成 0
+    ok, d = R.gain_hit(None, 0.0)
+    check("ZAF 缺失 → None（不评估），绝不当 0",
+          ok is None and d is None, "ok=%r" % ok)
+    ok, d = R.gain_hit(6.0, None)
+    check("ZAFYesterday 缺失 → None（不评估）",
+          ok is None and d is None, "ok=%r" % ok)
+    ok, d = R.gain_hit("5.5", "0")
+    check("字符串数值可解析（TQ 有时返回 str）", ok is True, "detail=%s" % d)
+    ok, d = R.gain_hit(True, 0)
+    check("bool 输入被拒（True 不能当 1）", ok is None, "ok=%r" % ok)
+
+
+# ============================================================
+# 6. kdj_j 规则
+# ============================================================
+
+def _mk_bars(n, start=10.0, step=0.1):
+    """造 n 根单调上涨的 bar（够 KDJ 预热）"""
+    out = []
+    for i in range(n):
+        c = start + step * i
+        out.append({"date": "2026-01-%02d" % ((i % 28) + 1),
+                    "open": c - 0.05, "high": c + 0.2, "low": c - 0.2,
+                    "close": c, "volume": 1000})
+    return out
+
+
+def test_kdj_j(R):
+    print("\n[6] kdj_j（周K线 J ≤ 13）")
+    ok, d = R.kdj_j_hit([])
+    check("空 bars → None（不评估）", ok is None)
+    ok, d = R.kdj_j_hit(_mk_bars(10))
+    check("bars < %d 根 → None（预热不足不评估）" % R.KDJ_MIN_BARS,
+          ok is None, "bars=10")
+    ok, d = R.kdj_j_hit(_mk_bars(R.KDJ_MIN_BARS))
+    check("bars 刚好 %d 根可评估" % R.KDJ_MIN_BARS, ok in (True, False), "detail=%s" % d)
+
+    # 单调上涨 → J 会顶到高位 → 不触发
+    up = _mk_bars(60, start=10.0, step=0.5)
+    ok, d = R.kdj_j_hit(up)
+    check("单调上涨 J 高位 → 不触发", ok is False, "detail=%s" % d)
+
+    # 单调下跌 → J 贴地 → 触发
+    down = []
+    for i in range(60):
+        c = 40.0 - 0.5 * i
+        down.append({"date": "2026-01-%02d" % ((i % 28) + 1),
+                     "open": c + 0.05, "high": c + 0.2, "low": c - 0.2,
+                     "close": c, "volume": 1000})
+    ok, d = R.kdj_j_hit(down)
+    check("单调下跌 J 贴地 → 触发", ok is True, "detail=%s" % d)
+
+    # 阈值边界：直接构造 J 恰好等于/略高于阈值
+    bars = _mk_bars(60)
+    j = R.kdj(bars)["J"][-1]
+    ok_eq, _ = R.kdj_j_hit(bars, thr=j)
+    check("J == 阈值 → 触发（小于等于）", ok_eq is True, "J=%.2f" % j)
+    ok_gt, _ = R.kdj_j_hit(bars, thr=j - 0.01)
+    check("J > 阈值 0.01 → 不触发", ok_gt is False, "J=%.2f thr=%.2f" % (j, j - 0.01))
+
+    # hi == lo 的退化 bar
+    flat = [{"date": "2026-01-01", "open": 10.0, "high": 10.0, "low": 10.0,
+             "close": 10.0, "volume": 1} for _ in range(40)]
+    r = R.kdj(flat)
+    check("hi==lo 退化时 RSV 取 50（J 稳定不炸）",
+          r["J"][-1] is not None and abs(r["J"][-1]) < 200,
+          "J=%r" % r["J"][-1])
+
+    # low/high 缺失：kdj() 照 JS 语义跳过，不抛
+    holes = _mk_bars(40)
+    holes[5]["low"] = None
+    holes[7]["high"] = None
+    r2 = R.kdj(holes)
+    check("low/high 为 None 的 bar 被跳过（kdj 不抛异常）",
+          len(r2["J"]) == 40 and r2["J"][-1] is not None)
+
+    # ⚠️ close 缺失：kdj() 忠实复刻 JS（null→0，会算出垃圾），
+    #    但 kdj_j_hit() 必须拦住 —— 不让提醒基于垃圾值触发。
+    bad = _mk_bars(40)
+    bad[20]["close"] = None
+    r3 = R.kdj(bad)
+    check("kdj() 对 close=None 复刻 JS 语义（不保护，算出异常值）",
+          r3["J"][20] is not None and r3["J"][20] < -100,
+          "J[20]=%r" % r3["J"][20])
+    ok, d = R.kdj_j_hit(bad)
+    check("kdj_j_hit 对 close 缺失的 bars → None（不评估）",
+          ok is None and d is None, "ok=%r" % ok)
+    bad2 = _mk_bars(40)
+    bad2[3]["low"] = None
+    ok2, _ = R.kdj_j_hit(bad2)
+    check("kdj_j_hit 对 low 缺失的 bars → None（不评估）", ok2 is None, "ok=%r" % ok2)
+
+
+# ============================================================
+# 7. KDJ 前后端黄金对拍
+# ============================================================
+
+def _extract_js(src, start_marker, end_marker):
+    """从 drawer.js 抠出一段函数源码（start_marker 起，end_marker 止）"""
+    i = src.find(start_marker)
+    if i < 0:
+        return None
+    j = src.find(end_marker, i)
+    if j < 0:
+        return None
+    return src[i:j]
+
+
+def test_kdj_golden(R, use_node=True):
+    print("\n[7] KDJ 前后端黄金对拍（drawer.js 的 calcKDJ vs remind_calc.kdj）")
+    if not use_node:
+        print("       (跳过：--no-node)")
+        return
+    drawer_path = os.path.join(PROJECT_DIR, "drawer.js")
+    try:
+        with open(drawer_path, "r", encoding="utf-8") as f:
+            src = f.read()
+    except OSError as e:
+        check("读到 drawer.js", False, str(e)[:120])
+        return
+
+    r2_src = _extract_js(src, "function r2(", "function calcMACD(")
+    kdj_src = _extract_js(src, "function calcKDJ(", "function periodOffset(")
+    check("从 drawer.js 抠出 r2()", r2_src is not None)
+    check("从 drawer.js 抠出 calcKDJ()", kdj_src is not None)
+    if not r2_src or not kdj_src:
+        return
+
+    # 三组 fixture：单调涨 / 单调跌 / 带缺口与退化 bar
+    fixtures = {
+        "up": _mk_bars(60, start=10.0, step=0.5),
+        "down": [{"date": "2026-01-%02d" % ((i % 28) + 1),
+                  "open": 40.0 - 0.5 * i + 0.05, "high": 40.0 - 0.5 * i + 0.2,
+                  "low": 40.0 - 0.5 * i - 0.2, "close": 40.0 - 0.5 * i,
+                  "volume": 1000} for i in range(60)],
+        "holes": None,
+    }
+    h = _mk_bars(45, start=20.0, step=-0.13)
+    h[3]["low"] = None
+    h[9]["high"] = None
+    h[20]["close"] = None
+    h[30]["high"] = h[30]["low"] = h[30]["close"]      # hi == lo 退化
+    fixtures["holes"] = h
+
+    script = (r2_src + "\n" + kdj_src + "\n"
+              "const fixtures = %s;\n"
+              "const out = {};\n"
+              "for (const k of Object.keys(fixtures)) {\n"
+              "  out[k] = calcKDJ(fixtures[k], 9, 3, 3);\n"
+              "}\n"
+              "console.log(JSON.stringify(out));\n") % json.dumps(fixtures)
+
+    try:
+        p = subprocess.run(["node", "-e", script], capture_output=True,
+                           text=True, timeout=60)
+    except FileNotFoundError:
+        print("       (跳过：没装 node)")
+        return
+    except subprocess.TimeoutExpired:
+        check("Node 跑 calcKDJ", False, "超时")
+        return
+
+    if p.returncode != 0:
+        check("Node 跑 calcKDJ", False, (p.stderr or "")[:200])
+        return
+    check("Node 跑 calcKDJ", True)
+
+    try:
+        golden = json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError) as e:
+        check("解析 Node 输出", False, str(e)[:120])
+        return
+
+    all_ok = True
+    for name, bars in fixtures.items():
+        mine = R.kdj(bars, 9, 3, 3)
+        g = golden.get(name) or {}
+        for key in ("K", "D", "J"):
+            a = mine[key]
+            b = g.get(key) or []
+            if len(a) != len(b):
+                check("KDJ[%s].%s 长度一致" % (name, key), False,
+                      "py=%d js=%d" % (len(a), len(b)))
+                all_ok = False
+                continue
+            for i, (x, y) in enumerate(zip(a, b)):
+                # JS null ↔ Python None；数值按 1e-9 容差
+                if x is None or y is None:
+                    if x is not y:
+                        check("KDJ[%s].%s[%d] 空值一致" % (name, key, i), False,
+                              "py=%r js=%r" % (x, y))
+                        all_ok = False
+                        break
+                    continue
+                if abs(float(x) - float(y)) > 1e-9:
+                    check("KDJ[%s].%s[%d] 逐值一致" % (name, key, i), False,
+                          "py=%r js=%r" % (x, y))
+                    all_ok = False
+                    break
+    check("KDJ 与 drawer.js calcKDJ 逐值一致（3 组 fixture × K/D/J）", all_ok,
+          "全绿" if all_ok else "见上方失败项")
+
+
+# ============================================================
+# 8. 周期聚合（港股用）
+# ============================================================
+
+def test_aggregate(R):
+    print("\n[8] 日线 -> 周线聚合")
+    days = [
+        {"date": "2026-12-01", "open": 10.0, "high": 11.0, "low": 9.5,
+         "close": 10.5, "volume": 100},   # 2026-W49
+        {"date": "2026-12-02", "open": 10.5, "high": 12.0, "low": 10.0,
+         "close": 11.5, "volume": 200},
+        {"date": "2026-12-07", "open": 11.5, "high": 12.5, "low": 11.0,
+         "close": 12.0, "volume": 300},   # 2026-W50
+    ]
+    wk = R.aggregate_by_period(days, "week")
+    check("聚合出 2 根周线", len(wk) == 2, "got=%d" % len(wk))
+    if len(wk) == 2:
+        check("周1 开=首日开 收=末日收 高=期间最高 低=期间最低",
+              wk[0]["open"] == 10.0 and wk[0]["close"] == 11.5
+              and wk[0]["high"] == 12.0 and wk[0]["low"] == 9.5,
+              str(wk[0]))
+        check("周1 量=合计", wk[0]["volume"] == 300, str(wk[0]["volume"]))
+        check("周2 只含 12-07", wk[1]["close"] == 12.0 and wk[1]["volume"] == 300)
+    check("period_key week 用 ISO 周", R.period_key("2026-12-07", "week") == (2026, 50),
+          str(R.period_key("2026-12-07", "week")))
+    check("period_key month", R.period_key("2026-12-07", "month") == "2026-12")
+    check("period_key 非法日期不抛", R.period_key("bad", "week") == "bad")
+
+
+# ============================================================
+# 9. 边沿状态机 + 事件流（全程 tmpdir，绝不碰真 logs/）
+# ============================================================
+
+def test_state():
+    print("\n[9] 边沿状态机")
+    import tempfile
+    import remind_state as S
+
+    tmp = tempfile.mkdtemp(prefix="remind_state_")
+    sp = os.path.join(tmp, "state.json")
+
+    # ---- key ----
+    k = S.edge_key("600519.SH", "gain_sum")
+    check("edge_key 格式 code|type", k == "600519.SH|gain_sum", k)
+    code_part, type_part = k.split("|", 1)
+    check("edge_key 只含 code 和类型（无涨幅/阈值等会漂移的数值）",
+          code_part == "600519.SH" and type_part == "gain_sum"
+          and "%" not in k and "=" not in k,
+          k)
+
+    # ---- 读：坏文件一律当空，绝不抛 ----
+    check("文件不存在 → 空状态（不抛）", S.load_state(sp)["edge"] == {})
+    with open(sp, "w", encoding="utf-8") as f:
+        f.write("{invalid json")
+    got = S.load_state(sp)
+    check("坏 JSON → 空状态（不抛）", got["edge"] == {})
+    with open(sp, "w", encoding="utf-8") as f:
+        f.write("[1,2,3]")
+    check("非 dict → 空状态（不抛）", S.load_state(sp)["edge"] == {})
+    with open(sp, "w", encoding="utf-8") as f:
+        json.dump({"edge": {"a|b": True, "c|d": "yes", "e|f": 1, 7: True}}, f)
+    got = S.load_state(sp)
+    check("edge 里非 bool 的值被丢掉（只留 True/False）",
+          got["edge"] == {"a|b": True}, str(got["edge"]))
+    check("edge 里不含 | 的非法 key 被丢掉（JSON 会把 int 键转成 '7'）",
+          "7" not in got["edge"], str(got["edge"]))
+
+    # ---- 写 + 回读 ----
+    st = S._empty_state()
+    st["edge"]["600519.SH|gain_sum"] = True
+    check("save_state 成功", S.save_state(st, sp) is True)
+    check("回读一致", S.load_state(sp)["edge"] == {"600519.SH|gain_sum": True})
+
+    # ---- 边沿判定（核心）----
+    st = S._empty_state()
+    kk = S.edge_key("600519.SH", "gain_sum")
+
+    fired, ch = S.apply_edge(st, kk, False)
+    check("首次评估为不满足 → 不触发", fired is False and st["edge"][kk] is False)
+
+    fired, ch = S.apply_edge(st, kk, True)
+    check("False → True → 触发", fired is True and ch is True)
+
+    fired, ch = S.apply_edge(st, kk, True)
+    check("True → True（一直满足）→ 不重复触发", fired is False and ch is False)
+
+    fired, ch = S.apply_edge(st, kk, False)
+    check("True → False（回落）→ 不触发", fired is False and ch is True)
+
+    fired, ch = S.apply_edge(st, kk, True)
+    check("False → True（再次满足）→ 再次触发", fired is True)
+
+    # ⚠️ 铁律 2：取不到数据 ≠ 条件不满足
+    st2 = S._empty_state()
+    fired, ch = S.apply_edge(st2, kk, True)
+    check("先置为 True", fired is True)
+    before = dict(st2["edge"])
+    fired, ch = S.apply_edge(st2, kk, None)
+    check("ok=None → 不触发", fired is False)
+    check("ok=None → edge 保持原值（不写成 False）",
+          st2["edge"] == before and ch is False, str(st2["edge"]))
+    # 关键：None 之后如果数据回来了且仍满足，不能造出假边沿
+    fired, ch = S.apply_edge(st2, kk, True)
+    check("ok=None 之后数据回来仍满足 → 不误报（无假边沿）", fired is False)
+
+    # 反向：None 之后变成不满足，也不该被当成边沿
+    st3 = S._empty_state()
+    S.apply_edge(st3, kk, False)
+    fired, _ = S.apply_edge(st3, kk, None)
+    check("False 后 None → 不触发", fired is False)
+    fired, _ = S.apply_edge(st3, kk, True)
+    check("None 不影响后续真实边沿", fired is True)
+
+
+def test_events():
+    print("\n[10] 事件流（since 游标 / 环形 / reset）")
+    import tempfile
+    import remind_state as S
+
+    tmp = tempfile.mkdtemp(prefix="remind_ev_")
+    ep = os.path.join(tmp, "events.json")
+
+    check("空文件 → last_id=0", S.event_cursor(ep) == 0)
+
+    evs = S.append_events([
+        {"code": "600519.SH", "name": "贵州茅台", "type": "gain_sum",
+         "title": "涨幅加和 > 5%", "detail": "今日 +5.32%", "up": True, "feishu": True},
+        {"code": "000001.SZ", "name": "平安银行", "type": "kdj_j",
+         "title": "周 KDJ J ≤ 13", "detail": "J = 8.42", "up": False, "feishu": False},
+    ], ep)
+    check("追加 2 条", len(evs) == 2)
+    check("id 单调递增从 1 开始", [e["id"] for e in evs] == [1, 2],
+          str([e["id"] for e in evs]))
+    check("ts 自动补北京时间", bool(evs[0]["ts"]) and len(evs[0]["ts"]) == 19,
+          evs[0]["ts"])
+    check("feishu 布尔化", evs[0]["feishu"] is True and evs[1]["feishu"] is False)
+
+    # 追加后 id 跨调用连续
+    evs2 = S.append_events([{"code": "X", "type": "gain_sum"}], ep)
+    check("id 跨调用连续（不重置）", evs2[0]["id"] == 3, str(evs2[0]["id"]))
+    check("event_cursor 反映最大 id", S.event_cursor(ep) == 3)
+
+    # since 游标
+    got, last, reset = S.read_events(None, None, ep)
+    check("since 缺省 → 返回全部（不足 DEFAULT_LIMIT）", len(got) == 3 and reset is False)
+    got, last, reset = S.read_events(1, None, ep)
+    check("since=1 → 只返回 id>1", [e["id"] for e in got] == [2, 3])
+    got, last, reset = S.read_events(3, None, ep)
+    check("since=last_id → 空", got == [] and reset is False)
+
+    # ⚠️ reset 分支：游标比 last_id 大（前端游标来自旧进程/被裁剪）
+    got, last, reset = S.read_events(999, None, ep)
+    check("since > last_id → 空 + reset=True（绝不回放历史）",
+          got == [] and reset is True and last == 3,
+          "got=%d reset=%r last=%r" % (len(got), reset, last))
+
+    # since 非数字 → 交给调用方回 400
+    got, last, reset = S.read_events("abc", None, ep)
+    check("since 非数字 → events=None（调用方回 400）",
+          got is None and reset is False)
+
+    # 环形保留 —— ⚠️ `read_events` 的 limit 被夹到 MAX_LIMIT(100)，所以环形大小
+    # 必须**直接读文件**验证，不能靠 read_events 的返回长度。
+    for i in range(S.MAX_EVENTS + 30):
+        S.append_events([{"code": "C%d" % i, "type": "gain_sum"}], ep)
+    with open(ep, "r", encoding="utf-8") as f:
+        raw = json.load(f)
+    check("环形只保留最近 %d 条" % S.MAX_EVENTS,
+          len(raw["events"]) == S.MAX_EVENTS, "got=%d" % len(raw["events"]))
+    check("裁剪后 seq 仍是最大 id（id 不回退）",
+          raw["seq"] == S.MAX_EVENTS + 30 + 3, "seq=%r" % raw["seq"])
+    check("裁剪后最小 id 正确（老事件被丢掉）",
+          raw["events"][0]["id"] == raw["seq"] - S.MAX_EVENTS + 1,
+          "first=%r seq=%r" % (raw["events"][0]["id"], raw["seq"]))
+
+    # limit 上限
+    got, last, _ = S.read_events(None, 9999, ep)
+    check("limit 被夹到 MAX_LIMIT", len(got) == S.MAX_LIMIT,
+          "got=%d" % len(got))
+    check("夹紧后返回的是最新的 MAX_LIMIT 条",
+          got[-1]["id"] == raw["seq"],
+          "last=%r seq=%r" % (got[-1]["id"], raw["seq"]))
+
+
+# ============================================================
+
+def main():
+    ap = argparse.ArgumentParser(description="自选提醒纯逻辑自检")
+    ap.add_argument("--no-node", action="store_true",
+                    help="跳过 Node 黄金对拍")
+    args = ap.parse_args()
+
+    print("=" * 64)
+    print("自选提醒 · 纯逻辑自检")
+    print("=" * 64)
+
+    R = test_import_clean()
+    test_types(R)
+    test_num(R)
+    test_sma(R)
+    test_gain(R)
+    test_kdj_j(R)
+    test_kdj_golden(R, use_node=not args.no_node)
+    test_aggregate(R)
+    test_state()
+    test_events()
+
+    passed = sum(1 for _, ok, _ in _results if ok)
+    failed = len(_results) - passed
+    print("\n" + "=" * 64)
+    print("  结果: %d 通过 / %d 失败 / 共 %d" % (passed, failed, len(_results)))
+    print("=" * 64)
+    if failed:
+        print("\n失败项:")
+        for name, ok, detail in _results:
+            if not ok:
+                print("  - %s%s" % (name, ("  —— " + detail) if detail else ""))
+    return 0 if failed == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

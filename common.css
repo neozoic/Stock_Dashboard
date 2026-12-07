@@ -353,3 +353,68 @@
     .brand-sub { display: none; }
     .wrap { padding: var(--s-3) var(--s-3) var(--s-6); }
   }
+
+  /* ============ 提醒 toast（自选提醒，2026-12-07 新增）============
+     放在 common.css 而不是页面私有样式里：四个页面（index / dashboard /
+     select / watch）都已经引了 common.css，toast 要在**所有页面**都能弹，
+     零改动就能全覆盖 —— 与 common.js 抽时钟是同一个理由。
+
+     ⚠️ z-index 必须 > 200：`.drawer`（drawer.css）是 200，
+     否则用户正在看个股侧栏时提醒会被遮住。顶栏是 100。
+     ⚠️ 配色只用语义变量，左边条默认 `--warn`（"注意"语义）；
+     红绿只在 is-up / is-down 时用（红绿永久保留给涨跌）。 */
+  .toast-host {
+    position: fixed;
+    top: 64px;                        /* 顶栏高度 + 间距 */
+    right: var(--s-4);
+    z-index: 300;
+    display: flex;
+    flex-direction: column;
+    gap: var(--s-2);
+    width: 320px;
+    max-width: calc(100vw - var(--s-5));
+    pointer-events: none;             /* 宿主不拦点击，只有卡片可点 */
+  }
+  .toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: flex-start;
+    gap: var(--s-2);
+    padding: var(--s-3);
+    background: var(--surface-3);
+    border: 1px solid var(--line-2);
+    border-left: 3px solid var(--warn);
+    border-radius: var(--r-md);
+    box-shadow: var(--sh-pop);
+    color: var(--ink-1);
+    font-size: var(--t-13);
+    animation: toastIn .22s var(--ease);
+  }
+  .toast.is-up { border-left-color: var(--up); }
+  .toast.is-down { border-left-color: var(--down); }
+  .toast.is-out {
+    opacity: 0;
+    transform: translateX(12px);
+    transition: opacity .2s var(--ease), transform .2s var(--ease);
+  }
+  .toast-body { flex: 1; min-width: 0; }
+  .toast-title { font-size: var(--t-13); font-weight: 600; color: var(--ink-1); }
+  .toast-detail { margin-top: var(--s-1); font-size: var(--t-12); color: var(--ink-2); }
+  .toast-x {
+    flex: none;
+    width: 20px; height: 20px; padding: 0;
+    background: none; border: 0; border-radius: var(--r-sm);
+    color: var(--ink-3); font-size: var(--t-15); line-height: 1;
+    cursor: pointer;
+  }
+  .toast-x:hover { background: var(--surface-2); color: var(--ink-1); }
+  .toast-x:focus-visible { outline: 2px solid var(--info); outline-offset: 1px; }
+  @keyframes toastIn {
+    from { opacity: 0; transform: translateX(16px); }
+    to { opacity: 1; transform: none; }
+  }
+  /* 尊重"减少动态效果"偏好 —— 提醒不该对这类用户造成视觉冲击 */
+  @media (prefers-reduced-motion: reduce) {
+    .toast { animation: none; }
+    .toast.is-out { transition: none; }
+  }

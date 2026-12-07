@@ -17,6 +17,7 @@ stock_dashboard / tdx_client」（模块导入会 init+close 一个通达信 TQ 
   "items": [
     {"code": "600519.SH", "name": "贵州茅台", "kind": "stock",
      "added_at": "...", "qty": 1500, "cost": 11.0,
+     "remind": ["gain_sum", "kdj_j"],
      "ops": [{"id": "op-...", "date": "2026-12-05", "side": "buy",
               "qty": 1000, "price": 10.0, "note": "",
               "created_at": "...", "seq": 1}]}
@@ -26,6 +27,10 @@ stock_dashboard / tdx_client」（模块导入会 init+close 一个通达信 TQ 
 
 `qty` / `cost` 是**派生字段** —— 每次写入后由 `_recompute(ops)` 重算落盘，
 唯一真相源是 `ops`。
+
+`remind` 是**提醒类型 id 数组**（2026-12-07 新增）。老数据没有这个字段，
+读取一律用 `.get("remind") or []` 兜底 —— **不做版本迁移**，
+`load()` 只 `setdefault("version", 1)`，加字段不用动它。
 """
 
 import json
@@ -35,9 +40,13 @@ import re
 import threading
 from datetime import datetime, timezone, timedelta
 
+# 提醒类型清单来自 remind_calc（纯函数模块，零副作用 —— 不会连带拉进 tdx_client）
+from remind_calc import REMIND_TYPE_IDS
+
 __all__ = [
     "WatchlistError", "WatchlistCorrupted",
     "recompute", "pnl_of", "validate_op", "make_op",
+    "validate_remind", "set_remind",
     "load", "save", "find_item", "add_item", "remove_item",
     "append_op", "delete_op", "position_of",
 ]
@@ -151,6 +160,36 @@ def validate_code(code):
         raise WatchlistError(400, "invalid_code",
                              "code 需形如 600519.SH / 510300.SH / 159915.SZ / 00700.HK")
     return c
+
+
+def validate_remind(types):
+    """校验提醒类型数组，返回**去重且按声明顺序排好**的 list。
+
+    `None` 视为清空（返回 `[]`）。空数组是合法的（= 不设任何提醒）。
+
+    允许「待定」类型（`s1` / `brick_*`）—— 勾选状态要存下来，
+    条件补上后直接生效；引擎那边查不到判定函数就当不满足，永不触发。
+
+    ⚠️ 显式拒 `bool`（`isinstance(True, int)` 是 True）和非 str 元素 ——
+    与 `validate_op` 同一套防御风格。
+    """
+    if types is None:
+        return []
+    if not isinstance(types, list):
+        raise WatchlistError(400, "invalid_remind",
+                             "remind 必须是数组（收到 %s）" % type(types).__name__)
+    if len(types) > len(REMIND_TYPE_IDS):
+        raise WatchlistError(400, "invalid_remind",
+                             "提醒类型最多 %d 个" % len(REMIND_TYPE_IDS))
+    for t in types:
+        if not isinstance(t, str):
+            raise WatchlistError(400, "invalid_remind",
+                                 "提醒类型必须是字符串（收到 %s）" % type(t).__name__)
+        if t not in REMIND_TYPE_IDS:
+            raise WatchlistError(400, "invalid_remind", "未知的提醒类型：%s" % t)
+    # 按 REMIND_TYPES 的声明顺序输出 —— 存盘稳定，前端渲染顺序也稳定
+    want = set(types)
+    return [t for t in REMIND_TYPE_IDS if t in want]
 
 
 def validate_op(date, side, qty, price, note=None):
@@ -270,10 +309,11 @@ def position_of(code):
     it = find_item(data, c)
     if not it:
         return {"code": c, "name": "", "in_watchlist": False,
-                "qty": 0, "cost": 0.0, "ops": []}
+                "qty": 0, "cost": 0.0, "ops": [], "remind": []}
     _refresh_item(it)
     return {"code": c, "name": it.get("name") or "", "in_watchlist": True,
-            "qty": it["qty"], "cost": it["cost"], "ops": list(it.get("ops") or [])}
+            "qty": it["qty"], "cost": it["cost"], "ops": list(it.get("ops") or []),
+            "remind": list(it.get("remind") or [])}
 
 
 def add_item(code, name=None, kind=None):
@@ -293,7 +333,7 @@ def add_item(code, name=None, kind=None):
             return it, True
         it = {"code": c, "name": (name or "").strip(),
               "kind": k or guess_kind(c), "added_at": _now_str(),
-              "qty": 0, "cost": 0.0, "ops": []}
+              "qty": 0, "cost": 0.0, "remind": [], "ops": []}
         data["items"].append(it)
         save(data)
         return it, False
@@ -368,5 +408,28 @@ def delete_op(code, op_id):
             raise WatchlistError(404, "op_not_found", "找不到操作记录 %s" % op_id)
         it["ops"] = keep
         _refresh_item(it)
+        save(data)
+        return it
+
+
+def set_remind(code, types):
+    """整数组覆盖设置提醒类型（幂等）。返回更新后的 item。
+
+    **不做 diff** —— 前端把当前勾选状态整份发过来，后端整份覆盖。
+    比"增量增删"简单得多，也不会因为前端漏发某个类型而留下脏状态。
+
+    不在自选清单里 → 404 `not_in_watchlist`（不隐式创建 —— 提醒是自选的属性）。
+
+    ⚠️ 「待定」类型（`s1` / `brick_*`）**允许存** —— 勾选状态要留住，
+    条件补上后直接生效；引擎查不到判定函数就当不满足，永不触发。
+    """
+    c = validate_code(code)
+    want = validate_remind(types)
+    with _LOCK:
+        data = load()
+        it = find_item(data, c)
+        if not it:
+            raise WatchlistError(404, "not_in_watchlist", "%s 不在自选清单里" % c)
+        it["remind"] = want
         save(data)
         return it

@@ -2245,6 +2245,7 @@ class Handler(BaseHTTPRequestHandler):
         "/api/watchlist/remove": "_serve_watchlist_remove",
         "/api/watchlist/ops": "_serve_watchlist_ops",
         "/api/watchlist/ops/delete": "_serve_watchlist_ops_delete",
+        "/api/watchlist/remind": "_serve_watchlist_remind",
     }
 
     def do_POST(self):
@@ -2507,6 +2508,9 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_watchlist_search()
         elif route == "/api/watchlist/position":
             self._serve_watchlist_position()
+        # 提醒事件（给 web toast 拉未读）—— 同样用精确等号
+        elif route == "/api/reminders":
+            self._serve_reminders()
         else:
             # 兜底：仅放行显式白名单内的静态文件（前端实际需要的资源）。
             # 任何 dotfile（.env/.git/...）、源码、未列名文件一律 404，
@@ -3157,8 +3161,8 @@ class Handler(BaseHTTPRequestHandler):
                 "change_delayed": (not opened) if chg is not None else None,
                 "pnl": pnl, "pnl_pct": pnl_pct,
                 "ops_count": len(it.get("ops") or []),
-                # 「提醒」列后续再做（用户 2026-12-07 定的），先给占位
-                "remind": None,
+                # 提醒类型 id 数组（2026-12-07 上线）。老数据没这个字段 → 空数组。
+                "remind": list(it.get("remind") or []),
             })
         self._send_json_response(200, {
             "ok": True,
@@ -3306,6 +3310,69 @@ class Handler(BaseHTTPRequestHandler):
             self._wl_error(e)
             return
         self._send_json_response(200, {"ok": True, "item": item})
+
+    def _serve_watchlist_remind(self):
+        """POST /api/watchlist/remind — 整数组覆盖设置某标的的提醒类型
+
+        body: `{"code": "600519.SH", "remind": ["gain_sum", "kdj_j"]}`
+        `remind` 传 `[]` 或省略 = 清空。不在自选清单 → 404。
+
+        「待定」类型（`s1` / `brick_*`）**允许存** —— 勾选状态要留住，
+        条件补上后直接生效；引擎查不到判定函数就当不满足，永不触发。
+        """
+        if not self._is_loopback():
+            self._send_json_response(403, {"ok": False, "code": 403,
+                                           "error": "forbidden"})
+            return
+        body, err = self._read_json_body()
+        if err:
+            self._send_json_response(err[0], {"ok": False, "code": err[0],
+                                              "error": err[1], "message": err[2]})
+            return
+        try:
+            import watchlist_store as ws
+            item = ws.set_remind(body.get("code"), body.get("remind"))
+        except Exception as e:
+            self._wl_error(e)
+            return
+        self._send_json_response(200, {"ok": True, "item": item})
+
+    def _serve_reminders(self):
+        """GET /api/reminders?since=<id>&limit=<n> — 给 web toast 拉未读提醒
+
+        返回 `{ok, events, last_id, reset}`。
+
+        * `since` 缺省 → 最近 20 条（前端首次打开）
+        * `since` 正常 → `id > since` 的事件
+        * `since` 大于 `last_id`（游标来自旧进程 / 事件被环形裁剪）
+          → `events: []` + **`reset: true`** —— **绝不回放全部历史**，
+          否则一次弹 200 条把屏幕刷满；前端只需把游标对齐到 `last_id`。
+        * `since` 非数字 → 400 `invalid_since`
+
+        ⚠️ 故意**不加** `_is_loopback()`：这是只读 GET、不返回敏感数据，
+        和 `/api/watchlist` 保持一致（加了反而改变 GET 的既有语义）。
+        ⚠️ 也**没有** POST ack —— 游标在客户端（localStorage），
+        少一个 POST 路由就少一个 CSRF 面。
+        """
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        since = qs.get("since", [None])[0]
+        limit = qs.get("limit", [None])[0]
+        try:
+            import remind_state
+            events, last_id, reset = remind_state.read_events(since, limit)
+        except Exception as e:
+            logger.warning("读提醒事件失败: %s", type(e).__name__)
+            self._send_json_response(200, {"ok": True, "events": [],
+                                           "last_id": 0, "reset": False})
+            return
+        if events is None:
+            self._send_json_response(400, {"ok": False, "code": 400,
+                                           "error": "invalid_since",
+                                           "message": "since 必须是整数"})
+            return
+        self._send_json_response(200, {"ok": True, "events": events,
+                                       "last_id": last_id, "reset": reset})
 
     def _serve_indicator(self):
         """GET /api/indicator?code=600519.SH&formula=KDJ&arg=9,3,3&period=1d&count=120 — 内置公式指标。
