@@ -88,7 +88,28 @@
   }
   .wl-table th.num { text-align: right; }
   .wl-code { font-variant-numeric: tabular-nums; color: var(--ink-3); white-space: nowrap; }
-  .wl-name { color: var(--ink-1); font-weight: 600; white-space: nowrap; }
+  /* 标的名称单元格 —— 市场标记挂在它的**右上角**（绝对定位），
+     所以单元格要 relative + 右侧留出标记的位置，长名称才不会压到标记上。 */
+  .wl-name {
+    color: var(--ink-1); font-weight: 600; white-space: nowrap;
+    position: relative; padding-right: 30px;
+  }
+  .wl-mkt {
+    position: absolute; top: 3px; right: 4px;
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 17px; height: 17px; padding: 0 4px;
+    border-radius: 5px;
+    font-size: var(--t-10); font-weight: 700; line-height: 1;
+    border: 1px solid transparent;
+  }
+  .wl-mkt.is-hk {
+    color: var(--down-ink); background: rgba(46, 189, 133, .16);
+    border-color: rgba(46, 189, 133, .34);
+  }
+  .wl-mkt.is-etf {
+    color: var(--warn-ink); background: var(--warn-wash);
+    border-color: var(--warn-line);
+  }
   .wl-remind { color: var(--ink-4); text-align: center; }
   /* 盈亏涨跌色 —— 用 common.css 的 .pos / .neg 语义色 */
   .wl-table td.pos { color: var(--up-ink); }
@@ -193,10 +214,23 @@
     var rows = items.map(function (it) {
       var pnlCls = clsFor(it.pnl);
       var pctCls = clsFor(it.pnl_pct);
+      // 市场标记挂在「标的名称」单元格的右上角 —— 与侧栏头部同一套规则/配色。
+      // 优先用后端给的 kind，缺失时按代码兜底。
+      var kind = it.kind;
+      if (kind !== "hk" && kind !== "etf") {
+        var c = (it.code || "").toUpperCase();
+        kind = c.endsWith(".HK") ? "hk"
+             : (/^(51|52|56|58|15|16|18)/.test(c.split(".")[0]) ? "etf" : "");
+      }
+      var badge = kind
+        ? '<span class="wl-mkt is-' + kind + '" title="' +
+          (kind === "hk" ? "港股" : "ETF") + '">' +
+          (kind === "hk" ? "港" : "E") + "</span>"
+        : "";
       // 「提醒」列：功能后续补充（用户 2026-12-07 定的），先给占位。
       // ⚠️ 不要留空 <td> —— 列宽会塌，看着像渲染坏了。
       return '<tr data-code="' + esc(it.code) + '" data-name="' + esc(it.name) + '">' +
-        '<td class="wl-name">' + esc(it.name || "--") + "</td>" +
+        '<td class="wl-name">' + esc(it.name || "--") + badge + "</td>" +
         '<td class="wl-code">' + esc(it.code) + "</td>" +
         '<td class="num ' + pnlCls + '">' + fmtMoney(it.pnl) + "</td>" +
         '<td class="num ' + pctCls + '">' + fmtPct(it.pnl_pct) + "</td>" +

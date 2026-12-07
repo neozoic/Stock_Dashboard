@@ -537,6 +537,8 @@
     '        <div class="dh-code" id="dr-code"></div>',
     '        <div class="dh-tags" id="dr-tags"></div>',
     '      </div>',
+    // 市场标记（港股/ETF）—— 放在右上角、关闭按钮左侧，扫一眼就能分清标的类型
+    '      <span class="dh-mkt" id="dr-mkt" hidden></span>',
     '      <button class="drawer-close" id="dr-close" title="关闭（Esc）">×</button>',
     '    </header>',
     '    <div class="drawer-controls">',
@@ -899,6 +901,26 @@
     syncDrZxt();
   }
 
+  // 右上角市场标记：港股显示绿色「港」，ETF 显示琥珀「E」，A股不显示。
+  // 判断只看代码后缀/前缀 —— 与自选清单里的 kind 徽章同一套规则。
+  function syncDrMarketBadge() {
+    var el = document.getElementById("dr-mkt");
+    if (!el) return;
+    var c = (dr.code || "").toUpperCase();
+    var kind = c.endsWith(".HK") ? "hk"
+             : (/^(51|52|56|58|15|16|18)/.test(c.split(".")[0]) ? "etf" : "");
+    if (!kind) {
+      el.hidden = true;
+      el.textContent = "";
+      el.className = "dh-mkt";
+      return;
+    }
+    el.hidden = false;
+    el.className = "dh-mkt is-" + kind;
+    el.textContent = kind === "hk" ? "港" : "E";
+    el.title = kind === "hk" ? "港股" : "ETF";
+  }
+
   function openDrawer(code, name, tags, reasons, period, date) {
     dr.code = code;
     dr.name = name || "--";
@@ -915,6 +937,7 @@
     syncDrZxt();
     document.getElementById("dr-name").textContent = dr.name;
     document.getElementById("dr-code").textContent = code;
+    syncDrMarketBadge();
     document.getElementById("dr-period").value = dr.period;
     document.getElementById("dr-date").style.display = "none";
     document.getElementById("dr-tags").innerHTML = renderMethodTags(
