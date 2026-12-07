@@ -949,6 +949,28 @@ def main() -> int:
                   bool(hk) and hk[0].get("price") is not None,
                   f"price={hk[0].get('price') if hk else '-'}")
 
+        # ⚠️ 港股知行趋势线必须走**本地算**（TQ 港股按需单只下载，通常只有 1 根，
+        #    补齐后是 249 个 None + 1 个点，线是 symbol:none 不画点 → 图上看不见）。
+        #    这条断言防的是"退回 TQ 路径"导致港股指标线又消失。
+        st, b, _m, _h = http(f"{base}/api/stock/chart?code=00700.HK&period=day&ind=zhixing",
+                             timeout=90)
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            ind = d.get("indicator") or {}
+            lines = ind.get("lines") or []
+            names = [l.get("name") for l in lines]
+            check("港股知行趋势线走本地算",
+                  ind.get("source") == "local", f"source={ind.get('source')}")
+            check("港股知行趋势线是两根",
+                  names == ["知行短期趋势线", "知行多空线"], f"{names}")
+            nn = [sum(1 for x in (l.get("values") or []) if x is not None) for l in lines]
+            nbars = len(d.get("bars") or [])
+            check("港股知行趋势线满值（不是 249 个 None + 1 个点）",
+                  all(n == nbars for n in nn) and nbars > 0,
+                  f"非空={nn} bars={nbars}")
+        else:
+            check("港股知行趋势线走本地算", False, f"status={st}")
+
         wpost("/api/watchlist/remove", {"code": "00700.HK"})
     except _SkipGroup:
         pass

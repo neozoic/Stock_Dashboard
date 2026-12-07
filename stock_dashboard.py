@@ -426,6 +426,57 @@ _ZHIXING_DEFAULT_ARG = "14,28,57,114"
 _ZHIXING_PERIOD = {"day": "1d", "week": "1w", "month": "1mon"}
 
 
+def _zhixing_local(full_bars, window_bars, formula_arg=None):
+    """本地算知行趋势线：全历史算 + **按日期对齐**到窗口。
+
+    **为什么需要它**（2026-12-07）：
+    通达信**支持**港股公式（`01810.HK` 实测算得出），但港股数据是
+    **按需单只下载**的 —— 没在客户端打开过就是空，打开过也只有**当天 1 根**。
+    K 线图用的是 akshare 的 250 根，指标线就只剩 1 个非空值，
+    补齐后是 249 个 None + 1 个点，而线是 `symbol:"none"` 不画点 → **图上完全看不见**。
+
+    **为什么必须用全历史 + 按日期对齐**（都是实测踩到的）：
+    · 通达信的 EMA **没有预热期**（窗口第 0 根就有值），因为它是在**完整历史上**
+      算的、窗口只是尾部。只用窗口内 250 根算，前 18 根会是 None，
+      且第 18 根的值能差出 51（茅台实测）。
+    · akshare 与 TDX 的**最后一根可能差一天**（TDX 盘后才下载），
+      按位置对齐会整体错开一根 K 线 —— 必须按日期对齐。
+
+    口径已用 A 股对拍验证：尾部差 ≤0.005（两位小数的舍入）。
+    """
+    if not full_bars or not window_bars:
+        return None
+    try:
+        import zhixing_calc
+    except Exception as e:
+        logger.warning("本地算知行趋势线不可用: %s", type(e).__name__)
+        return None
+    # 公式参数：M1~M4
+    m = (14, 28, 57, 114)
+    if formula_arg:
+        try:
+            parts = [int(float(x)) for x in str(formula_arg).split(",") if x.strip()]
+            if len(parts) == 4 and all(p > 0 for p in parts):
+                m = tuple(parts)
+        except (TypeError, ValueError):
+            pass
+    closes = [b.get("close") for b in full_bars]
+    lines = zhixing_calc.calc_zhixing(closes, m=m)
+    date_idx = {}
+    for i, b in enumerate(full_bars):
+        d = (b.get("date") or "")[:10]
+        if d and d not in date_idx:      # 保留第一次出现（防重复日期）
+            date_idx[d] = i
+    out = {}
+    for name, vals in lines.items():
+        row = []
+        for b in window_bars:
+            i = date_idx.get((b.get("date") or "")[:10])
+            row.append(vals[i] if i is not None else None)
+        out[name] = row
+    return out or None
+
+
 def _fetch_zhixing(code, period, count, n_bars, formula_arg=None):
     """算知行趋势线，返回 {线名: 与 bars 等长的数值数组}（**末尾对齐**）。
 
@@ -2667,15 +2718,17 @@ class Handler(BaseHTTPRequestHandler):
         note = ""
         avail_dates = []
         prev_close = None
+        hk_full_bars = None      # 港股完整历史（本地算知行趋势线要用）
 
         if period in ("day", "week", "month"):
             count = _STOCK_CHART_COUNT[period]
             if _is_hk(code):
                 # 港股：TDX 是按需单只下载的（见 _fetch_hk_daily 的注释），
                 # 没在客户端打开过就是 0 根、打开过也只有当天 1 根 → 直接走 akshare
-                day_bars = _fetch_hk_daily(code, _STOCK_CHART_COUNT["day"])
+                hk_full_bars = _fetch_hk_daily(code, 100000)
+                day_bars = hk_full_bars[-_STOCK_CHART_COUNT["day"]:]
                 if period == "day":
-                    bars = day_bars[-count:]
+                    bars = day_bars
                 elif day_bars:
                     bars = _aggregate_by_period(day_bars, period)
                 source = "akshare"
@@ -2726,6 +2779,25 @@ class Handler(BaseHTTPRequestHandler):
                     (raw_date or "（未指定）"), target)
             prev_close = _stock_prev_close(code, bars, period)
 
+        # 知行趋势线：港股优先本地算（TQ 按需单只下载，港股通常只有 1 根，
+        # 补齐后是一条 249 个 None + 1 个点的线，图上完全看不见）。
+        # A 股仍走 TQ（口径与图上的 TDX K 线严格一致）。
+        indicator = None
+        if want_zhixing:
+            if _is_hk(code) and hk_full_bars:
+                lines = _zhixing_local(hk_full_bars, bars, formula_arg=zxt_arg or None)
+                if lines:
+                    indicator = {
+                        "formula": _ZHIXING_FORMULA,
+                        "arg": zxt_arg or _ZHIXING_DEFAULT_ARG,
+                        "lines": [{"name": n, "values": v} for n, v in lines.items()],
+                        "source": "local",
+                    }
+            if indicator is None:
+                indicator = _zhixing_indicator_payload(
+                    code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars),
+                    formula_arg=zxt_arg or None)
+
         self._send_json_response(200, {
             "ok": True,
             "code": code,
@@ -2738,12 +2810,7 @@ class Handler(BaseHTTPRequestHandler):
             "note": note,
             "available_dates": avail_dates,
             "bars": bars,
-            # 知行短期趋势线（通达信自定义公式）—— 只有请求了才算，
-            # 分时是新浪数据源，公式算不了（见 _ZHIXING_PERIOD 注释）
-            "indicator": (_zhixing_indicator_payload(
-                code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars),
-                formula_arg=zxt_arg or None)
-                if want_zhixing else None),
+            "indicator": indicator,
         })
 
     def _serve_select_summary(self):
