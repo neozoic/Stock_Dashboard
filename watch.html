@@ -444,16 +444,32 @@
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (!d || d.ok === false) {
-          document.getElementById("wl-meta").textContent =
-            "加入失败：" + ((d && d.message) || (d && d.error) || "");
+          var msg = "加入失败：" + ((d && d.message) || (d && d.error) || "未知原因");
+          document.getElementById("wl-meta").textContent = msg;
+          // ⚠️ 失败**必须弹 toast** —— 原来只写 wl-meta 那一行小字，
+          //    用户的注意力在搜索结果上，很容易错过，然后以为"加进去了"，
+          //    结果汇总表里没有（2026-12-07 用户就遇到这个）。
+          if (window.StockToast) {
+            window.StockToast.show({ title: msg, detail: name || code, kind: "warn" });
+          }
           return null;
         }
         // 重新搜一次刷新"已添加"状态 + 重载清单
         doSearch(document.getElementById("wl-q").value);
+        if (window.StockToast) {
+          // ⚠️ **不要传 up** —— 「已加入自选」不是涨跌消息。
+          //    传 up:false 会让左边条变绿（=跌），纯误导。
+          window.StockToast.show({ title: "已加入自选", detail: name || code });
+        }
         return loadList();
       })
       .catch(function () {
         document.getElementById("wl-meta").textContent = "加入失败（网络错误）";
+        if (window.StockToast) {
+          window.StockToast.show({
+            title: "加入失败（网络错误）", detail: name || code, kind: "warn"
+          });
+        }
         return null;
       });
   }

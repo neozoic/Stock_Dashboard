@@ -392,6 +392,8 @@
   }
   .toast.is-up { border-left-color: var(--up); }
   .toast.is-down { border-left-color: var(--down); }
+  /* warn = "注意"语义（操作失败之类），**不是涨跌** —— 用橙不用红绿 */
+  .toast.is-warn { border-left-color: var(--warn); }
   .toast.is-out {
     opacity: 0;
     transform: translateX(12px);

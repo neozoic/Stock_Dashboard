@@ -125,7 +125,10 @@
 
     var h = ensureHost();
     var t = document.createElement("div");
-    t.className = "toast" + (o.up === true ? " is-up" : (o.up === false ? " is-down" : ""));
+    // 三态：up=true 红（涨）/ up=false 绿（跌）/ kind='warn' 橙（注意，不是涨跌）
+    var cls = o.kind === "warn" ? " is-warn"
+            : (o.up === true ? " is-up" : (o.up === false ? " is-down" : ""));
+    t.className = "toast" + cls;
     if (o.id != null) t.setAttribute("data-id", String(o.id));
 
     var body = document.createElement("div");
