@@ -371,7 +371,13 @@ def _date_text(d):
 # ============================================================
 
 def _push_market_card(title, snap, prev, level_ok=True, source=None):
-    """推一张行情卡片。返回 True=推送成功入队"""
+    """推一张行情卡片。返回 True=推送成功入队
+
+    2026-12-07 精简：只留**当前值 / 涨跌幅 / 前收 / 数据时点**。
+    去掉副标题、数据日期、数据来源 —— 数据来源改由 `push_*()` 记进
+    `state["last_pushed"]["source"]` 和 `/api/oamv/push-status`，
+    排查时查得到，不用天天摆在卡片上。
+    """
     import feishu_push
 
     value = snap.get("last_value")
@@ -384,21 +390,20 @@ def _push_market_card(title, snap, prev, level_ok=True, source=None):
         ("涨跌幅", _fmt_pct(chg)),
         ("前收", _fmt_num(prev_value)),
         ("数据时点", snap.get("last_time_text") or "-"),
-        ("数据日期", _date_text(snap.get("date"))),
-        ("数据来源", source or "指南针 0AMV 分时"),
     ]
     return bool(feishu_push.notify_market(
-        title, "活跃市值 (%s)" % OAMV_CODE, fields, up=(chg >= 0)))
+        title, "", fields, up=(chg >= 0)))
 
 
-def _push_failure(reason, extra=None):
-    """取数失败 → 推一张告警卡（level=error）"""
+def _push_failure(reason):
+    """取数失败 → 推一张告警卡（level=error）
+
+    2026-12-07 精简：只留**原因**一行。前收/数据时点/排查路径都进日志和
+    `state["last_error"]`，卡片上不铺开 —— 失败要看的是"为什么"，其余都是噪音。
+    """
     import feishu_push
-    lines = ["原因：%s" % reason]
-    for k, v in (extra or []):
-        lines.append("%s：%s" % (k, v))
-    lines.append("可手动跑 %s 里的 intraday_0amv.py 排查" % COMPASS_0AMV_DIR)
-    return bool(feishu_push.notify_system("⚠️ 活跃市值取数失败", lines, level="error"))
+    return bool(feishu_push.notify_system(
+        "⚠️ 活跃市值取数失败", ["原因：%s" % reason], level="error"))
 
 
 def _gather_for_push(kind):
@@ -492,10 +497,7 @@ def push_intraday(state=None):
     cfg = _cfg()
     ok, snap, prev, reason = _gather_for_push("intraday")
     if not ok:
-        pushed = _push_failure(reason, [
-            ("前收", _fmt_num((prev or {}).get("value")) if prev else "未取到"),
-            ("数据时点", (snap or {}).get("last_time_text") or "-"),
-        ])
+        pushed = _push_failure(reason)
         if state is not None:
             state["last_error"] = reason
         return False, reason
@@ -517,10 +519,7 @@ def push_close(state=None):
     cfg = _cfg()
     ok, snap, prev, reason, source = _gather_for_close()
     if not ok:
-        pushed = _push_failure(reason, [
-            ("前收", _fmt_num((prev or {}).get("value")) if prev else "未取到"),
-            ("数据时点", (snap or {}).get("last_time_text") or "-"),
-        ])
+        pushed = _push_failure(reason)
         if state is not None:
             state["last_error"] = reason
         return False, reason

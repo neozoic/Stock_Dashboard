@@ -225,7 +225,7 @@ def _notify_tdx_down(message: str):
         import feishu_push
         feishu_push.notify_system(
             "🚨 通达信客户端不可用",
-            [message, "看板将持续报错直到客户端可用"],
+            [message],
             level="error",
         )
     except Exception as e:
@@ -2348,11 +2348,13 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
         try:
+            # 2026-12-07 精简：自检是**手动触发**的，收到就说明通了 ——
+            # 压成一行，别铺三行。
             queued = feishu_push.notify_system(
                 "✅ 飞书推送自检",
-                [f"来自看板 http://127.0.0.1:{DASHBOARD_PORT}",
-                 f"通道: {feishu_push.channel_name()}",
-                 f"时间: {datetime.now(BJ_TZ).strftime('%Y-%m-%d %H:%M:%S')} (北京)"],
+                ["%s · 通道 %s" % (
+                    datetime.now(BJ_TZ).strftime("%H:%M:%S"),
+                    feishu_push.channel_name())],
                 level="ok",
             )
         except Exception as e:

@@ -323,6 +323,15 @@ def main() -> int:
         check("异动卡片构造正确", ok,
               f"template={card.get('card', {}).get('header', {}).get('template')}")
 
+        # 2026-12-07 精简：告警卡只留「净流入 / 涨幅」两个字段。
+        # 触发阈值是配置常量（每条都一样）、时间飞书自带 —— 都砍掉。
+        # 这条断言是**防回退**的：以后谁再把字段加回来，这里会红。
+        _blob = json.dumps(card, ensure_ascii=False)
+        _fields = card.get("card", {}).get("elements", [{}, {}])[-1].get("fields", [])
+        check("异动卡片已精简（只剩净流入/涨幅）",
+              len(_fields) == 2 and "触发阈值" not in _blob and "时间" not in _blob,
+              f"字段数={len(_fields)}")
+
         syscard = feishu_push.build_system_card("[OK] 测试", ["一行文本"], "ok")
         ok2 = (isinstance(syscard, dict)
                and syscard.get("msg_type") == "interactive"
@@ -660,6 +669,45 @@ def main() -> int:
             check("行情卡片可 JSON 序列化", True)
         except Exception as e:
             check("行情卡片可 JSON 序列化", False, str(e)[:120])
+
+    # 2026-12-07 精简：0AMV 行情卡 / 失败卡的实际内容（防回退）
+    # ⚠️ 必须先把 notify_market / notify_system 换成记录器 —— 这两个默认会
+    #    **真入队发到生产群**，冒烟里绝不能碰。
+    if feishu_push is not None and oamv_push is not None:
+        _cap = {}
+        _om, _os_ = feishu_push.notify_market, feishu_push.notify_system
+        try:
+            feishu_push.notify_market = lambda t, s, f, up=True: (
+                _cap.update(market=(t, s, list(f), up)) or True)
+            feishu_push.notify_system = lambda t, lines, level="info": (
+                _cap.update(system=(t, list(lines), level)) or True)
+
+            oamv_push._push_market_card(
+                "📊 活跃市值 · 14:45 实时",
+                {"last_value": 144513.90625, "last_time_text": "收盘",
+                 "date": 20261207},
+                {"value": 147856.0, "date": 20261204},
+                source="指南针 0AMV 日线（day.vdat）")
+            _t, _sub, _f, _up = _cap.get("market", ("", None, [], None))
+            _labels = [x[0] for x in _f]
+            check("0AMV 行情卡已精简（4 字段、无副标题）",
+                  len(_f) == 4 and not _sub
+                  and "数据日期" not in _labels and "数据来源" not in _labels,
+                  f"字段={_labels} 副标题={_sub!r}")
+            check("0AMV 行情卡仍带当前值/涨跌幅/前收/数据时点",
+                  _labels == ["当前值", "涨跌幅", "前收", "数据时点"],
+                  f"字段={_labels}")
+
+            oamv_push._push_failure("分时数据不是今天的（是 2026-12-04）")
+            _t2, _lines, _lv = _cap.get("system", ("", [], ""))
+            check("0AMV 失败卡已精简（只留原因一行）",
+                  len(_lines) == 1 and _lv == "error",
+                  f"行数={len(_lines)} level={_lv}")
+        except Exception as e:
+            check("0AMV 卡片精简检查", False, str(e)[:120])
+        finally:
+            feishu_push.notify_market = _om
+            feishu_push.notify_system = _os_
 
     # 停掉涨跌停的飞书推送：limit_up / limit_down 不应入队
     try:

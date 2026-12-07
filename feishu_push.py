@@ -311,13 +311,14 @@ def build_alert_card(code, name, alert_type, zjl_yuan, zaf_pct, threshold,
       alert_type 异动类型（见 alert_monitor.AlertType）
       zjl_yuan   主力净流入（元，正=流入 负=流出）
       zaf_pct    当前涨幅（%）
-      threshold  触发阈值（%）
+      threshold  ⚠️ **已不再渲染**（2026-12-07 精简）—— 保留参数只为不破坏
+                 调用方签名。阈值是配置常量，每条告警都一样，纯占地方。
       emoji      图标；不传则按 alert_type 取默认
       label      中文标题；不传则用 alert_type
-      ts         时间戳文本；默认取北京时间 HH:MM:SS
+      ts         ⚠️ **已不再渲染** —— 飞书消息自带时间戳，重复一遍没意义。
+
+    卡片只留**净流入 + 涨幅**两个字段：异动量大，群消息越短越好扫。
     """
-    if ts is None:
-        ts = datetime.now(BJ_TZ).strftime("%H:%M:%S")
     icon = emoji or _EMOJI_BY_ALERT_TYPE.get(alert_type, "📌")
     title = f"{icon} {label or alert_type}".strip()
 
@@ -329,10 +330,6 @@ def build_alert_card(code, name, alert_type, zjl_yuan, zaf_pct, threshold,
         zaf = float(zaf_pct or 0)
     except (TypeError, ValueError):
         zaf = 0.0
-    try:
-        thr = float(threshold or 0)
-    except (TypeError, ValueError):
-        thr = 0.0
 
     if alert_type == "limit_up":
         template = "red"
@@ -349,17 +346,14 @@ def build_alert_card(code, name, alert_type, zjl_yuan, zaf_pct, threshold,
 
     zjl_yi = zjl / 1e8
     sign = "+" if zjl_yi >= 0 else ""
-    flow_label = "主力净流入" if zjl_yi >= 0 else "主力净流出"
+    # 标题已经写了"主力大额流入/流出"，这里不必再重复"主力"
+    flow_label = "净流入" if zjl_yi >= 0 else "净流出"
 
     fields = [
         {"is_short": True, "text": {"tag": "lark_md",
                                      "content": f"**{flow_label}**\n{sign}{zjl_yi:.2f}亿"}},
         {"is_short": True, "text": {"tag": "lark_md",
                                      "content": f"**涨幅**\n{zaf:+.2f}%"}},
-        {"is_short": True, "text": {"tag": "lark_md",
-                                     "content": f"**触发阈值**\n{thr:.2f}%"}},
-        {"is_short": True, "text": {"tag": "lark_md",
-                                     "content": f"**时间**\n{ts}"}},
     ]
     return {
         "msg_type": "interactive",

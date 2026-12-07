@@ -157,7 +157,14 @@ def notify_event(key: str, title: str, lines: list, level: str = "warn",
     """发一条飞书通知；同 key 在冷却期内只发一次（防刷屏）。
 
     绝不抛异常 —— 通知失败不能影响看门狗的判定与自愈动作。
+
+    2026-12-07 精简：**只推 warn / error**。
+    ok / info 级（"看板已拉起"、"通达信已自动登录"）是正常流程，
+    不需要打扰用户 —— 排查时看 logs/dashboard_watchdog.log 就够。
     """
+    if level not in ("warn", "error"):
+        log(f"[INFO] 跳过 {level} 级通知: {title}")
+        return False
     if feishu_push is None or not feishu_push.is_configured():
         return False
     now = time.time()
