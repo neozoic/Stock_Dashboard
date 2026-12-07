@@ -33,6 +33,10 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(HERE)
 
+class _SkipGroup(Exception):
+    """整组跳过（看板未重启到含新端点的版本）"""
+
+
 _results = []
 
 
@@ -688,6 +692,229 @@ def main() -> int:
             check("GET /api/oamv/push-status 返回调度信息", False, str(e)[:120])
     elif st == 404:
         print("       (跳过：看板未重启到含 /api/oamv/push-status 的版本)")
+
+    # ---------- 15. 自选监控 ----------
+    print("\n[15] 自选监控（自选清单 / 搜索 / 登记操作 / 成本线）")
+    # ⚠️ 写操作会污染 logs/watchlist.json，而本脚本的硬约束是"不改任何状态"
+    #    → 必须备份 + try/finally 还原。
+    wl_path = os.path.join(PROJECT_DIR, "logs", "watchlist.json")
+    wl_existed = os.path.exists(wl_path)
+    wl_bak = None
+    if wl_existed:
+        wl_bak = os.path.join(tempfile.gettempdir(), "_wl_smoke_bak.json")
+        shutil.copy2(wl_path, wl_bak)
+    try:
+        # ---- 页面 ----
+        st, b, _m, _h = http(f"{base}/watch")
+        if st == 200:
+            wh = b.decode("utf-8", "replace")
+            check("GET /watch 返回 200", True)
+            check("watch.html 含搜索框与清单容器",
+                  'id="wl-q"' in wh and 'id="wl-body"' in wh, "")
+            check("watch.html 引用 drawer.js 与 drawer.css",
+                  'src="drawer.js"' in wh and 'href="drawer.css"' in wh, "")
+            check("watch.html 含八列表头",
+                  all(x in wh for x in ("标的名称", "标的代码", "盈亏", "盈亏比",
+                                        "现价", "成本", "数量", "提醒")), "")
+        else:
+            check("GET /watch 返回 200", False, f"status={st}")
+
+        # 三处导航都要有入口
+        for pg_name, url in (("index.html", "/"), ("dashboard.html", "/fund"),
+                             ("select.html", "/select")):
+            sp, bp, _mp, _hp = http(f"{base}{url}")
+            ok = sp == 200 and 'href="/watch"' in bp.decode("utf-8", "replace")
+            check(f"{pg_name} 顶栏/卡片有自选监控入口", ok, f"status={sp}")
+
+        # ---- 读端点 ----
+        st, b, _m, _h = http(f"{base}/api/watchlist")
+        if st == 200:
+            try:
+                d = json.loads(b.decode("utf-8", "replace"))
+                check("GET /api/watchlist 返回 items 与 summary",
+                      d.get("ok") is True and isinstance(d.get("items"), list)
+                      and isinstance(d.get("summary"), dict), "")
+            except Exception as e:
+                check("GET /api/watchlist 返回 items 与 summary", False, str(e)[:120])
+        elif st == 404:
+            print("       (跳过：看板未重启到含自选监控的版本)")
+            raise _SkipGroup()
+        else:
+            check("GET /api/watchlist 返回 items 与 summary", False, f"status={st}")
+
+        st, b, _m, _h = http(f"{base}/api/watchlist/search?q=600519", timeout=40)
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            codes = [x.get("code") for x in d.get("items") or []]
+            check("搜索 600519 能找到贵州茅台", "600519.SH" in codes, f"{codes[:3]}")
+        else:
+            check("搜索 600519 能找到贵州茅台", False, f"status={st}")
+
+        st, b, _m, _h = http(f"{base}/api/watchlist/search?q=510300", timeout=40)
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            etfs = [x for x in d.get("items") or [] if x.get("kind") == "etf"]
+            check("搜索 510300 能找到 ETF", bool(etfs),
+                  f"{[x.get('code') for x in etfs[:2]]}")
+        else:
+            check("搜索 510300 能找到 ETF", False, f"status={st}")
+
+        st, b, _m, _h = http(f"{base}/api/watchlist/search?q=")
+        check("空 q 返回 400 empty_query",
+              st == 400 and json.loads(b.decode()).get("error") == "empty_query",
+              f"status={st}")
+
+        st, b, _m, _h = http(f"{base}/api/watchlist/position?code=600519.SH")
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            check("position 返回 in_watchlist 布尔（不在清单也不 404）",
+                  isinstance(d.get("in_watchlist"), bool), "")
+        else:
+            check("position 返回 in_watchlist 布尔", False, f"status={st}")
+
+        # ⚠️ 核心回归：成本线**没有**污染公共端点 /api/stock/chart
+        st, b, _m, _h = http(f"{base}/api/stock/chart?code=600519.SH&period=day")
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            check("/api/stock/chart 契约不变（没有 cost/position 字段）",
+                  "cost" not in d and "position" not in d, "")
+
+        # ---- 写端点：成本计算（核心） ----
+        def wpost(path, payload):
+            data = json.dumps(payload).encode()
+            return http(f"{base}{path}", timeout=30, method="POST", data=data,
+                        headers={"Content-Type": "application/json"})
+
+        s1, b1, _m1, _h1 = wpost("/api/watchlist/add",
+                                 {"code": "600519.SH", "name": "贵州茅台"})
+        check("POST add 返回 200", s1 == 200, f"status={s1}")
+        s1b, b1b, _m1b, _h1b = wpost("/api/watchlist/add",
+                                     {"code": "600519.SH", "name": "贵州茅台"})
+        check("重复 add 幂等（existed=true）",
+              s1b == 200 and json.loads(b1b.decode()).get("existed") is True, "")
+
+        s2, b2, _m2, _h2 = wpost("/api/watchlist/ops",
+                                 {"code": "600519.SH", "date": "2026-12-05",
+                                  "side": "buy", "qty": 1000, "price": 10.0})
+        d2 = json.loads(b2.decode()) if s2 == 200 else {}
+        check("买 1000@10 -> qty=1000 cost=10.0",
+              d2.get("item", {}).get("qty") == 1000
+              and d2.get("item", {}).get("cost") == 10.0,
+              f"{d2.get('item', {}).get('qty')}/{d2.get('item', {}).get('cost')}")
+
+        s3, b3, _m3, _h3 = wpost("/api/watchlist/ops",
+                                 {"code": "600519.SH", "date": "2026-12-06",
+                                  "side": "buy", "qty": 1000, "price": 12.0})
+        d3 = json.loads(b3.decode()) if s3 == 200 else {}
+        check("再买 1000@12 -> cost=11.0（移动加权平均）",
+              d3.get("item", {}).get("cost") == 11.0,
+              f"cost={d3.get('item', {}).get('cost')}")
+
+        s4, b4, _m4, _h4 = wpost("/api/watchlist/ops",
+                                 {"code": "600519.SH", "date": "2026-12-07",
+                                  "side": "sell", "qty": 500, "price": 15.0})
+        d4 = json.loads(b4.decode()) if s4 == 200 else {}
+        check("卖 500@15 -> qty=1500 且 cost 仍 11.0（卖出不改成本价）",
+              d4.get("item", {}).get("qty") == 1500
+              and d4.get("item", {}).get("cost") == 11.0,
+              f"qty={d4.get('item', {}).get('qty')} cost={d4.get('item', {}).get('cost')}")
+
+        s5, b5, _m5, _h5 = wpost("/api/watchlist/ops",
+                                 {"code": "600519.SH", "date": "2026-12-07",
+                                  "side": "sell", "qty": 9999, "price": 15.0})
+        check("卖超过持仓 -> 400 insufficient_position",
+              s5 == 400 and json.loads(b5.decode()).get("error") == "insufficient_position",
+              f"status={s5}")
+
+        s6, b6w, _m6, _h6 = wpost("/api/watchlist/ops",
+                                  {"code": "600519.SH", "date": "2026-12-01",
+                                   "side": "sell", "qty": 10, "price": 15.0})
+        check("回填更早日期的卖出 -> 400（时序校验）",
+              s6 == 400 and json.loads(b6w.decode()).get("error") == "insufficient_position",
+              f"status={s6}")
+
+        s7, b7, _m7, _h7 = wpost("/api/watchlist/ops",
+                                 {"code": "000001.SZ", "date": "2026-12-07",
+                                  "side": "buy", "qty": 100, "price": 10.0})
+        check("不在自选里的 code -> 404 not_in_watchlist",
+              s7 == 404 and json.loads(b7.decode()).get("error") == "not_in_watchlist",
+              f"status={s7}")
+
+        # ---- 校验分支 ----
+        for payload, want, label in [
+            ({"code": "600519.SH", "date": "2026-12-07", "side": "hold",
+              "qty": 1, "price": 1}, "invalid_side", "非法 side"),
+            ({"code": "600519.SH", "date": "2026-12-07", "side": "buy",
+              "qty": 0, "price": 1}, "invalid_qty", "qty=0"),
+            ({"code": "600519.SH", "date": "2026-12-07", "side": "buy",
+              "qty": 1.5, "price": 1}, "invalid_qty", "qty=1.5"),
+            ({"code": "600519.SH", "date": "2026-12-07", "side": "buy",
+              "qty": True, "price": 1}, "invalid_qty", "qty=true"),
+            ({"code": "600519.SH", "date": "2026-12-07", "side": "buy",
+              "qty": 1, "price": 0}, "invalid_price", "price=0"),
+            ({"code": "600519.SH", "date": "2026-13-45", "side": "buy",
+              "qty": 1, "price": 1}, "invalid_date", "2026-13-45"),
+            ({"code": "600519.SH", "date": "2026/12/07", "side": "buy",
+              "qty": 1, "price": 1}, "invalid_date", "2026/12/07"),
+        ]:
+            sx, bx, _mx, _hx = wpost("/api/watchlist/ops", payload)
+            check("%-12s -> %s" % (label, want),
+                  sx == 400 and json.loads(bx.decode()).get("error") == want,
+                  f"status={sx}")
+
+        # ---- body / CSRF 边界 ----
+        sx, bx, _mx, _hx = http(f"{base}/api/watchlist/ops", timeout=30, method="POST",
+                                data=b"not json",
+                                headers={"Content-Type": "application/json"})
+        check("非 JSON body -> 400 bad_json",
+              sx == 400 and json.loads(bx.decode()).get("error") == "bad_json",
+              f"status={sx}")
+        sx, bx, _mx, _hx = http(f"{base}/api/watchlist/ops", timeout=30, method="POST",
+                                data=b'{"a":' + b"x" * 200000 + b'}',
+                                headers={"Content-Type": "application/json"})
+        check("200KB body -> 413 body_too_large",
+              sx == 413 and json.loads(bx.decode()).get("error") == "body_too_large",
+              f"status={sx}")
+        sx, bx, _mx, _hx = http(f"{base}/api/watchlist/ops", timeout=30, method="POST",
+                                data=b'{"code":"600519.SH"}',
+                                headers={"Content-Type": "application/json",
+                                         "Origin": "http://evil.com"})
+        check("跨站 Origin -> 403 cross_origin_forbidden",
+              sx == 403 and json.loads(bx.decode()).get("error") == "cross_origin_forbidden",
+              f"status={sx}")
+        sx, bx, _mx, _hx = http(f"{base}/api/unknown", timeout=30, method="POST",
+                                data=b"{}", headers={"Content-Type": "application/json"})
+        check("未知 POST -> 404（白名单没退化成通配）",
+              sx == 404 and json.loads(bx.decode()).get("error") == "not_found",
+              f"status={sx}")
+
+        # ---- 清仓保留 ----
+        s8, b8, _m8, _h8 = wpost("/api/watchlist/ops",
+                                 {"code": "600519.SH", "date": "2026-12-08",
+                                  "side": "sell", "qty": 1500, "price": 16.0})
+        d8 = json.loads(b8.decode()) if s8 == 200 else {}
+        check("卖光 -> qty=0 cost=0",
+              d8.get("item", {}).get("qty") == 0 and d8.get("item", {}).get("cost") == 0.0,
+              f"{d8.get('item', {}).get('qty')}/{d8.get('item', {}).get('cost')}")
+        st, b, _m, _h = http(f"{base}/api/watchlist")
+        d = json.loads(b.decode()) if st == 200 else {}
+        codes = [x.get("code") for x in d.get("items") or []]
+        check("清仓后仍在清单里", "600519.SH" in codes, f"{codes}")
+
+        s9, b9, _m9, _h9 = wpost("/api/watchlist/remove", {"code": "600519.SH"})
+        check("POST remove 返回 200", s9 == 200, f"status={s9}")
+    except _SkipGroup:
+        pass
+    finally:
+        # 还原 watchlist.json —— 冒烟测试不能留下痕迹
+        if wl_existed and wl_bak and os.path.exists(wl_bak):
+            # ⚠️ 用 copy2 不用 os.replace —— 临时目录可能在**另一个盘**
+            #    （本机 Temp 在 C:，项目在 Parallels 共享盘），跨盘 replace 会
+            #    抛 WinError 17。copy2 跨盘可用。
+            shutil.copy2(wl_bak, wl_path)
+            os.remove(wl_bak)
+        elif not wl_existed and os.path.exists(wl_path):
+            os.remove(wl_path)
 
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)

@@ -61,6 +61,9 @@
   .nav-card.is-select .nav-icon {
     color: var(--info-ink); background: var(--info-wash); border-color: var(--info-line);
   }
+  .nav-card.is-watch .nav-icon {
+    color: var(--warn-ink); background: var(--warn-wash); border-color: var(--warn-line);
+  }
   .nav-title {
     font-size: var(--t-15); font-weight: 650; letter-spacing: .03em;
     color: var(--ink-1);
@@ -88,6 +91,7 @@
   }
   .nav-card.is-flow .nav-list li::before { background: var(--up); opacity: .7; }
   .nav-card.is-select .nav-list li::before { background: var(--info); opacity: .7; }
+  .nav-card.is-watch .nav-list li::before { background: var(--warn); opacity: .7; }
   .nav-go {
     margin-top: var(--s-5); padding-top: var(--s-3);
     border-top: 1px solid var(--line-1);
@@ -165,6 +169,24 @@
         <li>成交量、MACD、KDJ 三组指标叠加</li>
       </ul>
       <div class="nav-go">进入选股 <span>→</span></div>
+    </a>
+    <a class="nav-card is-watch" href="/watch">
+      <div class="nav-head">
+        <span class="nav-icon">盯</span>
+        <span class="nav-title">自选监控</span>
+        <span class="nav-tag">/watch</span>
+      </div>
+      <div class="nav-desc">
+        自选标的的持仓账本。搜索股票或 ETF 加入自选，登记每一笔买卖，
+        系统按移动加权平均算成本，把成本线画到 K 线上。
+      </div>
+      <ul class="nav-list">
+        <li>代码 / 名称模糊搜索，股票与 ETF 都支持</li>
+        <li>汇总清单：盈亏、盈亏比、现价、成本、数量</li>
+        <li>侧栏登记买入 / 卖出，成本线实时画在 K 线上</li>
+        <li>成本按移动加权平均，卖出不改成本价</li>
+      </ul>
+      <div class="nav-go">进入监控 <span>→</span></div>
     </a>
   </div>
 

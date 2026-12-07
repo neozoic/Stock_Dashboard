@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自选监控</title>
+<link rel="stylesheet" href="common.css">
+<!-- 侧栏样式：必须在页面 <style> 之前，页面样式才能覆盖它 -->
+<link rel="stylesheet" href="drawer.css">
+<script src="echarts.min.js"></script>
+<style>
+  /* ============ 页面专属样式 ============
+     通用件（.card / .sec-title / .btn / .field / .empty / .pos .neg / .topnav）
+     已在 common.css 里定义；侧栏在 drawer.css。 */
+
+  .wrap { max-width: 1560px; }
+
+  /* ---------- 统计条（照抄 select.html 的 .ov-stats，它不在 common.css 里） ---------- */
+  .ov-stats {
+    display: flex; gap: 26px; flex-wrap: wrap;
+    margin: 0 0 var(--s-3) 10px;
+    padding: 10px 14px; border-radius: var(--r-md);
+    background: rgba(255, 255, 255, .022);
+    border: 1px solid var(--line-1);
+  }
+  .ov-stat { display: flex; flex-direction: column; gap: 3px; min-width: 62px; }
+  .ov-stat .k { font-size: var(--t-10); color: var(--ink-3); letter-spacing: .04em; }
+  .ov-stat .v {
+    font-size: var(--t-13); color: var(--ink-1); font-weight: 600;
+    font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .ov-stat .v.pos { color: var(--up-ink); }
+  .ov-stat .v.neg { color: var(--down-ink); }
+  .ov-stat .v.dim { color: var(--ink-3); font-weight: 400; }
+
+  /* ---------- 搜索 ---------- */
+  .wl-search {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    margin-bottom: var(--s-3);
+  }
+  .wl-search input { width: 340px; max-width: 100%; }
+  .wl-results { max-height: 300px; overflow: auto; }
+  .wl-cand {
+    display: flex; align-items: center; gap: 10px;
+    padding: 7px 10px; border-bottom: 1px solid rgba(255, 255, 255, .04);
+  }
+  .wl-cand:last-child { border-bottom: 0; }
+  .wl-cand .c-code {
+    font-variant-numeric: tabular-nums; color: var(--ink-3);
+    width: 96px; flex: none;
+  }
+  .wl-cand .c-name { color: var(--ink-1); font-weight: 600; }
+  .wl-cand .c-kind {
+    font-size: var(--t-10); padding: 1px 7px; border-radius: var(--r-pill);
+    background: rgba(79, 156, 249, .14); color: var(--info-ink);
+    flex: none;
+  }
+  .wl-cand .c-kind.etf {
+    background: rgba(232, 179, 62, .14); color: var(--warn-ink);
+  }
+  .wl-cand .c-act { margin-left: auto; flex: none; }
+  .wl-cand.is-added .c-act .btn { opacity: .45; cursor: default; }
+
+  /* ---------- 汇总清单 ----------
+     照抄 select.html 的 .sel-table 结构，改名 .wl-table。 */
+  .wl-table { width: 100%; border-collapse: collapse; font-size: var(--t-12); }
+  .wl-table th {
+    text-align: left; font-weight: 500; color: var(--ink-3);
+    font-size: var(--t-11); padding: 7px 10px;
+    border-bottom: 1px solid var(--line-1); white-space: nowrap;
+  }
+  .wl-table td {
+    padding: 8px 10px; border-bottom: 1px solid rgba(255, 255, 255, .035);
+    vertical-align: middle;
+  }
+  .wl-table tbody tr { cursor: pointer; }
+  .wl-table tbody tr:hover td { background: rgba(255, 255, 255, .028); }
+  /* 数值列右对齐 + 等宽数字（抄 dashboard.html 的 .num） */
+  .wl-table .num {
+    text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap;
+  }
+  .wl-table th.num { text-align: right; }
+  .wl-code { font-variant-numeric: tabular-nums; color: var(--ink-3); white-space: nowrap; }
+  .wl-name { color: var(--ink-1); font-weight: 600; white-space: nowrap; }
+  .wl-remind { color: var(--ink-4); text-align: center; }
+  /* 盈亏涨跌色 —— 用 common.css 的 .pos / .neg 语义色 */
+  .wl-table td.pos { color: var(--up-ink); }
+  .wl-table td.neg { color: var(--down-ink); }
+  .wl-table td.dim { color: var(--ink-4); }
+
+  .wl-empty {
+    padding: 26px 10px; text-align: center; color: var(--ink-4);
+    font-size: var(--t-12); line-height: 1.9;
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo"></span>
+    <h1>自选监控</h1>
+    <span class="brand-sub">Watchlist</span>
+  </div>
+  <div class="status">
+    <nav class="topnav">
+      <a class="topnav-link" href="/">首页</a>
+      <a class="topnav-link" href="/fund">资金流看板</a>
+      <a class="topnav-link" href="/select">综合选股</a>
+      <a class="topnav-link" href="/watch" aria-current="page">自选监控</a>
+    </nav>
+    <span class="clock-groups"></span>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="sec-title">添加自选</div>
+  <div class="card">
+    <h2>查找标的 <span class="meta" id="wl-meta">输入代码或名称</span></h2>
+    <p class="hint">
+      支持股票与 ETF。代码可输 <code>600519</code> / <code>sh600519</code> /
+      <code>600519.SH</code>，名称支持子串（如「茅台」「沪深300」「芯片ETF」）。
+    </p>
+    <div class="wl-search">
+      <input id="wl-q" class="field" placeholder="代码 / 名称" autocomplete="off" maxlength="40">
+      <button class="btn ghost" id="wl-refresh" type="button">刷新行情</button>
+    </div>
+    <div id="wl-results" class="wl-results"></div>
+  </div>
+
+  <div class="sec-title">自选清单</div>
+  <div class="card">
+    <h2>自选汇总 <span class="meta" id="wl-sum-meta">加载中…</span></h2>
+    <div class="ov-stats" id="wl-stats"></div>
+    <div id="wl-body"></div>
+  </div>
+</main>
+
+<script src="common.js"></script>
+<script src="clock.js"></script>
+<script src="drawer.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  var SD = window.StockDrawer;
+  var esc = SD.util.esc;
+
+  var wlSeq = 0;          // 清单请求序号（丢弃过期响应）
+  var searchSeq = 0;      // 搜索请求序号
+  var searchTimer = null;
+  var refreshTimer = null;
+  var lastItems = [];
+
+  // ============ 格式化 ============
+  function fmtNum(v, digits) {
+    if (v === null || v === undefined || isNaN(v)) return "--";
+    return Number(v).toFixed(digits === undefined ? 2 : digits);
+  }
+  function fmtPct(v) {
+    if (v === null || v === undefined || isNaN(v)) return "--";
+    return (v >= 0 ? "+" : "") + Number(v).toFixed(2) + "%";
+  }
+  function clsFor(v) {
+    if (v === null || v === undefined || isNaN(v)) return "dim";
+    return v > 0 ? "pos" : (v < 0 ? "neg" : "dim");
+  }
+  function fmtMoney(v) {
+    if (v === null || v === undefined || isNaN(v)) return "--";
+    var a = Math.abs(v);
+    if (a >= 1e4) return (v >= 0 ? "+" : "-") + (a / 1e4).toFixed(2) + "万";
+    return (v >= 0 ? "+" : "") + Number(v).toFixed(2);
+  }
+
+  // ============ 清单 ============
+  function renderList(items, summary) {
+    var box = document.getElementById("wl-body");
+    var meta = document.getElementById("wl-sum-meta");
+    var stats = document.getElementById("wl-stats");
+    if (!items.length) {
+      box.innerHTML = '<div class="wl-empty">还没有自选标的<br>' +
+        "在上方搜索代码或名称，加入后这里会显示盈亏。</div>";
+      meta.textContent = "0 只";
+      stats.innerHTML = "";
+      return;
+    }
+    var rows = items.map(function (it) {
+      var pnlCls = clsFor(it.pnl);
+      var pctCls = clsFor(it.pnl_pct);
+      // 「提醒」列：功能后续补充（用户 2026-12-07 定的），先给占位。
+      // ⚠️ 不要留空 <td> —— 列宽会塌，看着像渲染坏了。
+      return '<tr data-code="' + esc(it.code) + '" data-name="' + esc(it.name) + '">' +
+        '<td class="wl-name">' + esc(it.name || "--") + "</td>" +
+        '<td class="wl-code">' + esc(it.code) + "</td>" +
+        '<td class="num ' + pnlCls + '">' + fmtMoney(it.pnl) + "</td>" +
+        '<td class="num ' + pctCls + '">' + fmtPct(it.pnl_pct) + "</td>" +
+        '<td class="num">' + fmtNum(it.price, 3) + "</td>" +
+        '<td class="num">' + (it.qty > 0 ? fmtNum(it.cost, 4) : "--") + "</td>" +
+        '<td class="num">' + esc(it.qty) + "</td>" +
+        '<td class="wl-remind" title="提醒功能后续支持">—</td>' +
+        "</tr>";
+    });
+    box.innerHTML = '<table class="wl-table"><thead><tr>' +
+      "<th>标的名称</th><th>标的代码</th>" +
+      '<th class="num">盈亏</th><th class="num">盈亏比</th>' +
+      '<th class="num">现价</th><th class="num">成本</th>' +
+      '<th class="num">数量</th><th class="wl-remind">提醒</th>' +
+      "</tr></thead><tbody>" + rows.join("") + "</tbody></table>";
+
+    meta.textContent = items.length + " 只 · 持仓 " + (summary ? summary.holding : 0) + " 只";
+    var tp = summary ? summary.total_pnl : null;
+    stats.innerHTML =
+      '<div class="ov-stat"><div class="k">总盈亏</div>' +
+      '<div class="v ' + clsFor(tp) + '">' + fmtMoney(tp) + "</div></div>" +
+      '<div class="ov-stat"><div class="k">标的数</div><div class="v">' +
+      items.length + "</div></div>" +
+      '<div class="ov-stat"><div class="k">持仓中</div><div class="v">' +
+      (summary ? summary.holding : 0) + "</div></div>";
+  }
+
+  function loadList() {
+    var seq = ++wlSeq;
+    return fetch("/api/watchlist", { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (seq !== wlSeq) return;
+        if (!d || d.ok === false) {
+          document.getElementById("wl-sum-meta").textContent =
+            "加载失败：" + ((d && d.message) || (d && d.error) || "未知错误");
+          return;
+        }
+        lastItems = d.items || [];
+        renderList(lastItems, d.summary);
+      })
+      .catch(function () {
+        if (seq !== wlSeq) return;
+        document.getElementById("wl-sum-meta").textContent = "加载失败";
+      });
+  }
+
+  // ============ 搜索 ============
+  function renderResults(items, q) {
+    var box = document.getElementById("wl-results");
+    var meta = document.getElementById("wl-meta");
+    if (!items.length) {
+      box.innerHTML = '<div class="wl-empty">没有匹配的标的</div>';
+      meta.textContent = "「" + q + "」无结果";
+      return;
+    }
+    meta.textContent = "「" + q + "」找到 " + items.length + " 个";
+    box.innerHTML = items.map(function (it) {
+      var added = !!it.added;
+      return '<div class="wl-cand' + (added ? " is-added" : "") + '">' +
+        '<span class="c-code">' + esc(it.code) + "</span>" +
+        '<span class="c-name">' + esc(it.name || "--") + "</span>" +
+        '<span class="c-kind ' + (it.kind === "etf" ? "etf" : "") + '">' +
+        (it.kind === "etf" ? "ETF" : "股票") + "</span>" +
+        '<span class="c-act">' +
+        (added
+          ? '<button class="btn ghost" type="button" disabled>已添加</button>'
+          : '<button class="btn" type="button" data-add="' + esc(it.code) +
+            '" data-name="' + esc(it.name) + '" data-kind="' + esc(it.kind) +
+            '">加入自选</button>') +
+        "</span></div>";
+    }).join("");
+  }
+
+  function doSearch(q) {
+    q = (q || "").trim();
+    var box = document.getElementById("wl-results");
+    if (!q) {
+      box.innerHTML = "";
+      document.getElementById("wl-meta").textContent = "输入代码或名称";
+      return;
+    }
+    var seq = ++searchSeq;
+    document.getElementById("wl-meta").textContent = "搜索中…";
+    fetch("/api/watchlist/search?q=" + encodeURIComponent(q) + "&limit=20",
+          { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (seq !== searchSeq) return;
+        if (!d || d.ok === false) {
+          document.getElementById("wl-meta").textContent =
+            "搜索失败：" + ((d && d.message) || (d && d.error) || "");
+          return;
+        }
+        renderResults(d.items || [], q);
+      })
+      .catch(function () {
+        if (seq !== searchSeq) return;
+        document.getElementById("wl-meta").textContent = "搜索失败";
+      });
+  }
+
+  function addToWatchlist(code, name, kind) {
+    return fetch("/api/watchlist/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code, name: name, kind: kind })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (!d || d.ok === false) {
+          document.getElementById("wl-meta").textContent =
+            "加入失败：" + ((d && d.message) || (d && d.error) || "");
+          return null;
+        }
+        // 重新搜一次刷新"已添加"状态 + 重载清单
+        doSearch(document.getElementById("wl-q").value);
+        return loadList();
+      })
+      .catch(function () {
+        document.getElementById("wl-meta").textContent = "加入失败（网络错误）";
+        return null;
+      });
+  }
+
+  function removeFromWatchlist(code, name) {
+    if (!window.confirm("把「" + (name || code) + "」移出自选？\n" +
+                        "它的操作记录也会一起删除。")) return;
+    fetch("/api/watchlist/remove", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code: code })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function () { loadList(); })
+      .catch(function () {});
+  }
+
+  // ============ 事件 ============
+  function bind() {
+    var q = document.getElementById("wl-q");
+    q.addEventListener("input", function () {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () { doSearch(q.value); }, 250);
+    });
+    q.addEventListener("keydown", function (e) {
+      if (e.key === "Enter") { clearTimeout(searchTimer); doSearch(q.value); }
+    });
+    document.getElementById("wl-refresh").addEventListener("click", function () {
+      loadList();
+      if (q.value.trim()) doSearch(q.value);
+    });
+
+    // 候选列表：加入自选（事件委托）
+    document.getElementById("wl-results").addEventListener("click", function (e) {
+      var t = e.target;
+      if (!t || !t.getAttribute) return;
+      var code = t.getAttribute("data-add");
+      if (!code) return;
+      t.disabled = true;
+      addToWatchlist(code, t.getAttribute("data-name"), t.getAttribute("data-kind"));
+    });
+
+    // 清单行：点开侧栏
+    document.getElementById("wl-body").addEventListener("click", function (e) {
+      var tr = e.target;
+      while (tr && tr.tagName !== "TR") tr = tr.parentElement;
+      if (!tr || !tr.getAttribute) return;
+      var code = tr.getAttribute("data-code");
+      if (!code) return;
+      SD.open(code, tr.getAttribute("data-name") || "", [], [], "day", "");
+    });
+    // 右键移出自选（避免占用一列）
+    document.getElementById("wl-body").addEventListener("contextmenu", function (e) {
+      var tr = e.target;
+      while (tr && tr.tagName !== "TR") tr = tr.parentElement;
+      if (!tr || !tr.getAttribute) return;
+      var code = tr.getAttribute("data-code");
+      if (!code) return;
+      e.preventDefault();
+      removeFromWatchlist(code, tr.getAttribute("data-name"));
+    });
+
+    // 自动刷新：抽屉打开时**暂停**（避免表格重排 + dr.pos 与表格不一致）
+    function startRefresh() {
+      if (refreshTimer) return;
+      refreshTimer = setInterval(function () {
+        var d = document.getElementById("drawer");
+        if (d && d.classList.contains("open")) return;
+        if (document.hidden) return;
+        loadList();
+      }, 30000);
+    }
+    startRefresh();
+  }
+
+  document.addEventListener("DOMContentLoaded", function () {
+    SD.mount();
+    SD.init({
+      // 登记/撤销操作后 → 清单要跟着刷新（成本线在抽屉里已自动更新）
+      onOpsRegistered: function () { loadList(); }
+    });
+    bind();
+    loadList();
+    // 0AMV 区间背景（失败就隐藏图例，drawer.js 内部处理）
+    SD.bands.fetch().catch(function () {});
+  });
+})();
+</script>
+</body>
+</html>
