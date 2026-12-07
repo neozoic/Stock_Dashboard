@@ -234,6 +234,8 @@
   }
   .dr-legend .lg-long { background: rgba(246, 70, 93, .32); }
   .dr-legend .lg-short { background: rgba(46, 189, 133, .32); }
+  .dr-legend .lg-zxt1 { background: #2f9fb2; }
+  .dr-legend .lg-zxt2 { background: #d9629f; }
   .drawer-chart { flex: 1; min-height: 0; position: relative; }
   .drawer-foot {
     font-size: var(--t-11); color: var(--ink-3); padding-top: 8px; line-height: 1.7;
@@ -342,6 +344,9 @@
       <label class="dr-chk on"><input type="checkbox" id="dr-i-macd" checked>MACD</label>
       <label class="dr-chk on"><input type="checkbox" id="dr-i-kdj" checked>KDJ</label>
       <label class="dr-chk" id="dr-i-zxt-lbl" title="通达信自定义指标公式「知行趋势线-ZG」的短期趋势线"><input type="checkbox" id="dr-i-zxt">知行趋势线</label>
+      <span class="dr-legend" id="dr-zxt-legend" style="display:none">
+        <i class="lg lg-zxt1"></i>短期趋势线<i class="lg lg-zxt2"></i>多空线
+      </span>
       <span class="dr-legend" title="背景色 = 0AMV 活跃市值的多/空头区间（大盘级信号）">
         <i class="lg lg-long"></i>多头区间<i class="lg lg-short"></i>空头波段
       </span>
@@ -369,6 +374,10 @@
   var COLOR_DOWN = "#2ebd85";
   var COLOR_MUTED = "#8b94a7";
   var COLOR_AXIS = "rgba(255,255,255,.08)";
+  // 知行趋势线两条线的配色（分类色板里的两个色相）。
+  // 红绿是涨跌语义色不能用；琥珀(#b8841c)已被均价/DIF 占；这里用青 + 品红。
+  var ZXT_COLORS = { "知行短期趋势线": "#2f9fb2", "知行多空线": "#d9629f" };
+  var ZXT_FALLBACK = ["#2f9fb2", "#d9629f", "#4a90e2", "#c96a2e", "#b8841c"];
 
   var chart = null;
   var bands = [];       // 0AMV 多/空头区间
@@ -663,12 +672,18 @@
     macd.dif.push(null); macd.dea.push(null); macd.hist.push(null);
     kdj.K.push(null); kdj.D.push(null); kdj.J.push(null);
 
-    // 知行短期趋势线（通达信自定义公式「知行趋势线-ZG」算的，后端已按 bars 末尾对齐）
+    // 知行趋势线（通达信自定义公式「知行趋势线-ZG」算的，后端已按 bars 末尾对齐）
+    // 两根线：知行短期趋势线 / 知行多空线。
     // 末尾同样补 null —— 少了这个会整体错位一格
-    var zxt = null;
-    if (indicator && indicator.values && indicator.values.length) {
-      zxt = indicator.values.slice();
-      zxt.push(null);
+    var zxtLines = [];
+    if (indicator && indicator.lines) {
+      indicator.lines.forEach(function (ln) {
+        if (ln && ln.values && ln.values.length) {
+          var v = ln.values.slice();
+          v.push(null);
+          zxtLines.push({ name: ln.name, values: v });
+        }
+      });
     }
 
     var opt = {
@@ -750,9 +765,10 @@
         }
       },
       legend: {
-        // 知行趋势线是可选的 —— 关掉时不要在图例里留一个空条目
-        data: zxt ? [name, "DIF", "DEA", "K", "D", "J", "知行趋势线"]
-                  : [name, "DIF", "DEA", "K", "D", "J"], top: 0,
+        // 知行趋势线是可选的 —— 关掉时不要在图例里留空条目
+        data: zxtLines.length
+          ? [name, "DIF", "DEA", "K", "D", "J"].concat(zxtLines.map(function (l) { return l.name; }))
+          : [name, "DIF", "DEA", "K", "D", "J"], top: 0,
         itemWidth: 10, itemHeight: 8, itemGap: 10,
         textStyle: { color: COLOR_MUTED, fontSize: 11 }
       },
@@ -892,18 +908,22 @@
         }
       ]
     };
-    // 知行短期趋势线 —— 叠加在主图 K 线上（价格刻度，同一个 y 轴）。
-    // z:5 压在 K 线(z:3)之上。颜色用青色（#2f9fb2）：红绿是涨跌语义色不能用，
-    // 琥珀(#b8841c)已经被均价/DIF 占了。
-    if (zxt) {
+    // 知行趋势线 —— 叠加在主图 K 线上（价格刻度，同一个 y 轴）。
+    // z:5 压在 K 线(z:3)之上。公式在通达信里标的是"主图叠加"，一致。
+    // endLabel 只给第一条（短期趋势线）：两根线末端常常挨得很近，
+    // 两个标签会叠成一团。多空线靠图例区分（index 图有 legend，侧栏有图例条）。
+    zxtLines.forEach(function (ln, i) {
+      var c = ZXT_COLORS[ln.name] || ZXT_FALLBACK[i % ZXT_FALLBACK.length];
       opt.series.push({
-        name: "知行趋势线", type: "line", xAxisIndex: 0, yAxisIndex: 0,
-        data: zxt, symbol: "none", showSymbol: false, z: 5,
-        lineStyle: { width: 1.3, color: "#2f9fb2" },
-        itemStyle: { color: "#2f9fb2" },
-        endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
+        name: ln.name, type: "line", xAxisIndex: 0, yAxisIndex: 0,
+        data: ln.values, symbol: "none", showSymbol: false, z: 5,
+        lineStyle: { width: 1.3, color: c },
+        itemStyle: { color: c },
+        endLabel: {
+          show: i === 0, formatter: "{a}", color: c, fontSize: 10, distance: 2
+        }
       });
-    }
+    });
     chart.setOption(opt, true);
   }
 
@@ -1548,6 +1568,9 @@
   function renderStockChart(d) {
     if (!d || !drChart) return;
     var bars = d.bars || [];
+    // 知行趋势线的图例条：先藏起来，有指标时再显示
+    var zlg0 = document.getElementById("dr-zxt-legend");
+    if (zlg0) zlg0.style.display = "none";
     // 周期以**数据自带的**为准，不读全局 dr.period：
     // 勾选/取消指标时重绘的是 dr.last，如果用户刚切过周期、响应还没回来，
     // dr.period 已经是新周期而 dr.last 还是旧数据 —— 拿日 K 数据按分时模式渲染，
@@ -1717,17 +1740,28 @@
           borderColor: COLOR_UP, borderColor0: COLOR_DOWN
         }
       });
-      // ---- 知行短期趋势线（通达信自定义公式「知行趋势线-ZG」）----
-      // 叠加在主图 K 线上（价格刻度，同一个 y 轴），z:5 压在 K 线(z:3)之上。
-      // 颜色用青色（#2f9fb2）：红绿是涨跌语义色不能用，琥珀(#b8841c)被均价占了。
+      // ---- 知行趋势线（通达信自定义公式「知行趋势线-ZG」）----
+      // 两根线：知行短期趋势线 / 知行多空线。叠加在主图 K 线上（价格刻度，
+      // 同一个 y 轴），z:5 压在 K 线(z:3)之上。公式在通达信里标的是"主图叠加"。
       // 后端已把长度对齐到 bars（末尾对齐），这里直接用。
-      if (d.indicator && d.indicator.values && d.indicator.values.length) {
-        series.push({
-          name: "知行趋势线", type: "line", xAxisIndex: 0, yAxisIndex: 0,
-          data: d.indicator.values, symbol: "none", showSymbol: false, z: 5,
-          lineStyle: { width: 1.3, color: "#2f9fb2" },
-          itemStyle: { color: "#2f9fb2" },
-          endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
+      if (d.indicator && d.indicator.lines) {
+        // 侧栏没有 series 图例 —— 用图例条标出这两根线是什么颜色
+        var zlg = document.getElementById("dr-zxt-legend");
+        if (zlg) zlg.style.display = "";
+        d.indicator.lines.forEach(function (ln, i) {
+          if (!ln || !ln.values || !ln.values.length) return;
+          var c = ZXT_COLORS[ln.name] || ZXT_FALLBACK[i % ZXT_FALLBACK.length];
+          series.push({
+            name: ln.name, type: "line", xAxisIndex: 0, yAxisIndex: 0,
+            data: ln.values, symbol: "none", showSymbol: false, z: 5,
+            lineStyle: { width: 1.3, color: c },
+            itemStyle: { color: c },
+            // endLabel 只给第一条：两根线末端常常挨得很近，两个标签会叠成一团。
+            // 侧栏没有 series 图例，靠下面的图例条区分（index 图有 legend）。
+            endLabel: {
+              show: i === 0, formatter: "{a}", color: c, fontSize: 10, distance: 2
+            }
+          });
         });
       }
       // ---- 0AMV 多/空区间背景色（与大盘概览同一套区间）----

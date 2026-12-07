@@ -405,8 +405,13 @@ _FORMULA_ARG_PATTERN = re.compile(r"^[0-9,.\-]{0,40}$")
 # 知行趋势线-ZG（通达信客户端里的自定义指标公式）
 # ============================================================
 # 走 tdx_client.get_custom_indicator → tq.formula_zb（按名字问客户端公式库）。
-# 公式有三条输出，只有「知行短期趋势线」是数值序列能画：
-#   知行多空线 = DRAWLINE 类画线输出，DLL 恒返 None；OUTPUT2 = 板块标签文本。
+#
+# 公式源码（用户 2026-12-06 提供的公式管理器截图）：
+#     公式名称: 知行趋势线-ZG   公式描述: ZG原味-大哥检测线   画线方法: 主图叠加
+#     知行短期趋势线:EMA(EMA(C,10),10),COLORFFFFFF,LINETHICK1;
+#     知行多空线:(MA(CLOSE,M1)+MA(CLOSE,M2)+MA(CLOSE,M3)+MA(CLOSE,M4))/4;
+#     （另有 DRAWTEXT_FIX 画板块文字 → 就是返回里的 OUTPUT2，不是线）
+# M1~M4 缺省 14/28/57/114 —— **不传参数整条多空线是空的**（DLL 传 0 → MA(C,0) 无效）。
 #
 # 支持的周期（→ 通达信周期）：
 #   day/week/month ✅
@@ -414,47 +419,58 @@ _FORMULA_ARG_PATTERN = re.compile(r"^[0-9,.\-]{0,40}$")
 #                    公式算的是通达信自己的数据，两者对不上
 #   指数年K ❌   —— 年K 是 Python 按自然年聚合的（TDX 没有年周期），公式没有年周期
 _ZHIXING_FORMULA = "知行趋势线-ZG"
-_ZHIXING_LINE = "知行短期趋势线"
+_ZHIXING_LINES = ("知行短期趋势线", "知行多空线")
+_ZHIXING_DEFAULT_ARG = "14,28,57,114"
 _ZHIXING_PERIOD = {"day": "1d", "week": "1w", "month": "1mon"}
 
 
-def _fetch_zhixing(code, period, count, n_bars):
-    """算知行短期趋势线，返回与 bars 等长的数值数组（**末尾对齐**）。
+def _fetch_zhixing(code, period, count, n_bars, formula_arg=None):
+    """算知行趋势线，返回 {线名: 与 bars 等长的数值数组}（**末尾对齐**）。
 
     返回 None = 这个周期不支持 / 调用失败 —— 前端就不画，不报错、不弹提示。
 
     末尾对齐的根据：formula_set_data_info 绑定 (股票, 周期, count) 后，
     公式返回的是绑定窗口的**最后** N 个值，与图表那批K线一一对应
     （实测 250 根 K 线 ↔ 250 个值，末值对得上）。
+
+    多空线前面会有 113 个 None —— 那是 MA(C,114) 的回溯期，不是缺数据。
     """
     tdx_period = _ZHIXING_PERIOD.get(period)
     if not tdx_period or not TDX_OK:
         return None
     try:
         res = tdx_client.get_custom_indicator(
-            _ZHIXING_FORMULA, code, period=tdx_period, count=int(count))
+            _ZHIXING_FORMULA, code, period=tdx_period, count=int(count),
+            formula_arg=formula_arg)
     except Exception as e:
         logger.warning("知行趋势线计算失败 %s %s: %s", code, period, type(e).__name__)
         return None
     if not res:
         return None
-    vals = res.get(_ZHIXING_LINE) or []
-    if not vals:
-        return None
-    # 长度对齐到 bars：多了截尾（取最后 N 根），少了前面补 None
-    if len(vals) > n_bars:
-        vals = vals[-n_bars:]
-    elif len(vals) < n_bars:
-        vals = [None] * (n_bars - len(vals)) + list(vals)
-    return vals
+    out = {}
+    for line in _ZHIXING_LINES:
+        vals = res.get(line) or []
+        if not vals:
+            continue
+        # 长度对齐到 bars：多了截尾（取最后 N 根），少了前面补 None
+        if len(vals) > n_bars:
+            vals = vals[-n_bars:]
+        elif len(vals) < n_bars:
+            vals = [None] * (n_bars - len(vals)) + list(vals)
+        out[line] = vals
+    return out or None
 
 
-def _zhixing_indicator_payload(code, period, count, n_bars):
+def _zhixing_indicator_payload(code, period, count, n_bars, formula_arg=None):
     """给图表接口用的 indicator 字段。拿不到就是 None。"""
-    vals = _fetch_zhixing(code, period, count, n_bars)
-    if not vals:
+    lines = _fetch_zhixing(code, period, count, n_bars, formula_arg=formula_arg)
+    if not lines:
         return None
-    return {"name": _ZHIXING_LINE, "formula": _ZHIXING_FORMULA, "values": vals}
+    return {
+        "formula": _ZHIXING_FORMULA,
+        "arg": formula_arg if formula_arg is not None else _ZHIXING_DEFAULT_ARG,
+        "lines": [{"name": n, "values": v} for n, v in lines.items()],
+    }
 
 
 def _normalize_bars(raw):
@@ -2417,6 +2433,10 @@ class Handler(BaseHTTPRequestHandler):
         code = (qs.get("code", [""])[0] or "").strip().upper()
         period = (qs.get("period", ["day"])[0] or "day").strip().lower()
         want_zhixing = (qs.get("ind", [""])[0] or "").strip().lower() == "zhixing"
+        # 公式参数（M1~M4），不给就用公式的缺省值 14,28,57,114
+        zxt_arg = (qs.get("arg", [""])[0] or "").strip()
+        if zxt_arg and not _FORMULA_ARG_PATTERN.match(zxt_arg):
+            zxt_arg = ""
         if code not in INDEX_CODES:
             self._send_json_response(400, {"ok": False, "code": 400, "error": "invalid_code",
                                            "message": "code 仅支持 %s"
@@ -2490,7 +2510,8 @@ class Handler(BaseHTTPRequestHandler):
             # 注意：末根可能被 _patch_index_tail 用实时源补过，
             # 而公式算的是 TDX 自己那份数据 → 末根可能有极小偏差。
             "indicator": (_zhixing_indicator_payload(
-                code, period, _INDEX_PERIOD_SPEC[period][1], len(out))
+                code, period, _INDEX_PERIOD_SPEC[period][1], len(out),
+                formula_arg=zxt_arg or None)
                 if want_zhixing else None),
         })
 
@@ -2509,6 +2530,10 @@ class Handler(BaseHTTPRequestHandler):
         period = (qs.get("period", ["day"])[0] or "day").strip().lower()
         raw_date = (qs.get("date", [""])[0] or "").strip()
         want_zhixing = (qs.get("ind", [""])[0] or "").strip().lower() == "zhixing"
+        # 公式参数（M1~M4），不给就用公式的缺省值 14,28,57,114
+        zxt_arg = (qs.get("arg", [""])[0] or "").strip()
+        if zxt_arg and not _FORMULA_ARG_PATTERN.match(zxt_arg):
+            zxt_arg = ""
         if not code or not _CODE_PATTERN.match(code):
             self._send_json_response(400, {"ok": False, "code": 400, "error": "invalid_code",
                                            "message": "code 需形如 600519.SH / 000001.SZ"})
@@ -2583,7 +2608,8 @@ class Handler(BaseHTTPRequestHandler):
             # 知行短期趋势线（通达信自定义公式）—— 只有请求了才算，
             # 分时是新浪数据源，公式算不了（见 _ZHIXING_PERIOD 注释）
             "indicator": (_zhixing_indicator_payload(
-                code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars))
+                code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars),
+                formula_arg=zxt_arg or None)
                 if want_zhixing else None),
         })
 

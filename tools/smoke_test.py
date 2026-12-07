@@ -163,26 +163,36 @@ def main() -> int:
     else:
         print("       (跳过：/api/stock/chart 不可用)")
 
-    # 带 ind=zhixing → 指标长度必须与 K 线根数一致（末尾对齐）
+    # 带 ind=zhixing → 指标长度必须与 K 线根数一致（末尾对齐），且是**两根线**
     st, b, ms, _ = http(f"{base}/api/stock/chart?code=600519.SH&period=day&ind=zhixing")
     if st == 200:
         try:
             d = json.loads(b.decode("utf-8", "replace"))
             ind = d.get("indicator") or {}
-            vals = ind.get("values") or []
+            lines = ind.get("lines") or []
             nbars = len(d.get("bars") or [])
-            if not vals:
+            if not lines:
                 # 通达信不可用 / 公式不在客户端里 —— 不算失败，但要看得出来
                 check("个股K线带 ind=zhixing 返回指标", True,
                       "指标为空（通达信不可用或客户端里没这个公式）—— 跳过长度校验")
             else:
-                check("个股K线带 ind=zhixing 返回指标",
-                      ind.get("name") == "知行短期趋势线",
-                      f"name={ind.get('name')}")
+                names = [ln.get("name") for ln in lines]
+                check("个股K线带 ind=zhixing 返回两根线（短期趋势线 + 多空线）",
+                      names == ["知行短期趋势线", "知行多空线"], f"{names}")
                 check("指标长度 == K线根数（末尾对齐）",
-                      len(vals) == nbars, f"指标{len(vals)} vs K线{nbars}")
+                      all(len(ln.get("values") or []) == nbars for ln in lines),
+                      f"K线{nbars} 根")
                 check("指标值都是数字或 null",
-                      all(v is None or isinstance(v, (int, float)) for v in vals), "")
+                      all(v is None or isinstance(v, (int, float))
+                          for ln in lines for v in (ln.get("values") or [])), "")
+                # 多空线必须有非空值 —— 不传公式参数时整条是空的（M1..M4 传 0）
+                dk = [ln for ln in lines if ln.get("name") == "知行多空线"]
+                if dk:
+                    nn = sum(1 for v in dk[0].get("values") or [] if v is not None)
+                    check("多空线有非空值（公式参数已传）", nn > 0,
+                          f"非空 {nn}/{len(dk[0].get('values') or [])}")
+                check("指标带上了公式参数",
+                      ind.get("arg") == "14,28,57,114", f"arg={ind.get('arg')}")
         except Exception as e:
             check("个股K线带 ind=zhixing 返回指标", False, str(e)[:120])
     else:
