@@ -58,6 +58,13 @@
   .wl-cand .c-kind.etf {
     background: rgba(232, 179, 62, .14); color: var(--warn-ink);
   }
+  .wl-cand .c-kind.hk {
+    background: rgba(46, 189, 133, .14); color: var(--down-ink);
+  }
+  .wl-hint {
+    font-size: var(--t-11); color: var(--ink-3);
+    padding: 6px 10px;
+  }
   .wl-cand .c-act { margin-left: auto; flex: none; }
   .wl-cand.is-added .c-act .btn { opacity: .45; cursor: default; }
 
@@ -238,27 +245,33 @@
   }
 
   // ============ 搜索 ============
-  function renderResults(items, q) {
+  var KIND_LABEL = { stock: "股票", etf: "ETF", hk: "港股" };
+
+  function renderResults(items, q, hkReady) {
     var box = document.getElementById("wl-results");
     var meta = document.getElementById("wl-meta");
+    // 港股全量列表还在后台拉（~50 秒）→ 必须说清楚，不能显示"无结果"
+    var hkHint = hkReady === false
+      ? '<div class="wl-hint">港股列表后台加载中（约 50 秒），稍后再搜一次即可搜到港股</div>'
+      : "";
     if (!items.length) {
-      box.innerHTML = '<div class="wl-empty">没有匹配的标的</div>';
+      box.innerHTML = hkHint + '<div class="wl-empty">没有匹配的标的</div>';
       meta.textContent = "「" + q + "」无结果";
       return;
     }
     meta.textContent = "「" + q + "」找到 " + items.length + " 个";
-    box.innerHTML = items.map(function (it) {
+    box.innerHTML = hkHint + items.map(function (it) {
       var added = !!it.added;
+      var kind = it.kind || "stock";
       return '<div class="wl-cand' + (added ? " is-added" : "") + '">' +
         '<span class="c-code">' + esc(it.code) + "</span>" +
         '<span class="c-name">' + esc(it.name || "--") + "</span>" +
-        '<span class="c-kind ' + (it.kind === "etf" ? "etf" : "") + '">' +
-        (it.kind === "etf" ? "ETF" : "股票") + "</span>" +
+        '<span class="c-kind ' + kind + '">' + (KIND_LABEL[kind] || kind) + "</span>" +
         '<span class="c-act">' +
         (added
           ? '<button class="btn ghost" type="button" disabled>已添加</button>'
           : '<button class="btn" type="button" data-add="' + esc(it.code) +
-            '" data-name="' + esc(it.name) + '" data-kind="' + esc(it.kind) +
+            '" data-name="' + esc(it.name) + '" data-kind="' + kind +
             '">加入自选</button>') +
         "</span></div>";
     }).join("");
@@ -284,7 +297,7 @@
             "搜索失败：" + ((d && d.message) || (d && d.error) || "");
           return;
         }
-        renderResults(d.items || [], q);
+        renderResults(d.items || [], q, d.hk_ready);
       })
       .catch(function () {
         if (seq !== searchSeq) return;

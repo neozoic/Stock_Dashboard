@@ -487,6 +487,10 @@
   // ---- 知行趋势线（通达信自定义指标公式「知行趋势线-ZG」）----
   // 分时不支持：分时图的数据源是新浪分钟线（通达信本地 1 分钟缓存停在几个月前），
   // 而公式算的是通达信自己的数据 —— 两份数据对不上，画了就是错的。
+  //
+  // 港股：通达信**支持**港股公式（实测 01810.HK 能算出知行趋势线），
+  // 但它是**按需单只下载**的 —— 票没在客户端打开过，TQ 就返回空。
+  // 所以港股这边开关保持可用，后端算不出来时不画线（不报错）。
   function drZxtEnabled() {
     var el = document.getElementById("dr-i-zxt");
     return !!(el && el.checked) && dr.period !== "minute";
@@ -498,11 +502,14 @@
     var lbl = document.getElementById("dr-i-zxt-lbl");
     if (!el || !lbl) return;
     var ok = dr.period !== "minute";
+    var isHk = /\.HK$/i.test(dr.code || "");
     el.disabled = !ok;
     lbl.classList.toggle("dr-dim", !ok);
-    lbl.title = ok
-      ? "通达信自定义指标公式「知行趋势线-ZG」的短期趋势线"
-      : "分时不支持 —— 分时是新浪分钟线，通达信公式没有分钟数据";
+    lbl.title = !ok
+      ? "分时不支持 —— 分时是新浪分钟线，通达信公式没有分钟数据"
+      : (isHk
+          ? "知行趋势线（港股需先在通达信客户端里打开过该股，行情下载后才有数据）"
+          : "通达信自定义指标公式「知行趋势线-ZG」的短期趋势线");
     if (!ok && el.checked) { el.checked = false; lbl.classList.remove("on"); }
   }
 
@@ -1014,7 +1021,13 @@
         : "KDJ 没打开，K / D 用不上";
     });
     var note = [];
-    if (d.source) note.push(d.source === "sina" ? "数据源：新浪" : "数据源：通达信");
+    if (d.source) {
+      // ⚠️ akshare（港股走这个）以前会落到 else 分支被标成"通达信" —— 港股实际
+      //    拿不到 TQ 数据（按需单只下载），标错会误导排查。
+      var SRC_LABEL = { sina: "数据源：新浪", tdx: "数据源：通达信",
+                        akshare: "数据源：akshare" };
+      note.push(SRC_LABEL[d.source] || ("数据源：" + d.source));
+    }
     if (d.data_date) note.push("截至 " + d.data_date);
     if (d.note) note.push(d.note);
     if (isMin) note.push("分时模式不含 MACD/KDJ");

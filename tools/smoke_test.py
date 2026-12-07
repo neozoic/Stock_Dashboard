@@ -903,6 +903,53 @@ def main() -> int:
 
         s9, b9, _m9, _h9 = wpost("/api/watchlist/remove", {"code": "600519.SH"})
         check("POST remove 返回 200", s9 == 200, f"status={s9}")
+
+        # ---- 港股（2026-12-07 加）----
+        # 代码格式是 **5 位** + .HK（不是 6 位）
+        for bad in ("00700", "hk00700", "00700.US", "700.HK", "00700.HKEX"):
+            sx, bx, _mx, _hx = wpost("/api/watchlist/add", {"code": bad})
+            check(f"非法港股代码 {bad} -> 400",
+                  sx == 400 and json.loads(bx.decode()).get("error") == "invalid_code",
+                  f"status={sx}")
+        sh, bh, _mh, _hh = wpost("/api/watchlist/add",
+                                 {"code": "00700.HK", "name": "腾讯控股", "kind": "hk"})
+        check("港股 add 返回 200 且 kind=hk",
+              sh == 200 and json.loads(bh.decode()).get("item", {}).get("kind") == "hk",
+              f"status={sh}")
+        sh2, bh2, _mh2, _hh2 = wpost("/api/watchlist/add",
+                                     {"code": "00700.HK", "kind": "bogus"})
+        check("非法 kind -> 400", sh2 == 400, f"status={sh2}")
+
+        # 港股搜索：按代码精确匹配要排最前（不能被含 "00700" 的 A 股埋掉）
+        st, b, _m, _h = http(f"{base}/api/watchlist/search?q=00700", timeout=40)
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            first = (d.get("items") or [{}])[0]
+            check("搜 00700 时港股排第一",
+                  first.get("code") == "00700.HK", f"first={first.get('code')}")
+            check("搜索响应带 hk_ready 字段", "hk_ready" in d, "")
+
+        # 港股 K 线走 akshare（TDX 按需单只下载，不可依赖）
+        st, b, _m, _h = http(f"{base}/api/stock/chart?code=00700.HK&period=day", timeout=90)
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            bars = d.get("bars") or []
+            check("港股日K 有数据且 source=akshare",
+                  len(bars) > 0 and d.get("source") == "akshare",
+                  f"bars={len(bars)} source={d.get('source')}")
+        else:
+            check("港股日K 有数据且 source=akshare", False, f"status={st}")
+
+        # 港股现价走新浪（不能依赖 TQ 快照）
+        st, b, _m, _h = http(f"{base}/api/watchlist")
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            hk = [x for x in d.get("items") or [] if x.get("code") == "00700.HK"]
+            check("港股有现价（新浪）",
+                  bool(hk) and hk[0].get("price") is not None,
+                  f"price={hk[0].get('price') if hk else '-'}")
+
+        wpost("/api/watchlist/remove", {"code": "00700.HK"})
     except _SkipGroup:
         pass
     finally:

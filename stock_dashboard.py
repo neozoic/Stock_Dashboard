@@ -398,7 +398,9 @@ INDUSTRY_PREFIXES = ("881",)
 # /api/minute 与 /api/indicator 的参数白名单/校验
 MINUTE_PERIODS = ("1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mon")
 INDICATOR_FORMULAS = ("MA", "KDJ", "MACD", "BOLL", "VOL", "RSI", "WR", "DMA", "ASI")
-_CODE_PATTERN = re.compile(r"^[0-9A-Za-z]{4,10}\.(SH|SZ|BJ)$")
+# 代码格式：A 股/ETF 6 位 + SH/SZ/BJ；港股 **5 位** + .HK
+# （港股格式是实测确认的：TQ 认 00700.HK，而 00700.HKEX / 000700.HK 都不认）
+_CODE_PATTERN = re.compile(r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK)$")
 _FORMULA_ARG_PATTERN = re.compile(r"^[0-9,.\-]{0,40}$")
 
 # ============================================================
@@ -974,6 +976,57 @@ def _fetch_stock_daily_sina(code, count=250, adjust="qfq"):
                 })
     except Exception as e:
         logger.warning("新浪日线拉取失败(%s): %s", code, type(e).__name__)
+        return []
+    if bars:
+        with _STOCK_MINUTE_LOCK:
+            _STOCK_DAILY_CACHE[cache_key] = {"ts": now, "bars": bars}
+    return bars
+
+
+def _is_hk(code):
+    return (code or "").strip().upper().endswith(".HK")
+
+
+def _fetch_hk_daily(code, count=250):
+    """港股日线（akshare `stock_hk_daily`）。
+
+    为什么不用 TDX：通达信**支持**港股（代码 `00700.HK` 实测过格式校验、
+    快照和知行趋势线都能算），但它是**按需单只下载**的 ——
+    数据落在 `T0002/ds_cache/31#<代码>.~~~day`，整个目录只有用户在客户端里
+    打开过的那几只。没打开过的票 TQ 返回 0 根 K 线。
+    而且刚下载的票**只有当天 1 根**，不够画图。
+    → K 线走 akshare（全历史，3-4 秒）；TQ 只用来算知行趋势线（有数据时）。
+
+    返回 bars（date/open/high/low/close/volume/amount），失败返回 []。
+    """
+    if not AK_OK:
+        return []
+    sym = (code or "").split(".")[0].strip()
+    if not (len(sym) == 5 and sym.isdigit()):
+        return []
+    now = time.time()
+    cache_key = (code, int(count), "qfq")
+    with _STOCK_MINUTE_LOCK:
+        hit = _STOCK_DAILY_CACHE.get(cache_key)
+        if hit and now - hit["ts"] < _STOCK_DAILY_TTL:
+            return hit["bars"]
+    bars = []
+    try:
+        df = _call_akshare_silent(ak.stock_hk_daily, symbol=sym, adjust="qfq")
+        if df is not None and len(df):
+            for _, row in df.iterrows():
+                bars.append({
+                    "date": str(row.get("date"))[:10],
+                    "open": _fnum(row.get("open")),
+                    "high": _fnum(row.get("high")),
+                    "low": _fnum(row.get("low")),
+                    "close": _fnum(row.get("close")),
+                    "volume": _fnum(row.get("volume")),
+                    "amount": _fnum(row.get("amount")),
+                })
+            bars = bars[-int(count):]
+    except Exception as e:
+        logger.warning("港股日线拉取失败(%s): %s", code, type(e).__name__)
         return []
     if bars:
         with _STOCK_MINUTE_LOCK:
@@ -2617,21 +2670,35 @@ class Handler(BaseHTTPRequestHandler):
 
         if period in ("day", "week", "month"):
             count = _STOCK_CHART_COUNT[period]
-            if TDX_OK:
-                try:
-                    raw = tdx_client.get_minute_bars(
-                        [code], period=_STOCK_CHART_TDX_PERIOD[period], count=count)
-                except Exception as e:
-                    logger.warning("个股 %s %s K线异常: %s", code, period, type(e).__name__)
-                    raw = None
-                if raw:
-                    bars = _normalize_bars((raw or {}).get(code) or {})
-            if not bars:
-                # 通达信本地没有这只票（从没被客户端下载过）→ 新浪日线兜底
-                bars = _fetch_stock_daily_sina(code, count)
-                source = "sina"
+            if _is_hk(code):
+                # 港股：TDX 是按需单只下载的（见 _fetch_hk_daily 的注释），
+                # 没在客户端打开过就是 0 根、打开过也只有当天 1 根 → 直接走 akshare
+                day_bars = _fetch_hk_daily(code, _STOCK_CHART_COUNT["day"])
+                if period == "day":
+                    bars = day_bars[-count:]
+                elif day_bars:
+                    bars = _aggregate_by_period(day_bars, period)
+                source = "akshare"
                 if bars:
-                    note = "通达信本地无该股数据，已改用新浪日线"
+                    note = "港股数据源：akshare"
+                else:
+                    note = "港股日线获取失败（akshare 接口不通或该股无数据）"
+            else:
+                if TDX_OK:
+                    try:
+                        raw = tdx_client.get_minute_bars(
+                            [code], period=_STOCK_CHART_TDX_PERIOD[period], count=count)
+                    except Exception as e:
+                        logger.warning("个股 %s %s K线异常: %s", code, period, type(e).__name__)
+                        raw = None
+                    if raw:
+                        bars = _normalize_bars((raw or {}).get(code) or {})
+                if not bars:
+                    # 通达信本地没有这只票（从没被客户端下载过）→ 新浪日线兜底
+                    bars = _fetch_stock_daily_sina(code, count)
+                    source = "sina"
+                    if bars:
+                        note = "通达信本地无该股数据，已改用新浪日线"
             prev_close = bars[-2]["close"] if len(bars) >= 2 else None
         else:
             all_min = _fetch_stock_minute_sina(code)
@@ -3018,7 +3085,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = 20
         try:
             import watchlist_search as wsearch
-            items = wsearch.search(q, limit=limit)
+            items, hk_ready = wsearch.search(q, limit=limit)
         except Exception as e:
             logger.warning("自选搜索失败: %s", type(e).__name__)
             self._send_json_response(500, {
@@ -3033,7 +3100,10 @@ class Handler(BaseHTTPRequestHandler):
             have = set()
         for it in items:
             it["added"] = it["code"] in have
-        self._send_json_response(200, {"ok": True, "q": q, "items": items})
+        # hk_ready=False → 港股全量列表还在后台拉（49 秒），前端要提示"加载中"
+        # 而不是显示"无结果"
+        self._send_json_response(200, {"ok": True, "q": q, "items": items,
+                                       "hk_ready": hk_ready})
 
     def _serve_watchlist_position(self):
         """GET /api/watchlist/position?code= — 单只标的的持仓与操作记录
@@ -3562,6 +3632,18 @@ def main(port=None, fetch_interval=180):
     oamv_thread = None
     if OAMV_OK:
         oamv_thread = make_thread(oamv_push.loop, 20, stop_event)
+
+    # 港股全量列表（2807 只）拉一次要 **49 秒** —— 放后台线程预热，
+    # 缓存落盘到 logs/hk_list.json（TTL 24h）。这样用户搜港股时已经就绪，
+    # 看板重启也不用重拉。失败只记日志，不影响启动。
+    try:
+        import watchlist_search as _wsearch
+        if _wsearch.warm_hk_list_async():
+            print("  港股列表: [..] 后台预热中（约 50 秒，落盘 logs/hk_list.json）", flush=True)
+        else:
+            print("  港股列表: [OK] 已有缓存", flush=True)
+    except Exception as e:
+        logger.warning("港股列表预热启动失败: %s", type(e).__name__)
 
     # 立即拉一次（独立线程）
     def initial_fetch():
