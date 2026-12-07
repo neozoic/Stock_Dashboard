@@ -3085,8 +3085,26 @@ class Handler(BaseHTTPRequestHandler):
             "message": getattr(e, "message", str(e))[:200],
         })
 
+    def _wl_market_opened(self):
+        """今天开盘了吗 —— 决定「当日涨幅」是不是**延迟**的。
+
+        False → 行情还是上一交易日的收盘，涨幅其实是**上一交易日**的，
+        前端要在涨幅右上角标「延」。
+        """
+        try:
+            import alert_monitor
+            now = bj_now_naive()
+            if not alert_monitor.is_trading_day(now):
+                return False
+        except Exception:
+            now = bj_now_naive()
+            if now.weekday() > 4:          # 日历不可用时降级为只判周末
+                return False
+        # A 股 9:30 开盘；港股也是 9:30（北京时间）。开盘前行情仍是昨收。
+        return (now.hour, now.minute) >= (9, 30)
+
     def _serve_watchlist(self):
-        """GET /api/watchlist — 自选清单 + 现价 + 盈亏"""
+        """GET /api/watchlist — 自选清单 + 现价 + 盈亏 + 当日涨幅"""
         try:
             import watchlist_store as ws
             import watchlist_search as wsearch
@@ -3097,6 +3115,7 @@ class Handler(BaseHTTPRequestHandler):
         items = data.get("items") or []
         codes = [it.get("code") for it in items if it.get("code")]
         q = wsearch.quotes(codes)
+        opened = self._wl_market_opened()
         out = []
         total_pnl = 0.0
         holding = 0
@@ -3106,18 +3125,29 @@ class Handler(BaseHTTPRequestHandler):
             cost = it.get("cost") or 0.0
             quote = q.get(it.get("code")) or {}
             price = quote.get("price")
+            pre = quote.get("pre_close")
             pnl, pnl_pct = ws.pnl_of(price, cost, qty)
             if pnl is not None:
                 total_pnl += pnl
             if qty > 0:
                 holding += 1
+            # 当日涨幅 = (现价 - 昨收) / 昨收
+            chg = None
+            if price is not None and pre:
+                try:
+                    chg = round((float(price) / float(pre) - 1) * 100, 2)
+                except (TypeError, ValueError, ZeroDivisionError):
+                    chg = None
             out.append({
                 "code": it.get("code"), "name": it.get("name") or "",
                 "kind": it.get("kind") or "stock",
                 "added_at": it.get("added_at"),
                 "qty": qty, "cost": cost,
                 "price": price,
-                "pre_close": quote.get("pre_close"),
+                "pre_close": pre,
+                "change_pct": chg,
+                # 未开盘 → 行情还是上一交易日的，涨幅是上一交易日的（前端标「延」）
+                "change_delayed": (not opened) if chg is not None else None,
                 "pnl": pnl, "pnl_pct": pnl_pct,
                 "ops_count": len(it.get("ops") or []),
                 # 「提醒」列后续再做（用户 2026-12-07 定的），先给占位
@@ -3126,6 +3156,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json_response(200, {
             "ok": True,
             "updated_at": data.get("updated_at"),
+            "market_opened": opened,
             "items": out,
             "summary": {"count": len(out), "holding": holding,
                         "total_pnl": round(total_pnl, 2)},

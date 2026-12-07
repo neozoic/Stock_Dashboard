@@ -110,6 +110,27 @@
     color: var(--warn-ink); background: var(--warn-wash);
     border-color: var(--warn-line);
   }
+  /* ---------- 当日涨幅 + 「延」标记 ----------
+     「延」= 今天还没开盘，这个涨幅其实是**上一交易日**的。
+     挂在涨幅数字的右上角（与市场标记同一套绝对定位手法）。 */
+  .wl-chg { position: relative; padding-right: 20px; }
+  .wl-chg .dly {
+    position: absolute; top: 1px; right: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 15px; height: 15px; padding: 0 3px;
+    border-radius: 4px;
+    font-size: 9px; font-weight: 700; line-height: 1;
+    color: var(--ink-3); background: rgba(255, 255, 255, .07);
+    border: 1px solid var(--line-2);
+  }
+  /* 代码列默认隐藏（用户 2026-12-07 定的），用开关展开 */
+  .wl-hide-code .wl-code { display: none; }
+  .wl-toggle {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: var(--t-11); color: var(--ink-3); cursor: pointer;
+    user-select: none; margin-left: 12px; font-weight: 400;
+  }
+  .wl-toggle input { accent-color: var(--info); cursor: pointer; }
   .wl-remind { color: var(--ink-4); text-align: center; }
   /* 盈亏涨跌色 —— 用 common.css 的 .pos / .neg 语义色 */
   .wl-table td.pos { color: var(--up-ink); }
@@ -157,7 +178,11 @@
 
   <div class="sec-title">自选清单</div>
   <div class="card">
-    <h2>自选汇总 <span class="meta" id="wl-sum-meta">加载中…</span></h2>
+    <h2>自选汇总 <span class="meta" id="wl-sum-meta">加载中…</span>
+      <label class="wl-toggle" title="展开显示标的代码列">
+        <input type="checkbox" id="wl-show-code">显示代码
+      </label>
+    </h2>
     <div class="ov-stats" id="wl-stats"></div>
     <div id="wl-body"></div>
   </div>
@@ -178,6 +203,10 @@
   var searchTimer = null;
   var refreshTimer = null;
   var lastItems = [];
+  var lastSummary = null;
+  // 「标的代码」列默认隐藏（用户 2026-12-07 定的），开关状态存 localStorage
+  var showCode = false;
+  try { showCode = localStorage.getItem("wl_show_code") === "1"; } catch (e) {}
 
   // ============ 格式化 ============
   function fmtNum(v, digits) {
@@ -227,10 +256,17 @@
           (kind === "hk" ? "港股" : "ETF") + '">' +
           (kind === "hk" ? "港" : "E") + "</span>"
         : "";
+      // 当日涨幅：盘中=实时、盘后=当日收盘；**未开盘时其实是上一交易日的**，
+      // 后端给 change_delayed=true，这里在右上角标「延」区分。
+      var chgCls = clsFor(it.change_pct);
+      var dly = it.change_delayed
+        ? '<span class="dly" title="今天还没开盘 —— 这是上一交易日的涨幅">延</span>'
+        : "";
       // 「提醒」列：功能后续补充（用户 2026-12-07 定的），先给占位。
       // ⚠️ 不要留空 <td> —— 列宽会塌，看着像渲染坏了。
       return '<tr data-code="' + esc(it.code) + '" data-name="' + esc(it.name) + '">' +
         '<td class="wl-name">' + esc(it.name || "--") + badge + "</td>" +
+        '<td class="num wl-chg ' + chgCls + '">' + fmtPct(it.change_pct) + dly + "</td>" +
         '<td class="wl-code">' + esc(it.code) + "</td>" +
         '<td class="num ' + pnlCls + '">' + fmtMoney(it.pnl) + "</td>" +
         '<td class="num ' + pctCls + '">' + fmtPct(it.pnl_pct) + "</td>" +
@@ -240,8 +276,12 @@
         '<td class="wl-remind" title="提醒功能后续支持">—</td>' +
         "</tr>";
     });
-    box.innerHTML = '<table class="wl-table"><thead><tr>' +
-      "<th>标的名称</th><th>标的代码</th>" +
+    box.innerHTML = '<table class="wl-table' + (showCode ? "" : " wl-hide-code") +
+      '"><thead><tr>' +
+      "<th>标的名称</th>" +
+      '<th class="num" title="盘中=实时 / 盘后=当日收盘 / 未开盘=上一交易日（标「延」）">当日涨幅</th>' +
+      // ⚠️ th 也要带 wl-code —— 否则 .wl-hide-code 只隐藏 td，表头还在
+      '<th class="wl-code">标的代码</th>' +
       '<th class="num">盈亏</th><th class="num">盈亏比</th>' +
       '<th class="num">现价</th><th class="num">成本</th>' +
       '<th class="num">数量</th><th class="wl-remind">提醒</th>' +
@@ -270,7 +310,8 @@
           return;
         }
         lastItems = d.items || [];
-        renderList(lastItems, d.summary);
+        lastSummary = d.summary || null;
+        renderList(lastItems, lastSummary);
       })
       .catch(function () {
         if (seq !== wlSeq) return;
@@ -389,6 +430,18 @@
       loadList();
       if (q.value.trim()) doSearch(q.value);
     });
+
+    // 「标的代码」列开关（默认隐藏，状态存 localStorage）
+    var sc = document.getElementById("wl-show-code");
+    if (sc) {
+      sc.checked = showCode;
+      sc.addEventListener("change", function () {
+        showCode = !!sc.checked;
+        try { localStorage.setItem("wl_show_code", showCode ? "1" : "0"); } catch (e) {}
+        // 只改列显隐，不必重新取数 —— 用缓存的清单重画
+        renderList(lastItems, lastSummary);
+      });
+    }
 
     // 候选列表：加入自选（事件委托）
     document.getElementById("wl-results").addEventListener("click", function (e) {

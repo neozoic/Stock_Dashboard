@@ -949,6 +949,39 @@ def main() -> int:
                   bool(hk) and hk[0].get("price") is not None,
                   f"price={hk[0].get('price') if hk else '-'}")
 
+        # ---- 当日涨幅 + 延迟标记（2026-12-07 加）----
+        st, b, _m, _h = http(f"{base}/api/watchlist")
+        if st == 200:
+            d = json.loads(b.decode("utf-8", "replace"))
+            check("响应带 market_opened 字段",
+                  isinstance(d.get("market_opened"), bool),
+                  f"market_opened={d.get('market_opened')}")
+            items = d.get("items") or []
+            if items:
+                it0 = items[0]
+                check("标的带 change_pct / change_delayed 字段",
+                      "change_pct" in it0 and "change_delayed" in it0,
+                      f"chg={it0.get('change_pct')} delayed={it0.get('change_delayed')}")
+                # 涨幅口径：(现价 - 昨收) / 昨收
+                p, pre, chg = it0.get("price"), it0.get("pre_close"), it0.get("change_pct")
+                if p and pre and chg is not None:
+                    want = round((p / pre - 1) * 100, 2)
+                    check("涨幅口径正确（(现价-昨收)/昨收）",
+                          abs(want - chg) < 0.02, f"算={want} 接口={chg}")
+                # 延迟标记必须与 market_opened 一致
+                check("change_delayed 与 market_opened 相反",
+                      all((x.get("change_delayed") is False) == bool(d.get("market_opened"))
+                          for x in items if x.get("change_pct") is not None),
+                      f"market_opened={d.get('market_opened')}")
+        # 页面：默认隐藏代码列 + 有当日涨幅列
+        st, b, _m, _h = http(f"{base}/watch")
+        if st == 200:
+            wh = b.decode("utf-8", "replace")
+            check("watch.html 含「当日涨幅」列", "当日涨幅" in wh, "")
+            check("watch.html 含代码列开关", 'id="wl-show-code"' in wh, "")
+            check("watch.html 默认隐藏代码列（wl-hide-code）",
+                  "wl-hide-code" in wh and 'showCode = false' in wh, "")
+
         # ⚠️ 港股知行趋势线必须走**本地算**（TQ 港股按需单只下载，通常只有 1 根，
         #    补齐后是 249 个 None + 1 个点，线是 symbol:none 不画点 → 图上看不见）。
         #    这条断言防的是"退回 TQ 路径"导致港股指标线又消失。
