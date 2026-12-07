@@ -1102,7 +1102,7 @@ def _jsonable(obj):
 def get_formula_indicator(formula_name: str, formula_arg: str = "",
                           stock_code: Optional[str] = None,
                           period: str = "1d", count: int = 120,
-                          xsflag: int = 0) -> Optional[Dict]:
+                          xsflag: int = 2) -> Optional[Dict]:
     """
     计算内置公式指标（tq.formula_zb 封装，走 _call_with_timeout）。
 
@@ -1111,6 +1111,9 @@ def get_formula_indicator(formula_name: str, formula_arg: str = "",
         formula_arg: 公式参数，如 '9,3,3'
         stock_code: 非空时先调 formula_set_data_info 绑定数据上下文（best-effort）
         period/count: 绑定数据上下文用的周期与条数
+        xsflag: **输出小数位数**（0/1/2/3，-1=客户端默认）。
+            ⚠️ 原来默认是 0 → 值被取整，低价股的指标会变成台阶。
+            跟 get_custom_indicator 一样改成 2（通达信客户端默认数据精度）。
 
     Returns:
         None: 失败/超时/TDX 未就绪
@@ -1190,7 +1193,8 @@ def _to_float_or_none(v):
 
 def get_custom_indicator(formula_name: str, stock_code: str, period: str = "1d",
                          count: int = 250, dividend_type: int = 1,
-                         formula_arg: str = None, timeout: float = 30.0) -> Optional[Dict]:
+                         formula_arg: str = None, xsflag: int = 2,
+                         timeout: float = 30.0) -> Optional[Dict]:
     """计算客户端里的自定义指标公式。
 
     Args:
@@ -1202,6 +1206,11 @@ def get_custom_indicator(formula_name: str, stock_code: str, period: str = "1d",
         dividend_type:  复权方式（1=前复权），必须跟图表口径一致，否则除权日会错位
         formula_arg:    公式参数（如 '14,28,57,114'）；None = 用白名单里的缺省值。
                         **不传参数公式可能整条输出空**（见 CUSTOM_INDICATOR_FORMULAS 注释）
+        xsflag:         **输出小数位数**（0/1/2/3，-1=客户端默认）。
+                        ⚠️ **必须给 2**：xsflag=0 会把值取整 —— 低价股（如 8 元的英力特）
+                        的 EMA 每天只变 0.0x，取整后连续多根同值，线画出来是台阶，
+                        看着像"平行折线"（2026-12-06 用户报出来的）。
+                        通达信客户端默认数据精度也是 2 位。
         timeout:        单次 TQ 调用超时（秒）
 
     Returns:
@@ -1226,7 +1235,7 @@ def get_custom_indicator(formula_name: str, stock_code: str, period: str = "1d",
     )
     raw = _call_with_timeout(
         tq.formula_zb,
-        formula_name=name, formula_arg=arg, xsflag=0,
+        formula_name=name, formula_arg=arg, xsflag=int(xsflag),
         timeout=timeout, default=None, label=f"formula_zb({name})",
     )
     if raw is None:
