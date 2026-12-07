@@ -258,6 +258,22 @@ def main() -> int:
     else:
         print("  涨跌幅      : %s" % oamv_push._fmt_pct(chg))
 
+    # 收盘推送实际优先用**日线**（fde 只到 14:58:59，不是真实收盘），
+    # 所以这里必须把日线口径也打出来 —— 否则上面的分时涨跌幅会被误当成
+    # "收盘推送会发的那个数"。
+    today = oamv_push.resolve_today_close() if oamv_push._after_close() else None
+    if today and prev:
+        dchg = oamv_push.compute_change_pct(today["value"], prev["value"])
+        print("  今日收盘    : %s  @%s  (来源 %s)  涨跌幅 %s" % (
+            oamv_push._fmt_num(today["value"]),
+            oamv_push._date_text(today["date"]), today["source"],
+            oamv_push._fmt_pct(dchg)))
+        print("                 ↑ 收盘推送优先用这个（真实收盘）")
+    elif oamv_push._after_close():
+        print("  今日收盘    : **日线里还没有今天那根** —— 收盘推送会退到分时")
+    else:
+        print("  今日收盘    : （未收盘，日线的今天那根是实时值，不当作收盘价）")
+
     if not args.push:
         print("\n  （没加 --push，所以没有真的发消息）")
         return 0
