@@ -690,13 +690,13 @@ def main() -> int:
                 source="指南针 0AMV 日线（day.vdat）")
             _t, _sub, _f, _up = _cap.get("market", ("", None, [], None))
             _labels = [x[0] for x in _f]
-            check("0AMV 行情卡已精简（4 字段、无副标题）",
-                  len(_f) == 4 and not _sub
-                  and "数据日期" not in _labels and "数据来源" not in _labels,
+            check("0AMV 行情卡只剩涨跌幅（无副标题、无其他字段）",
+                  _labels == ["涨跌幅"] and not _sub,
                   f"字段={_labels} 副标题={_sub!r}")
-            check("0AMV 行情卡仍带当前值/涨跌幅/前收/数据时点",
-                  _labels == ["当前值", "涨跌幅", "前收", "数据时点"],
-                  f"字段={_labels}")
+            check("0AMV 行情卡涨跌幅格式正确",
+                  bool(_f) and _f[0][1].endswith("%")
+                  and (_f[0][1].startswith("+") or _f[0][1].startswith("-")),
+                  f"值={_f[0][1] if _f else None}")
 
             oamv_push._push_failure("分时数据不是今天的（是 2026-12-04）")
             _t2, _lines, _lv = _cap.get("system", ("", [], ""))

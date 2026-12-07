@@ -373,10 +373,13 @@ def _date_text(d):
 def _push_market_card(title, snap, prev, level_ok=True, source=None):
     """推一张行情卡片。返回 True=推送成功入队
 
-    2026-12-07 精简：只留**当前值 / 涨跌幅 / 前收 / 数据时点**。
-    去掉副标题、数据日期、数据来源 —— 数据来源改由 `push_*()` 记进
-    `state["last_pushed"]["source"]` 和 `/api/oamv/push-status`，
-    排查时查得到，不用天天摆在卡片上。
+    2026-12-07 精简（第二次）：**只留涨跌幅**。
+    当前值 / 前收 / 数据时点 / 数据日期 / 数据来源 / 副标题全部不上卡 ——
+    涨跌幅是这条推送唯一要人看的东西，其余都能在看板和
+    `/api/oamv/push-status` 查到。
+
+    ⚠️ 别为了"信息完整"把字段加回来：这条一天只推两次，
+    用户要的是一眼扫到涨跌，不是读一张表。
     """
     import feishu_push
 
@@ -385,12 +388,7 @@ def _push_market_card(title, snap, prev, level_ok=True, source=None):
     chg = compute_change_pct(value, prev_value)
     if chg is None:
         return False
-    fields = [
-        ("当前值", _fmt_num(value)),
-        ("涨跌幅", _fmt_pct(chg)),
-        ("前收", _fmt_num(prev_value)),
-        ("数据时点", snap.get("last_time_text") or "-"),
-    ]
+    fields = [("涨跌幅", _fmt_pct(chg))]
     return bool(feishu_push.notify_market(
         title, "", fields, up=(chg >= 0)))
 
