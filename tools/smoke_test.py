@@ -135,7 +135,10 @@ def main() -> int:
     print("\n[6] API 契约")
     for path, keys in [
         ("/api/trend", ("timestamps", "market", "names", "market_net")),
-        ("/api/alerts", ("enabled", "subscribed_size", "events_received")),
+        # ⚠️ 只断言 enabled：subscribed_size / events_received 仅在异动监控
+        #    **运行时**才存在。ALERT_MONITOR_ENABLED=0 暂停后 /api/alerts
+        #    只回 {enabled:false, reason}（第 7 组会专门验这个状态）。
+        ("/api/alerts", ("enabled",)),
         ("/api/history", None),
         ("/api/select/summary", ("ok", "method_count", "stock_count", "methods", "by_stock")),
     ]:
@@ -231,10 +234,19 @@ def main() -> int:
     st, b, ms, _ = http(f"{base}/api/alerts")
     if st == 200:
         d = json.loads(b.decode("utf-8", "replace"))
-        check("订阅数 > 0（实时订阅已建立）", d.get("subscribed_size", 0) > 0,
-              f"subscribed_size={d.get('subscribed_size')}")
-        check("events_received 字段存在且非负", d.get("events_received", -1) >= 0,
-              f"events_received={d.get('events_received')}")
+        if d.get("enabled"):
+            check("订阅数 > 0（实时订阅已建立）", d.get("subscribed_size", 0) > 0,
+                  f"subscribed_size={d.get('subscribed_size')}")
+            check("events_received 字段存在且非负", d.get("events_received", -1) >= 0,
+                  f"events_received={d.get('events_received')}")
+        else:
+            # ALERT_MONITOR_ENABLED=0（2026-12-07 暂停）时监控不启动，
+            # /api/alerts 只回 {enabled:false, reason} —— 这不是回归，
+            # 但要确认它**明确报了 disabled**，而不是字段缺失。
+            check("异动监控已暂停（enabled=false 且带 reason）",
+                  d.get("enabled") is False and bool(d.get("reason")),
+                  f"reason={d.get('reason')}")
+            print("       (异动监控已暂停，跳过订阅数/事件数断言)")
 
     # ---------- 8. keepalive 状态文件 ----------
     print("\n[8] keepalive 状态文件")

@@ -204,6 +204,11 @@ except Exception as e:
     logger.warning("alert_monitor 加载失败: %s", e)
     ALERT_OK = False
 
+# 2026-12-07：异动监控**总开关**。设 ALERT_MONITOR_ENABLED=0 时整个监控不启动
+# —— 不订阅、不扫描、不推飞书告警卡、不回推通达信策略信号窗口。
+# 恢复只需把 .env 里那行改成 1（或删掉），不用动代码。
+_ALERT_MONITOR_ENABLED = os.environ.get("ALERT_MONITOR_ENABLED", "1").strip() != "0"
+
 # === 0AMV 活跃市值定时推送（14:45 实时 / 15:15 收盘）===
 try:
     import oamv_push
@@ -3702,7 +3707,10 @@ def main(port=None, fetch_interval=180):
 
     # 启动实时异动监测（如果有 alert_monitor）
     global _alert_monitor_inst
-    if ALERT_OK and TDX_OK:
+    if ALERT_OK and TDX_OK and not _ALERT_MONITOR_ENABLED:
+        print("  实时异动监测: [SKIP] ALERT_MONITOR_ENABLED=0，已暂停"
+              "（不检测 / 不推飞书 / 不回推通达信）", flush=True)
+    elif ALERT_OK and TDX_OK:
         try:
             # 复用看板的 tqcenter 实例，避免重复 init 占槽位
             # 注意：如果 tdx_client 还没 init，alert_monitor 也会失败 — 后台会持续报错
