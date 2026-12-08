@@ -543,6 +543,19 @@ def test_engine():
     import remind_state as S
     import watchlist_store as W
 
+    # ---- 场外基金（.OT）必须被排除在 TQ 取数之外 ----
+    # TQ 的 get_more_info 认不了 .OT（DLL 报 "codestr error:005561.OT"），
+    # 且场外基金没有盘中价格 → 所有规则都不评估。
+    check("_is_fund 认 .OT 后缀", E._is_fund("005561.OT") is True)
+    check("_is_fund 认裸 6 位", E._is_fund("005561") is True)
+    check("_is_fund 不误判 A股/港股",
+          E._is_fund("600519.SH") is False and E._is_fund("00700.HK") is False)
+    _fctx = {"quote": None, "day": None, "week": None}
+    check("场外基金 gain_sum 不评估（None）",
+          E._det_gain_sum(_fctx)[0] is None)
+    check("场外基金 kdj_j 不评估（None）",
+          E._det_kdj_j(_fctx)[0] is None)
+
     tmp = tempfile.mkdtemp(prefix="remind_engine_")
     wl = os.path.join(tmp, "watchlist.json")
     st_path = os.path.join(tmp, "state.json")
