@@ -58,6 +58,13 @@ def _bj_today():
     return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
 
 
+def _days_ago(n):
+    """n 天前的北京时间日期（YYYY-MM-DD）"""
+    from datetime import datetime, timezone, timedelta
+    now = datetime.now(timezone(timedelta(hours=8)))
+    return (now - timedelta(days=n)).strftime("%Y-%m-%d")
+
+
 def http(url, timeout=20, headers=None, method="GET", data=None):
     """返回 (status, body_str, elapsed_ms)；异常时 status=None"""
     req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
@@ -176,10 +183,46 @@ def main() -> int:
             d = json.loads(b.decode("utf-8", "replace"))
             check("个股K线不带 ind 参数时不返回指标",
                   d.get("indicator") is None, f"indicator={type(d.get('indicator')).__name__}")
+            # 2026-12-08：TDX 本地日线可能停在上一交易日 → 必须用新浪补尾。
+            # 断言末根日期**不早于**"上一个已收盘交易日"（宽松但能挡住
+            # "完全没补尾"这种回归 —— 那会让末根停在很久以前）。
+            _bars = d.get("bars") or []
+            if _bars:
+                _last = _bars[-1].get("date")
+                check("个股K线末根不早于最近 5 个自然日（补尾生效）",
+                      _last >= _days_ago(5), f"末根={_last}")
+                # 周期粒度不能被日线污染（周K 不能出现连续几天两根）
+                _dates = [x.get("date") for x in _bars]
+                check("K线日期不重复", len(_dates) == len(set(_dates)),
+                      f"{len(_dates)} 根 / {len(set(_dates))} 个唯一日期")
         except Exception as e:
             check("个股K线不带 ind 参数时不返回指标", False, str(e)[:120])
     else:
         print("       (跳过：/api/stock/chart 不可用)")
+
+    # 周K 的粒度必须是"周" —— 2026-12-08 踩过：补尾时把日线直接合进周线，
+    # 49 根日线塞进周线里，周期完全错乱。
+    st, b, ms, _ = http(f"{base}/api/stock/chart?code=600519.SH&period=week")
+    if st == 200:
+        try:
+            d = json.loads(b.decode("utf-8", "replace"))
+            _wk = d.get("bars") or []
+            _wd = [x.get("date") for x in _wk]
+            # 相邻两根的间隔应 >= 5 天（周粒度）；日线混进来会变成 1~2 天
+            _gaps = []
+            for i in range(1, len(_wd)):
+                try:
+                    from datetime import date as _d
+                    _a = _d(*map(int, _wd[i - 1].split("-")))
+                    _c = _d(*map(int, _wd[i].split("-")))
+                    _gaps.append((_c - _a).days)
+                except Exception:
+                    pass
+            _short = [g for g in _gaps if 0 < g < 5]
+            check("周K 是周粒度（相邻间隔 >= 5 天，无日线混入）",
+                  not _short, f"短间隔 {len(_short)} 个，最小 {min(_gaps) if _gaps else '-'}")
+        except Exception as e:
+            check("周K 是周粒度（相邻间隔 >= 5 天，无日线混入）", False, str(e)[:120])
 
     # 带 ind=zhixing → 指标长度必须与 K 线根数一致（末尾对齐），且是**两根线**
     st, b, ms, _ = http(f"{base}/api/stock/chart?code=600519.SH&period=day&ind=zhixing")
