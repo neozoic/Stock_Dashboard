@@ -575,7 +575,8 @@ def _fund_bare(code):
 #   volume = 0（没有成交量）
 # 前端据此画成**净值折线**而不是蜡烛图（蜡烛图会是满屏十字星）。
 
-_NAV_CACHE = {"ts": 0.0, "items": {}}     # code -> bars
+_NAV_CACHE = {"ts": 0.0, "items": {}}     # code -> bars（K 线用的净值序列）
+_QUOTE_CACHE = {"ts": 0.0, "items": {}}   # code -> {price, pre_close, nav_date}
 _NAV_TTL = 3600.0                          # 净值每天只更新一次，缓存 1 小时
 
 
@@ -651,8 +652,8 @@ def _fund_quotes(codes):
     out = {}
     with _LOCK:
         for c in codes:
-            hit = _NAV_CACHE["items"].get(c)
-            if hit is not None and now - _NAV_CACHE["ts"] < _NAV_TTL:
+            hit = _QUOTE_CACHE["items"].get(c)
+            if hit is not None and now - _QUOTE_CACHE["ts"] < _NAV_TTL:
                 out[c] = hit
             else:
                 todo.append(c)
@@ -690,8 +691,8 @@ def _fund_quotes(codes):
                            "nav_date": nav_date}
                     out[code] = rec
                     with _LOCK:
-                        _NAV_CACHE["items"][code] = rec
-                        _NAV_CACHE["ts"] = now
+                        _QUOTE_CACHE["items"][code] = rec
+                        _QUOTE_CACHE["ts"] = now
     except Exception as e:
         logger.warning("批量取场外基金净值失败: %s", type(e).__name__)
     return out
