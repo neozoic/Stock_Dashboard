@@ -54,6 +54,9 @@ _LOCK = threading.Lock()
 _ETF_CACHE = {"items": None, "ts": 0.0}
 _HK_CACHE = {"items": None, "ts": 0.0, "loading": False}
 _FUND_CACHE = {"items": None, "ts": 0.0, "loading": False}
+# 港股现价的**兜底缓存** —— 新浪接口间歇性失败时用上次的值，
+# 免得用户的港股涨幅突然变 "--"（比慢更糟）。5 分钟过期。
+_HK_QUOTE_CACHE = {"items": {}, "ts": 0.0}
 
 
 def _normalize_query(q):
@@ -451,6 +454,16 @@ def _sina_hk_quotes(codes):
     out = {}
     if not codes:
         return out
+    # ⚠️ **短缓存 5 秒** —— 新浪对高频请求会间歇性丢包（实测 SSL 握手超时）。
+    #    多个标签页 / 多个页面同时开着时，15 秒一次 × N 个页面 = 请求翻倍，
+    #    失败率跟着上去。5 秒内同一批代码直接复用上次的结果。
+    now = time.time()
+    key = ",".join(sorted(codes))
+    with _LOCK:
+        if _HK_QUOTE_CACHE["last_key"] == key and \
+                now - _HK_QUOTE_CACHE["ts"] < 5.0 and _HK_QUOTE_CACHE["items"]:
+            return {c: dict(v) for c, v in _HK_QUOTE_CACHE["items"].items()
+                    if c in codes}
     syms = ["hk" + c.split(".")[0] for c in codes]
     try:
         import urllib.request
