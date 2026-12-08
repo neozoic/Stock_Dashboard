@@ -374,8 +374,13 @@ def tick(stop_event=None):
     if not active:
         return 0
 
-    a_codes = [c for c, _, _ in active if not _is_hk(c)]
-    need_week = any("kdj_j" in ts for _, _, ts in active)
+    # ⚠️ **场外基金（.OT）整类排除在 TQ 取数之外**：
+    #   - `get_more_info` 认不了 .OT（DLL 报 "codestr error:005561.OT"）
+    #   - 它们没有盘中价格（只有每日净值），涨幅类提醒对它们天然不适用
+    #   混进去只会每次都报错，还白占一个 TQ 批次。
+    a_codes = [c for c, _, _ in active if not _is_hk(c) and not _is_fund(c)]
+    need_week = any("kdj_j" in ts for _, _, ts in active
+                    if not _is_hk(_) and not _is_fund(_))
 
     ctx = {}
     if a_codes:
@@ -397,6 +402,9 @@ def tick(stop_event=None):
             day_bars, week_bars = _fetch_hk(code)
             ctx[code] = {"quote": _hk_quote_from_bars(day_bars),
                          "day": day_bars, "week": week_bars}
+        elif _is_fund(code):
+            # 场外基金：只有净值，没有盘中价格 → 所有规则都不评估（ok=None）
+            ctx[code] = {"quote": None, "day": None, "week": None}
 
     import remind_state
     state = remind_state.load_state()
