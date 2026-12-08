@@ -444,7 +444,9 @@ def _sina_hk_quotes(codes):
     ⚠️ 必须带 Referer，否则新浪拒。
     ⚠️ **超时收紧到 6 秒** —— 实测新浪这个接口偶尔 RemoteDisconnected，
     20 秒超时会拖住整个 /api/watchlist（自选表刷新要等十几秒）。
-    拿不到就返回空，前端显示 "--"，别拖着整个页面等。
+    ⚠️ **失败时保留上次的值**（见 `_HK_QUOTE_CACHE`）—— 新浪是**间歇性**失败
+    （实测接口本身正常，0.11 秒就返回），但失败一次如果直接把值清空，
+    用户的港股涨幅就变成 "--"，比慢更糟。缓存 5 分钟兜底。
     """
     out = {}
     if not codes:
@@ -456,8 +458,15 @@ def _sina_hk_quotes(codes):
         req = urllib.request.Request(url, headers={"Referer": "https://finance.sina.com.cn"})
         raw = urllib.request.urlopen(req, timeout=6).read().decode("gbk", "replace")
     except Exception as e:
-        logger.warning("新浪港股行情失败: %s", type(e).__name__)
-        return out
+        # ⚠️ 新浪是**间歇性**失败（接口本身正常，0.11 秒就返回）。
+        #    失败时**返回上次的值**而不是空 —— 否则用户的港股涨幅会突然变 "--"，
+        #    比慢更糟（旧值最多过期 5 分钟，港股盘中 5 分钟的涨幅差个位���）。
+        logger.warning("新浪港股行情失败（用上次的值兜底）: %s: %s",
+                       type(e).__name__, str(e)[:120])
+        with _LOCK:
+            cached = {c: dict(v) for c, v in _HK_QUOTE_CACHE["items"].items()
+                      if c in codes}
+        return cached
     for line in raw.strip().split("\n"):
         if "=" not in line:
             continue
@@ -476,6 +485,10 @@ def _sina_hk_quotes(codes):
             continue
         out[code] = {"price": now if now > 0 else None,
                      "pre_close": pre if pre > 0 else None}
+    if out:
+        with _LOCK:
+            _HK_QUOTE_CACHE["items"].update(out)
+            _HK_QUOTE_CACHE["ts"] = time.time()
     return out
 
 
