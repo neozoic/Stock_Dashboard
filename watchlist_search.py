@@ -633,21 +633,37 @@ def fund_nav_bars(code):
 
 
 def _fund_quotes(codes):
-    """场外基金净值。返回 {code: {"price": 单位净值, "pre_close": 前一日净值}}。
+    """场外基金净值。返回 {code: {"price": 单位净值, "pre_close": 前一日净值,
+                                  "nav_date": "YYYY-MM-DD"}}。
 
     `ak.fund_open_fund_info_em(symbol, indicator='单位净值走势')` 返回
     `净值日期 / 单位净值 / 日增长率` 三列，取最后两行。
 
     ⚠️ 单只 1.1 秒 → **必须并行**（实测 4 只并行总耗时 1.3 秒）。
+    ⚠️ **净值一天只更新一次**（收盘后基金公司公布），所以**必须缓存**
+       —— 否则自选表每 15 秒刷新一次就要重拉一次净值，纯浪费网络还拖慢刷新。
+       缓存 1 小时（`_NAV_CACHE` 同一套 TTL）。
     """
     if not codes:
         return {}
+    now = time.time()
+    todo = []
+    out = {}
+    with _LOCK:
+        for c in codes:
+            hit = _NAV_CACHE["items"].get(c)
+            if hit is not None and now - _NAV_CACHE["ts"] < _NAV_TTL:
+                out[c] = hit
+            else:
+                todo.append(c)
+    if not todo:
+        return out
     try:
         import akshare as ak
         from concurrent.futures import ThreadPoolExecutor
     except Exception as e:
         logger.warning("场外基金行情不可用: %s", type(e).__name__)
-        return {}
+        return out
 
     def _one(code):
         try:
@@ -657,20 +673,25 @@ def _fund_quotes(codes):
                 return code, None
             last = df.iloc[-1]
             prev = df.iloc[-2]
-            return code, (float(last["单位净值"]), float(prev["单位净值"]))
+            return code, (float(last["单位净值"]), float(prev["单位净值"]),
+                          str(last["净值日期"])[:10])
         except Exception:
             return code, None
 
-    out = {}
     try:
-        with ThreadPoolExecutor(max_workers=min(8, len(codes))) as ex:
-            for code, val in ex.map(_one, codes):
+        with ThreadPoolExecutor(max_workers=min(8, len(todo))) as ex:
+            for code, val in ex.map(_one, todo):
                 if not val:
                     continue
-                price, pre = val
+                price, pre, nav_date = val
                 if price and price > 0:
-                    out[code] = {"price": price,
-                                 "pre_close": pre if pre and pre > 0 else None}
+                    rec = {"price": price,
+                           "pre_close": pre if pre and pre > 0 else None,
+                           "nav_date": nav_date}
+                    out[code] = rec
+                    with _LOCK:
+                        _NAV_CACHE["items"][code] = rec
+                        _NAV_CACHE["ts"] = now
     except Exception as e:
         logger.warning("批量取场外基金净值失败: %s", type(e).__name__)
     return out
