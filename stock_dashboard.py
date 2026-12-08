@@ -842,6 +842,55 @@ def _merge_last_period(bars, day_bars, period):
     return out, changed
 
 
+def _patch_stock_tail(bars, code, period="day"):
+    """**个股**的 TDX 日线陈旧时，用新浪补尾部几根。返回 (bars, 是否补过)。
+
+    为什么需要（2026-12-08 实测）：
+      通达信客户端从 12-07 12:32 一直跑着，本地日线只下到 **12-07 16:01**，
+      12-08 收盘后一直没更新；而新浪/akshare 早就有 12-08 的收盘数据。
+      原逻辑只在 TDX **完全没数据**时才回退新浪 ⇒ "数据陈旧"这一种完全漏掉，
+      用户看到的就是"今天的K线没有"。
+
+    补尾只在 **TDX 末根日期 < 今天** 时才做：
+      * TDX 末根 == 今天 → 盘中实时数据，不陈旧，不补（也不该补 ——
+        新浪日线要收盘后才更新，会把今天的实时价覆盖成昨收）
+      * TDX 末根 < 今天 → 陈旧，补
+
+    ⚠️ **复权口径必须一致**：TDX 的 `get_minute_bars` 没传 dividend_type
+    ⇒ 默认 `"none"`（**不复权**）。所以补尾要用 `adjust=""`（新浪不复权），
+    用 qfq 会让除权日之前的价格整体错位。
+
+    只拉**最近一小段**（count=10 → 约 59 天），单次不到 1 秒；
+    `_fetch_stock_daily_sina` 自带 5 分钟缓存。
+    """
+    if not bars:
+        return bars, False
+    last = bars[-1].get("date") or ""
+    today = bj_now_naive().strftime("%Y-%m-%d")
+    if not last or last >= today:
+        return bars, False            # 已有今天（含盘中实时）→ 不陈旧
+    # 周/月 K 的末根要重算，需要足够覆盖末根所在周期的日线 → 多拉一点
+    n = 30 if period in ("week", "month") else 10
+    tail = _fetch_stock_daily_sina(code, n, adjust="")
+    if not tail:
+        return bars, False
+    have = {b.get("date") for b in bars}
+    extra = [b for b in tail if b.get("date") and b["date"] not in have]
+    if not extra:
+        return bars, False
+    merged = bars + extra
+    # 去重 + 按日期排序（后面的视为更新）
+    dedup = {}
+    for b in merged:
+        d = b.get("date")
+        if d:
+            dedup[d] = b
+    merged = sorted(dedup.values(), key=lambda b: b.get("date") or "")
+    logger.info("个股 %s %s K线补齐 %d 根(尾部): %s", code, period, len(extra),
+                ", ".join(b["date"] for b in extra))
+    return merged, True
+
+
 def _patch_index_tail(bars, code):
     """把 TDX 缺的尾部几根用实时源补上。返回 (bars, 是否补过)"""
     if not bars:
