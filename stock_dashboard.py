@@ -3211,6 +3211,17 @@ class Handler(BaseHTTPRequestHandler):
                     chg = round((float(price) / float(pre) - 1) * 100, 2)
                 except (TypeError, ValueError, ZeroDivisionError):
                     chg = None
+            # 「延」= 这个涨幅其实是**上一交易日**的。
+            #   A股/ETF/港股 → 看今天开盘了没（没开盘则行情还是昨收的）
+            #   场外基金     → 看**净值日期**是不是今天。场外基金盘中净值还没定
+            #                 （基金公司收盘后才公布），所以盘中它的"当日涨幅"
+            #                 其实是昨天的 —— 用"今天开盘了吗"判断会漏标。
+            if chg is None:
+                delayed = None
+            elif quote.get("nav_date"):
+                delayed = quote["nav_date"] != bj_now_naive().strftime("%Y-%m-%d")
+            else:
+                delayed = not opened
             out.append({
                 "code": it.get("code"), "name": it.get("name") or "",
                 "kind": it.get("kind") or "stock",
@@ -3220,7 +3231,9 @@ class Handler(BaseHTTPRequestHandler):
                 "pre_close": pre,
                 "change_pct": chg,
                 # 未开盘 → 行情还是上一交易日的，涨幅是上一交易日的（前端标「延」）
-                "change_delayed": (not opened) if chg is not None else None,
+                "change_delayed": delayed,
+                # 场外基金的净值日期（前端可显示"净值截至 X"）
+                "nav_date": quote.get("nav_date"),
                 "pnl": pnl, "pnl_pct": pnl_pct,
                 "ops_count": len(it.get("ops") or []),
                 # 提醒类型 id 数组（2026-12-07 上线）。老数据没这个字段 → 空数组。
