@@ -315,11 +315,11 @@
         : '<span class="wl-rm-none">—</span>';
       return '<tr data-code="' + esc(it.code) + '" data-name="' + esc(it.name) + '">' +
         '<td class="wl-name">' + esc(it.name || "--") + badge + "</td>" +
-        '<td class="num wl-chg ' + chgCls + '">' + fmtPct(it.change_pct) + dly + "</td>" +
+        '<td class="num wl-chg ' + chgCls + '" data-cell="chg">' + fmtPct(it.change_pct) + dly + "</td>" +
         '<td class="wl-code">' + esc(it.code) + "</td>" +
-        '<td class="num ' + pnlCls + '">' + fmtMoney(it.pnl) + "</td>" +
-        '<td class="num ' + pctCls + '">' + fmtPct(it.pnl_pct) + "</td>" +
-        '<td class="num">' + fmtNum(it.price, 3) + "</td>" +
+        '<td class="num ' + pnlCls + '" data-cell="pnl">' + fmtMoney(it.pnl) + "</td>" +
+        '<td class="num ' + pctCls + '" data-cell="pnl_pct">' + fmtPct(it.pnl_pct) + "</td>" +
+        '<td class="num" data-cell="price">' + fmtNum(it.price, 3) + "</td>" +
         '<td class="num">' + (it.qty > 0 ? fmtNum(it.cost, 4) : "--") + "</td>" +
         '<td class="num">' + esc(it.qty) + "</td>" +
         '<td class="wl-remind">' + rmHtml + "</td>" +
@@ -347,6 +347,62 @@
       (summary ? summary.holding : 0) + "</div></div>";
   }
 
+  // ============ 局部刷新（2026-12-07 新增）============
+  // 为什么需要：原来每 30s **整表 innerHTML 重建**，导致
+  //   ① 抽屉打开时只能整个暂停刷新（"避免表格重排"）→ 汇总表的涨幅跟着冻结
+  //   ② 重建会打断正在进行的点击/hover
+  //   ③ 页面切到后台再切回来也不补拉
+  // ⇒ 现在：**结构没变就只更新数值单元格**，变了才整表重建。
+  //    这样抽屉开着也能刷新，点击也不会被打断。
+
+  function _sameStructure(a, b) {
+    // 表格结构 = 行数 + 每行的 code/名称/数量/提醒/成本
+    // 这些变了才需要重建；价格/涨幅/盈亏是**数值**，走局部更新。
+    if (!a || !b || a.length !== b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      var x = a[i] || {}, y = b[i] || {};
+      if (x.code !== y.code) return false;
+      if ((x.name || "") !== (y.name || "")) return false;
+      if ((x.kind || "") !== (y.kind || "")) return false;
+      if ((x.qty || 0) !== (y.qty || 0)) return false;
+      if ((x.cost || 0) !== (y.cost || 0)) return false;
+      if (JSON.stringify(x.remind || []) !== JSON.stringify(y.remind || [])) return false;
+    }
+    return true;
+  }
+
+  function updateListCells(items) {
+    var box = document.getElementById("wl-body");
+    if (!box) return false;
+    var rows = box.querySelectorAll("tbody tr");
+    for (var i = 0; i < items.length && i < rows.length; i++) {
+      var it = items[i] || {};
+      var tr = rows[i];
+      if (tr.getAttribute("data-code") !== it.code) return false;   // 对不上 → 重建
+      var chgEl = tr.querySelector('[data-cell="chg"]');
+      if (chgEl) {
+        chgEl.className = "num wl-chg " + clsFor(it.change_pct);
+        chgEl.innerHTML = fmtPct(it.change_pct) +
+          (it.change_delayed
+            ? '<span class="dly" title="这个涨幅其实是上一交易日的（还没开盘 / 净值未公布）">延</span>'
+            : "");
+      }
+      var pnlEl = tr.querySelector('[data-cell="pnl"]');
+      if (pnlEl) {
+        pnlEl.className = "num " + clsFor(it.pnl);
+        pnlEl.textContent = fmtMoney(it.pnl);
+      }
+      var pctEl = tr.querySelector('[data-cell="pnl_pct"]');
+      if (pctEl) {
+        pctEl.className = "num " + clsFor(it.pnl_pct);
+        pctEl.textContent = fmtPct(it.pnl_pct);
+      }
+      var prEl = tr.querySelector('[data-cell="price"]');
+      if (prEl) prEl.textContent = fmtNum(it.price, 3);
+    }
+    return true;
+  }
+
   function loadList() {
     var seq = ++wlSeq;
     return fetch("/api/watchlist", { cache: "no-store" })
@@ -358,9 +414,34 @@
             "加载失败：" + ((d && d.message) || (d && d.error) || "未知错误");
           return;
         }
-        lastItems = d.items || [];
-        lastSummary = d.summary || null;
-        renderList(lastItems, lastSummary);
+        var items = d.items || [];
+        var summary = d.summary || null;
+        // 结构没变 → 只更新数值（不重建 DOM，打断不了用户的点击）
+        if (_sameStructure(lastItems, items) &&
+            updateListCells(items)) {
+          lastItems = items;
+          lastSummary = summary;
+          var meta0 = document.getElementById("wl-sum-meta");
+          if (meta0) {
+            meta0.textContent = items.length + " 只 · 持仓 " +
+              (summary ? summary.holding : 0) + " 只";
+          }
+          var tp0 = summary ? summary.total_pnl : null;
+          var st0 = document.getElementById("wl-stats");
+          if (st0) {
+            st0.innerHTML =
+              '<div class="ov-stat"><div class="k">总盈亏</div>' +
+              '<div class="v ' + clsFor(tp0) + '">' + fmtMoney(tp0) + "</div></div>" +
+              '<div class="ov-stat"><div class="k">标的数</div><div class="v">' +
+              items.length + "</div></div>" +
+              '<div class="ov-stat"><div class="k">持仓中</div><div class="v">' +
+              (summary ? summary.holding : 0) + "</div></div>";
+          }
+          return;
+        }
+        lastItems = items;
+        lastSummary = summary;
+        renderList(items, summary);
       })
       .catch(function () {
         if (seq !== wlSeq) return;
