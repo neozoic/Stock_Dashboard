@@ -534,20 +534,36 @@ def quotes(codes):
     hk_codes = [c for c in codes if c.upper().endswith(".HK")]
     a_codes = [c for c in codes if c not in hk_codes and c not in fund_codes]
 
-    # ⚠️ **三路必须并行** —— 串行时总耗时 = 各路之和。
+    # ⚠️ **多路必须并行** —— 串行时总耗时 = 各路之和。
     #    实测（2026-12-07）：新浪港股接口偶尔 RemoteDisconnected，
     #    串行下整个 /api/watchlist 要等 **12 秒**才返回，前端 15 秒的刷新
     #    几乎变成"一直转"。并行后慢的那路不再拖累其他两路。
     from concurrent.futures import ThreadPoolExecutor
 
     def _a_quotes():
+        """A 股/ETF：**新浪优先**，TDX 快照兜底。
+
+        ⚠️ **为什么新浪优先**（2026-12-08 实测）：
+          通达信客户端从 12-07 12:32 一直跑着，它的本地日线**和快照**
+          都停在 12-07 —— 而当天（12-08）收盘后新浪早就是正确数据了。
+          TDX 客户端的数据下载不刷新时，只有外部源能给对数。
+          实测同一时刻：新浪 兆易创新 现价 225.68 = 当日收盘；
+                        TDX 快照 现价 218.50 = 停在 12-07。
+        """
         if not a_codes:
             return {}
         res = {}
+        # ① 新浪批量（一次请求拿全部 SH/SZ；BJ 新浪不支持会返回 0）
+        sina = _sina_a_quotes(a_codes)
+        res.update(sina)
+        # ② 新浪没覆盖的（BJ / 失败）→ TDX 快照兜底
+        rest = [c for c in a_codes if c not in res]
+        if not rest:
+            return res
         try:
             import tdx_client
-            rows = (tdx_client.batch_snapshot(a_codes, max_workers=4,
-                                               timeout=15) or [])
+            rows = (tdx_client.batch_snapshot(rest, max_workers=4,
+                                             timeout=15) or [])
             for r in rows:
                 c = r.get("code")
                 if not c:
