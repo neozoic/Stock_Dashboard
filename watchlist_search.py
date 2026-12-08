@@ -442,6 +442,9 @@ def _sina_hk_quotes(codes):
     实测 5 只 0.11 秒。字段顺序（已校验「现价-昨收=涨跌额」）：
       [0]英文名 [1]中文名 [2]今开 [3]昨收 [4]最高 [5]最低 [6]现价 [7]涨跌额 [8]涨跌幅
     ⚠️ 必须带 Referer，否则新浪拒。
+    ⚠️ **超时收紧到 6 秒** —— 实测新浪这个接口偶尔 RemoteDisconnected，
+    20 秒超时会拖住整个 /api/watchlist（自选表刷新要等十几秒）。
+    拿不到就返回空，前端显示 "--"，别拖着整个页面等。
     """
     out = {}
     if not codes:
@@ -451,7 +454,7 @@ def _sina_hk_quotes(codes):
         import urllib.request
         url = "https://hq.sinajs.cn/list=" + ",".join(syms)
         req = urllib.request.Request(url, headers={"Referer": "https://finance.sina.com.cn"})
-        raw = urllib.request.urlopen(req, timeout=20).read().decode("gbk", "replace")
+        raw = urllib.request.urlopen(req, timeout=6).read().decode("gbk", "replace")
     except Exception as e:
         logger.warning("新浪港股行情失败: %s", type(e).__name__)
         return out
@@ -504,36 +507,68 @@ def quotes(codes):
     hk_codes = [c for c in codes if c.upper().endswith(".HK")]
     a_codes = [c for c in codes if c not in hk_codes and c not in fund_codes]
 
-    if a_codes:
+    # ⚠️ **三路必须并行** —— 串行时总耗时 = 各路之和。
+    #    实测（2026-12-07）：新浪港股接口偶尔 RemoteDisconnected，
+    #    串行下整个 /api/watchlist 要等 **12 秒**才返回，前端 15 秒的刷新
+    #    几乎变成"一直转"。并行后慢的那路不再拖累其他两路。
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _a_quotes():
+        if not a_codes:
+            return {}
+        res = {}
         try:
             import tdx_client
-            rows = tdx_client.batch_snapshot(a_codes, max_workers=4, timeout=30) or []
+            rows = (tdx_client.batch_snapshot(a_codes, max_workers=4,
+                                               timeout=15) or [])
             for r in rows:
                 c = r.get("code")
-                if not c or c not in out:
+                if not c:
                     continue
-                for src, dst in (("price", "price"), ("pre_close", "pre_close")):
+                d = {}
+                for src in ("price", "pre_close"):
                     v = r.get(src)
                     if v is None or v == "":
                         continue
                     try:
                         f = float(v)
-                        if f == f and f > 0:      # 挡 NaN 和 0（港股没数据时是 0.000）
-                            out[c][dst] = f
+                        if f == f and f > 0:   # 挡 NaN 和 0（港股没数据时是 0.000）
+                            d[src] = f
                     except (TypeError, ValueError):
                         pass
+                if d:
+                    res[c] = d
         except Exception as e:
             logger.warning("批量取现价失败: %s", type(e).__name__)
+        return res
 
-    if hk_codes:
-        for c, v in _sina_hk_quotes(hk_codes).items():
-            if c in out:
-                out[c].update(v)
+    def _hk_quotes():
+        if not hk_codes:
+            return {}
+        try:
+            return _sina_hk_quotes(hk_codes)
+        except Exception as e:
+            logger.warning("港股行情失败: %s", type(e).__name__)
+            return {}
 
-    if fund_codes:
-        for c, v in _fund_quotes(fund_codes).items():
-            if c in out:
-                out[c].update(v)
+    def _f_quotes():
+        if not fund_codes:
+            return {}
+        try:
+            return _fund_quotes(fund_codes)
+        except Exception as e:
+            logger.warning("场外基金行情失败: %s", type(e).__name__)
+            return {}
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        futs = [ex.submit(_a_quotes), ex.submit(_hk_quotes), ex.submit(_f_quotes)]
+        for fut in futs:
+            try:
+                for c, v in fut.result().items():
+                    if c in out:
+                        out[c].update(v)
+            except Exception as e:
+                logger.warning("取行情失败: %s", type(e).__name__)
     return out
 
 
