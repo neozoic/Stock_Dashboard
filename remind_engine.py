@@ -94,6 +94,19 @@ def _is_hk(code):
     return (code or "").upper().endswith(".HK")
 
 
+def _is_fund(code):
+    """是不是场外基金（6 位数字，可能带 .OT 后缀）。
+
+    ⚠️ 场外基金**不参与 TQ 取数**：
+      * `get_more_info` 认不了 .OT（DLL 报 "codestr error:005561.OT"）
+      * 它们本来也没有盘中价格（只有每日净值），涨幅类提醒对它们不适用
+    """
+    c = (code or "").strip().upper()
+    if c.endswith(".OT"):
+        c = c[:-3]
+    return len(c) == 6 and c.isdigit()
+
+
 def _num(x):
     """转 float，失败返回 None（与 remind_calc.num_or_none 同语义）"""
     return remind_calc.num_or_none(x)
@@ -149,6 +162,14 @@ def _fetch_quotes(codes, stop_event):
             return out, True          # True = 本轮未取全
         try:
             for code in codes[i:i + CHUNK]:
+                # ⚠️ **场外基金（.OT）不能走 TQ 的 get_more_info** ——
+                #    DLL 直接报 "codestr error:005561.OT"（2026-12-07 实测）。
+                #    TQ 只认 get_market_data 的 .OT 格式，不认 get_more_info。
+                #    场外基金本来也没有盘中价格（只有每日净值），
+                #    涨幅规则对它们不适用 —— 直接跳过，不评估。
+                if _is_fund(code):
+                    out[code] = None
+                    continue
                 try:
                     out[code] = tdx_client.get_more_info(
                         code, remind_calc.QUOTE_FIELDS) or None
