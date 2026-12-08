@@ -56,7 +56,7 @@ _HK_CACHE = {"items": None, "ts": 0.0, "loading": False}
 _FUND_CACHE = {"items": None, "ts": 0.0, "loading": False}
 # 港股现价的**兜底缓存** —— 新浪接口间歇性失败时用上次的值，
 # 免得用户的港股涨幅突然变 "--"（比慢更糟）。5 分钟过期。
-_HK_QUOTE_CACHE = {"items": {}, "ts": 0.0}
+_HK_QUOTE_CACHE = {"items": {}, "ts": 0.0, "last_key": ""}
 
 
 def _normalize_query(q):
@@ -502,6 +502,7 @@ def _sina_hk_quotes(codes):
         with _LOCK:
             _HK_QUOTE_CACHE["items"].update(out)
             _HK_QUOTE_CACHE["ts"] = time.time()
+            _HK_QUOTE_CACHE["last_key"] = key
     return out
 
 

@@ -2818,6 +2818,17 @@ class Handler(BaseHTTPRequestHandler):
                     source = "sina"
                     if bars:
                         note = "通达信本地无该股数据，已改用新浪日线"
+                elif period in ("day", "week", "month"):
+                    # ⚠️ **TDX 有数据但陈旧** → 用新浪补尾部几根。
+                    #    实测（2026-12-08）：通达信客户端跑了 19 小时，
+                    #    本地日线停在 12-07，当日（12-08）收盘后一直没下 ——
+                    #    而新浪/akshare 早就有 12-08 的收盘数据。
+                    #    原来的逻辑只在 TDX **完全没数据**时才兜底，
+                    #    所以"数据陈旧"这一种情况完全漏掉了。
+                    bars, patched = _patch_stock_tail(bars, code, period)
+                    if patched:
+                        note = ("通达信本地日线未更新到最新，"
+                                "已用新浪日线补齐尾部")
             prev_close = bars[-2]["close"] if len(bars) >= 2 else None
         else:
             # 场外基金没有分时（只有每日净值）→ 明确报 400，
