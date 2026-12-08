@@ -224,6 +224,8 @@
   var refreshTimer = null;
   var lastItems = [];
   var lastSummary = null;
+  // 盘中涨幅要能看到在动 → 15 秒一次（原来 30 秒）
+  var REFRESH_MS = 15000;
   // 提醒类型元数据（type -> {label, short, title, ready}）。
   // 单一真相源是后端 remind_calc.REMIND_TYPES —— 这里只缓存，不自己维护一份。
   var REMIND_META = {};
@@ -293,11 +295,14 @@
           (kind === "hk" ? "港股" : (kind === "fund" ? "场外基金" : "ETF")) + '">' +
           (kind === "hk" ? "港" : (kind === "fund" ? "基" : "E")) + "</span>"
         : "";
-      // 当日涨幅：盘中=实时、盘后=当日收盘；**未开盘时其实是上一交易日的**，
+      // 当日涨幅：盘中=实时、盘后=当日收盘；**未开盘/净值未公布时其实是上一交易日的**，
       // 后端给 change_delayed=true，这里在右上角标「延」区分。
       var chgCls = clsFor(it.change_pct);
+      var dlyTitle = it.kind === "fund"
+        ? "净值收盘后才公布 —— 这个涨幅是上一交易日的"
+        : "今天还没开盘 —— 这是上一交易日的涨幅";
       var dly = it.change_delayed
-        ? '<span class="dly" title="今天还没开盘 —— 这是上一交易日的涨幅">延</span>'
+        ? '<span class="dly" title="' + esc(dlyTitle) + '">延</span>'
         : "";
       // 「提醒」列：**只显示，不交互**（2026-12-07 上线）。
       // 勾选在侧栏里改 —— 行内放 checkbox 有两个坑：
@@ -384,7 +389,10 @@
         chgEl.className = "num wl-chg " + clsFor(it.change_pct);
         chgEl.innerHTML = fmtPct(it.change_pct) +
           (it.change_delayed
-            ? '<span class="dly" title="这个涨幅其实是上一交易日的（还没开盘 / 净值未公布）">延</span>'
+            ? '<span class="dly" title="' + esc(
+                it.kind === "fund"
+                  ? "净值收盘后才公布 —— 这个涨幅是上一交易日的"
+                  : "今天还没开盘 —— 这是上一交易日的涨幅") + '">延</span>'
             : "");
       }
       var pnlEl = tr.querySelector('[data-cell="pnl"]');
