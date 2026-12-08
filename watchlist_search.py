@@ -441,6 +441,20 @@ def search(q, limit=20):
     return out, hk_ready, fund_ready
 
 
+def _sina_symbol(code):
+    """600519.SH -> sh600519；BJ（北交所）新浪支持有限 → 返回 None。
+
+    ⚠️ 这是 `stock_dashboard._sina_symbol` 的**副本** —— 不能 import
+    stock_dashboard（冒烟硬约束：会烧 TQ 槽位）。两处要保持一致。
+    """
+    try:
+        num, mkt = code.split(".")
+    except (AttributeError, ValueError):
+        return None
+    p = {"SH": "sh", "SZ": "sz", "BJ": "bj"}.get(mkt.upper())
+    return (p + num) if p else None
+
+
 def _sina_a_quotes(codes):
     """A 股/ETF 现价走新浪（`hq.sinajs.cn/list=sh600519,sz000001,...`）。
 
