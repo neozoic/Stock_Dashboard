@@ -48,6 +48,16 @@ def check(name, ok, detail=""):
     return ok
 
 
+def _bj_today():
+    """今天的北京时间日期（YYYY-MM-DD）。
+
+    ⚠️ 本机时区是**美东**，必须显式换算 —— 直接用 date.today() 会差一天，
+    场外基金的「净值日期是不是今天」就判断错了。
+    """
+    from datetime import datetime, timezone, timedelta
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+
+
 def http(url, timeout=20, headers=None, method="GET", data=None):
     """返回 (status, body_str, elapsed_ms)；异常时 status=None"""
     req = urllib.request.Request(url, data=data, method=method, headers=headers or {})
