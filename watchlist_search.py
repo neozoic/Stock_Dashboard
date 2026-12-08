@@ -57,6 +57,8 @@ _FUND_CACHE = {"items": None, "ts": 0.0, "loading": False}
 # 港股现价的**兜底缓存** —— 新浪接口间歇性失败时用上次的值，
 # 免得用户的港股涨幅突然变 "--"（比慢更糟）。5 分钟过期。
 _HK_QUOTE_CACHE = {"items": {}, "ts": 0.0, "last_key": ""}
+# A 股现价的兜底缓存（结构同港股那套）—— 新浪 A 股接口偶尔超时
+_A_QUOTE_CACHE = {"items": {}, "ts": 0.0, "last_key": ""}
 
 
 def _normalize_query(q):
@@ -437,6 +439,81 @@ def search(q, limit=20):
         if len(out) >= limit:
             break
     return out, hk_ready, fund_ready
+
+
+def _sina_a_quotes(codes):
+    """A 股/ETF 现价走新浪（`hq.sinajs.cn/list=sh600519,sz000001,...`）。
+
+    字段（实测 34 个，前 8 个有用）：
+      [0] 名称  [1] 今开  [2] 昨收  [3] 现价  [4] 最高  [5] 最低
+      [6] 竞买  [7] 竞卖  [8] 成交量(股)  [9] 成交额(元)
+
+    ⚠️ **为什么不用 TDX 快照当主源**（2026-12-08 实测）：
+      通达信客户端从 12-07 12:32 一直跑着，它的本地日线**和快照**
+      都停在 12-07 —— 当天（12-08）收盘后 TDX 给的仍是昨天收盘价。
+      实测同一时刻：新浪 兆易创新 现价 225.68（= 当日收盘），
+                    TDX 快照 现价 218.50（= 12-07 收盘）。
+      TDX 客户端的日线/快照下载不刷新时，只有外部源能给对数。
+      ⇒ 新浪为主源，TDX 只兜底**新浪覆盖不到的**（BJ 北交所新浪返回 0）。
+
+    ⚠️ 必须带 Referer，否则新浪拒。
+    ⚠️ 失败时用上次的值兜底（同港股那套 `_HK_QUOTE_CACHE`）。
+    """
+    out = {}
+    syms = []
+    code_by_sym = {}
+    for c in codes:
+        sym = _sina_symbol(c)
+        if not sym:
+            continue                      # BJ（新浪不支持）
+        syms.append(sym)
+        code_by_sym[sym] = c
+    if not syms:
+        return out
+    now = time.time()
+    key = ",".join(sorted(syms))
+    with _LOCK:
+        if _A_QUOTE_CACHE["last_key"] == key and \
+                now - _A_QUOTE_CACHE["ts"] < 5.0 and _A_QUOTE_CACHE["items"]:
+            return {c: dict(v) for c, v in _A_QUOTE_CACHE["items"].items()
+                    if c in codes}
+    try:
+        import urllib.request
+        url = "https://hq.sinajs.cn/list=" + ",".join(syms)
+        req = urllib.request.Request(url,
+                                     headers={"Referer": "https://finance.sina.com.cn"})
+        raw = urllib.request.urlopen(req, timeout=6).read().decode("gbk", "replace")
+    except Exception as e:
+        logger.warning("新浪A股行情失败（用上次的值兜底）: %s: %s",
+                       type(e).__name__, str(e)[:120])
+        with _LOCK:
+            cached = {c: dict(v) for c, v in _A_QUOTE_CACHE["items"].items()
+                      if c in codes}
+        return cached
+    for line in raw.strip().split("\n"):
+        if "=" not in line:
+            continue
+        k, val = line.split("=", 1)
+        f = val.strip().strip(";").strip('"').split(",")
+        sym = k.split("_")[-1].strip()
+        code = code_by_sym.get(sym)
+        if not code or len(f) < 4:
+            continue
+        try:
+            now_p = float(f[3])
+            pre = float(f[2])
+        except (TypeError, ValueError):
+            continue
+        if now_p <= 0:
+            continue                      # 新浪对不支持的品种返回全 0
+        out[code] = {"price": now_p,
+                     "pre_close": pre if pre > 0 else None}
+    if out:
+        with _LOCK:
+            _A_QUOTE_CACHE["items"].update(out)
+            _A_QUOTE_CACHE["ts"] = now
+            _A_QUOTE_CACHE["last_key"] = key
+    return out
 
 
 def _sina_hk_quotes(codes):
