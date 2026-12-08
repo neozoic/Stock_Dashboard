@@ -2890,17 +2890,8 @@ class Handler(BaseHTTPRequestHandler):
                     #    所以"数据陈旧"这一种情况完全漏掉了。
                     bars, patched = _patch_stock_tail(bars, code, period)
                     if patched:
-                        # 周/月 K 的末根停在本地日线最后一天 → 用补过的日线重算
-                        if period in ("week", "month"):
-                            try:
-                                tail = _fetch_stock_daily_sina(code, 30, adjust="")
-                                if tail:
-                                    bars, _ = _merge_last_period(bars, tail, period)
-                            except Exception as e:
-                                logger.warning("个股 %s %s 末根重算失败: %s",
-                                               code, period, type(e).__name__)
                         note = ("通达信本地日线未更新到最新，"
-                                "已用新浪日线补齐尾部")
+                                "已用新浪日线补齐/重算")
             prev_close = bars[-2]["close"] if len(bars) >= 2 else None
         else:
             # 场外基金没有分时（只有每日净值）→ 明确报 400，
