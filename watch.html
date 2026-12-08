@@ -628,12 +628,19 @@
     // 自动刷新：抽屉打开时**暂停**（避免表格重排 + dr.pos 与表格不一致）
     function startRefresh() {
       if (refreshTimer) return;
+      // 15 秒一次 —— 盘中要能看到涨幅在动。
+      // ⚠️ **不再因为抽屉打开而暂停**：原来暂停是因为整表 innerHTML 重建会
+      //    打断交互；现在改成「结构没变就只更新数值单元格」，
+      //    重建的风险没了，暂停就没必要了（暂停 = 汇总表涨幅冻结）。
       refreshTimer = setInterval(function () {
-        var d = document.getElementById("drawer");
-        if (d && d.classList.contains("open")) return;
         if (document.hidden) return;
         loadList();
-      }, 30000);
+      }, REFRESH_MS);
+      // 页面切到后台时 setInterval 会被浏览器节流到 ~1/min，切回来数据很旧。
+      // 切回立刻补拉一次（抄 dashboard.html 的 visibilitychange 范式）。
+      document.addEventListener("visibilitychange", function () {
+        if (document.visibilityState === "visible") loadList();
+      });
     }
     startRefresh();
   }
