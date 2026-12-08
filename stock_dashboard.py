@@ -843,7 +843,7 @@ def _merge_last_period(bars, day_bars, period):
 
 
 def _patch_stock_tail(bars, code, period="day"):
-    """**个股**的 TDX 日线陈旧时，用新浪补尾部几根。返回 (bars, 是否补过)。
+    """**个股**的 TDX 日线陈旧时，用新浪补/重算。返回 (bars, 是否改过)。
 
     为什么需要（2026-12-08 实测）：
       通达信客户端从 12-07 12:32 一直跑着，本地日线只下到 **12-07 16:01**，
@@ -860,8 +860,10 @@ def _patch_stock_tail(bars, code, period="day"):
     ⇒ 默认 `"none"`（**不复权**）。所以补尾要用 `adjust=""`（新浪不复权），
     用 qfq 会让除权日之前的价格整体错位。
 
-    只拉**最近一小段**（count=10 → 约 59 天），单次不到 1 秒；
-    `_fetch_stock_daily_sina` 自带 5 分钟缓存。
+    ⚠️ **周/月 K 不能直接合并日线**（2026-12-08 实测踩到）：
+      直接 merge 会把 49 根**日线**塞进周线里 —— 周期完全错乱。
+      周/月的正确做法是：拿日线去**重算末根**（`_merge_last_period`），
+      末根所在周期之后的日线则作为**新的一周/一月**追加。
     """
     if not bars:
         return bars, False
@@ -869,9 +871,21 @@ def _patch_stock_tail(bars, code, period="day"):
     today = bj_now_naive().strftime("%Y-%m-%d")
     if not last or last >= today:
         return bars, False            # 已有今天（含盘中实时）→ 不陈旧
-    # 周/月 K 的末根要重算，需要足够覆盖末根所在周期的日线 → 多拉一点
-    n = 30 if period in ("week", "month") else 10
-    tail = _fetch_stock_daily_sina(code, n, adjust="")
+
+    if period in ("week", "month"):
+        # 周/月：拉日线去**重算末根**，绝不把日线直接合进来
+        day_bars = _fetch_stock_daily_sina(code, 40, adjust="")
+        if not day_bars:
+            return bars, False
+        merged, changed = _merge_last_period(bars, day_bars, period)
+        if changed:
+            logger.info("个股 %s %s K线末根已用日线重算: %s → %s",
+                        code, period, last,
+                        merged[-1]["date"] if merged else "-")
+        return merged, changed
+
+    # 日线：直接补尾部几根
+    tail = _fetch_stock_daily_sina(code, 10, adjust="")
     if not tail:
         return bars, False
     have = {b.get("date") for b in bars}
@@ -2876,6 +2890,15 @@ class Handler(BaseHTTPRequestHandler):
                     #    所以"数据陈旧"这一种情况完全漏掉了。
                     bars, patched = _patch_stock_tail(bars, code, period)
                     if patched:
+                        # 周/月 K 的末根停在本地日线最后一天 → 用补过的日线重算
+                        if period in ("week", "month"):
+                            try:
+                                tail = _fetch_stock_daily_sina(code, 30, adjust="")
+                                if tail:
+                                    bars, _ = _merge_last_period(bars, tail, period)
+                            except Exception as e:
+                                logger.warning("个股 %s %s 末根重算失败: %s",
+                                               code, period, type(e).__name__)
                         note = ("通达信本地日线未更新到最新，"
                                 "已用新浪日线补齐尾部")
             prev_close = bars[-2]["close"] if len(bars) >= 2 else None
