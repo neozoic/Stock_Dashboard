@@ -1088,11 +1088,26 @@ def main() -> int:
                     want = round((p / pre - 1) * 100, 2)
                     check("涨幅口径正确（(现价-昨收)/昨收）",
                           abs(want - chg) < 0.02, f"算={want} 接口={chg}")
-                # 延迟标记必须与 market_opened 一致
-                check("change_delayed 与 market_opened 相反",
+                # 延迟标记：
+                #   A股/ETF/港股 → 与 market_opened 相反（没开盘就是上一交易日的）
+                #   场外基金     → 按**净值日期**判断（净值收盘后才公布，
+                #                  盘中/次日开盘前都还是上一交易日的）
+                _nonfund = [x for x in items
+                            if x.get("change_pct") is not None
+                            and x.get("kind") != "fund"]
+                check("change_delayed 与 market_opened 相反（A股/ETF/港股）",
                       all((x.get("change_delayed") is False) == bool(d.get("market_opened"))
-                          for x in items if x.get("change_pct") is not None),
+                          for x in _nonfund),
                       f"market_opened={d.get('market_opened')}")
+                _funds = [x for x in items if x.get("kind") == "fund"]
+                if _funds:
+                    check("场外基金 change_delayed 按净值日期判断（带 nav_date）",
+                          all(("nav_date" in x) and
+                              (x.get("change_delayed") is
+                               (x.get("nav_date") != _bj_today()))
+                              for x in _funds if x.get("change_pct") is not None),
+                          str([(x.get("code"), x.get("nav_date"),
+                                x.get("change_delayed")) for x in _funds]))
         # 页面：默认隐藏代码列 + 有当日涨幅列
         st, b, _m, _h = http(f"{base}/watch")
         if st == 200:
