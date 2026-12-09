@@ -855,14 +855,121 @@ def _merge_last_period(bars, day_bars, period):
     return out, changed
 
 
-def _patch_stock_tail(bars, code, period="day"):
-    """**个股**的 TDX 日线陈旧时，用新浪补/重算。返回 (bars, 是否改过)。
+def _spot_bar_today(code):
+    """**盘中**用实时快照拼出「当天」这根 K 线。拿不到返回 None。
 
-    为什么需要（2026-12-08 实测）：
+    为什么需要（2026-12-09 实测）：
+      TDX 的本地日线是**盘后才下载**的，新浪/akshare 的**日线**接口盘中也不更新
+      当天 —— 所以盘中图上永远看不到今天这根（K 线末根停在昨天）。
+      但**实时快照**接口有今开/最高/最低/最新价，足够拼出当天的 bar。
+      指数接口早就是这么干的（`_fetch_index_spot_today`），个股这边补上。
+
+    ⚠️ **9:15 之前必须排除** —— 那时快照返回的是**上一交易日**的数据，
+      直接标成今天会凭空造出一根假 K 线。
+    ⚠️ 收盘后到日线源更新前（通常 15:30~16:00）也得靠快照顶住 ——
+      否则那段时间当天 K 线会先消失再出现。
+    """
+    bj = bj_now_naive()
+    hm = bj.hour * 60 + bj.minute
+    if bj.weekday() >= 5 or hm < 9 * 60 + 15:
+        return None
+    try:
+        import watchlist_search as _ws
+    except Exception:
+        return None
+    code_u = (code or "").strip().upper()
+    try:
+        # 腾讯优先（含今开/最高/最低/成交量），新浪兜底
+        spot = _ws._tx_quotes([code_u]) or {}
+        rec = spot.get(code_u)
+        if not rec or not rec.get("open") and not rec.get("high"):
+            spot = _ws._sina_a_quotes([code_u]) or {}
+            rec = spot.get(code_u)
+    except Exception as e:
+        logger.debug("拼当天K线取快照失败(%s): %s", code, type(e).__name__)
+        return None
+    if not rec:
+        return None
+    last = rec.get("price")
+    op = rec.get("open")
+    hi = rec.get("high")
+    lo = rec.get("low")
+    if last is None:
+        return None
+    # 开盘前/未成交时 open/high/low 都是 0 或缺 → 用昨收兜底（涨幅 0，正确）
+    if not op:
+        op = rec.get("pre_close") or last
+    if not hi:
+        hi = max(op, last)
+    if not lo:
+        lo = min(op, last)
+    return {"date": bj.strftime("%Y-%m-%d"),
+            "open": op, "high": hi, "low": lo, "close": last,
+            "volume": rec.get("volume") or 0.0}
+
+
+def _hk_spot_bar_today(code):
+    """**盘中**用实时快照拼出港股「当天」这根 K 线。拿不到返回 None。
+
+    ⚠️ **港股的字段顺序和 A 股不一样**：
+      新浪港股 `[3]`昨收 `[6]`现价；腾讯港股 `[3]`现价 `[4]`昨收。
+      所以不能复用 A 股那个函数。
+    """
+    bj = bj_now_naive()
+    hm = bj.hour * 60 + bj.minute
+    if bj.weekday() >= 5 or hm < 9 * 60 + 15:
+        return None
+    try:
+        import watchlist_search as _ws
+    except Exception:
+        return None
+    code_u = (code or "").strip().upper()
+    last = pre = op = hi = lo = None
+    vol = None
+    try:
+        tx = _ws._tx_quotes([code_u]) or {}
+        r = tx.get(code_u) or {}
+        if r:
+            last = r.get("price")
+            pre = r.get("pre_close")
+            op = r.get("open")
+            hi = r.get("high")
+            lo = r.get("low")
+            vol = r.get("volume")
+        if last is None:
+            sk = _ws._sina_hk_quotes([code_u]) or {}
+            r = sk.get(code_u) or {}
+            if r:
+                last = r.get("price")
+                pre = r.get("pre_close")
+    except Exception as e:
+        logger.debug("拼港股当天K线失败(%s): %s", code, type(e).__name__)
+        return None
+    if last is None:
+        return None
+    if not op:
+        op = pre or last
+    if not hi:
+        hi = max(op, last)
+    if not lo:
+        lo = min(op, last)
+    return {"date": bj.strftime("%Y-%m-%d"),
+            "open": op, "high": hi, "low": lo, "close": last,
+            "volume": vol or 0.0}
+
+
+def _patch_stock_tail(bars, code, period="day"):
+    """**个股**的 TDX 日线陈旧时，用新浪补/重算 + 盘中拼当天这根。返回 (bars, 是否改过)。
+
+    为什么需要（2026-12-08/09 实测）：
       通达信客户端从 12-07 12:32 一直跑着，本地日线只下到 **12-07 16:01**，
       12-08 收盘后一直没更新；而新浪/akshare 早就有 12-08 的收盘数据。
       原逻辑只在 TDX **完全没数据**时才回退新浪 ⇒ "数据陈旧"这一种完全漏掉，
       用户看到的就是"今天的K线没有"。
+
+    **盘中（2026-12-09 加）**：日线源盘中也不更新当天 → 光靠日线补尾，
+    盘中图上最后一根仍是**昨天**。所以额外用实时快照拼出「当天这根」
+    （`_spot_bar_today`），这样日K最后一根就是正在形成的那根。
 
     补尾只在 **TDX 末根日期 < 今天** 时才做：
       * TDX 末根 == 今天 → 盘中实时数据，不陈旧，不补（也不该补 ——
@@ -885,9 +992,18 @@ def _patch_stock_tail(bars, code, period="day"):
     if not last or last >= today:
         return bars, False            # 已有今天（含盘中实时）→ 不陈旧
 
+    # === 盘中：拼出「当天」这根（放在日线补尾之前，因为它最新）===
+    spot = _spot_bar_today(code)
+    day_bars = []
     if period in ("week", "month"):
         # 周/月：拉日线去**重算末根**，绝不把日线直接合进来
         day_bars = _fetch_stock_daily_sina(code, 40, adjust="")
+    else:
+        day_bars = _fetch_stock_daily_sina(code, 10, adjust="")
+    if spot:
+        day_bars = [b for b in day_bars if b.get("date") != spot["date"]] + [spot]
+
+    if period in ("week", "month"):
         if not day_bars:
             return bars, False
         merged, changed = _merge_last_period(bars, day_bars, period)
@@ -897,8 +1013,8 @@ def _patch_stock_tail(bars, code, period="day"):
                         merged[-1]["date"] if merged else "-")
         return merged, changed
 
-    # 日线：直接补尾部几根
-    tail = _fetch_stock_daily_sina(code, 10, adjust="")
+    # 日线：直接补尾部几根（day_bars 里已经含盘中拼出的「当天」这根）
+    tail = day_bars or _fetch_stock_daily_sina(code, 10, adjust="")
     if not tail:
         return bars, False
     have = {b.get("date") for b in bars}
@@ -913,8 +1029,9 @@ def _patch_stock_tail(bars, code, period="day"):
         if d:
             dedup[d] = b
     merged = sorted(dedup.values(), key=lambda b: b.get("date") or "")
-    logger.info("个股 %s %s K线补齐 %d 根(尾部): %s", code, period, len(extra),
-                ", ".join(b["date"] for b in extra))
+    logger.info("个股 %s %s K线补齐 %d 根(尾部): %s%s", code, period, len(extra),
+                ", ".join(b["date"] for b in extra),
+                "（含盘中实时根）" if spot else "")
     return merged, True
 
 
@@ -2934,13 +3051,24 @@ class Handler(BaseHTTPRequestHandler):
                 # 没在客户端打开过就是 0 根、打开过也只有当天 1 根 → 直接走 akshare
                 hk_full_bars = _fetch_hk_daily(code, 100000)
                 day_bars = hk_full_bars[-_STOCK_CHART_COUNT["day"]:]
+                # ⚠️ **盘中** akshare 的港股日线也不更新当天 → 用实时快照拼出
+                #    「今天这根」（与 A 股同一个做法），否则盘中末根停在昨天。
+                hk_spot = _hk_spot_bar_today(code)
+                if hk_spot:
+                    day_bars = [b for b in day_bars
+                                if b.get("date") != hk_spot["date"]] + [hk_spot]
+                    # ⚠️ **完整历史也要加上这根** —— 知行趋势线按**日期对齐**
+                    #    （`_zhixing_local(full_bars, window_bars)`），
+                    #    full 里缺了今天这根 → 对齐后少一个值 → 指标线短一根。
+                    hk_full_bars = [b for b in hk_full_bars
+                                    if b.get("date") != hk_spot["date"]] + [hk_spot]
                 if period == "day":
                     bars = day_bars
                 elif day_bars:
                     bars = _aggregate_by_period(day_bars, period)
                 source = "akshare"
                 if bars:
-                    note = "港股数据源：akshare"
+                    note = "港股数据源：akshare" + ("（含盘中实时根）" if hk_spot else "")
                 else:
                     note = "港股日线获取失败（akshare 接口不通或该股无数据）"
             elif _is_fund_code(code):
@@ -2985,8 +3113,13 @@ class Handler(BaseHTTPRequestHandler):
                     #    所以"数据陈旧"这一种情况完全漏掉了。
                     bars, patched = _patch_stock_tail(bars, code, period)
                     if patched:
-                        note = ("通达信本地日线未更新到最新，"
-                                "已用新浪日线补齐/重算")
+                        # ⚠️ 两种补法要分开说（2026-12-09）：
+                        #   · 补的是**已收盘**的日线 → 新浪日线
+                        #   · 补的是**当天正在形成**的这根 → 实时快照拼的
+                        _has_today = bool(bars) and \
+                            bars[-1].get("date") == bj_now_naive().strftime("%Y-%m-%d")
+                        note = ("通达信本地日线未更新到最新，已用新浪日线补齐"
+                                + ("（末根为盘中实时快照拼出）" if _has_today else ""))
             prev_close = bars[-2]["close"] if len(bars) >= 2 else None
         else:
             # 场外基金没有分时（只有每日净值）→ 明确报 400，

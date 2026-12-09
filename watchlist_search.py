@@ -519,9 +519,35 @@ def _tx_quotes(codes):
                 now_p = pre
             else:
                 continue
-        out[code] = {"price": now_p,
-                     "pre_close": pre if pre > 0 else None}
+        rec = {"price": now_p, "pre_close": pre if pre > 0 else None}
+        # ⚠️ 额外带出**日内**字段（2026-12-09 加）：盘中拼"当天这根 K 线"要用
+        #    open=今开 high=最高 low=最低 close=现价。
+        #    TDX 的日线是盘后才下的 —— 盘中图上永远看不到今天这根，
+        #    指数接口早就用快照拼过（_fetch_index_spot_today），个股这边补上。
+        _o = _num_or_none(f[5] if len(f) > 5 else None)
+        _h = _num_or_none(f[33] if len(f) > 33 else None)
+        _l = _num_or_none(f[34] if len(f) > 34 else None)
+        _v = _num_or_none(f[6] if len(f) > 6 else None)
+        if _o or _h or _l:
+            rec["open"] = _o
+            rec["high"] = _h
+            rec["low"] = _l
+            rec["volume"] = _v
+        out[code] = rec
     return out
+
+
+def _num_or_none(v):
+    """转 float；None / 非数字 / NaN 一律 None（与 remind_calc.num_or_none 同语义）"""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    if f != f or f in (float("inf"), float("-inf")):
+        return None
+    return f
 
 
 def _sina_a_quotes(codes):
@@ -599,8 +625,20 @@ def _sina_a_quotes(codes):
                 now_p = pre
             else:
                 continue                  # 新浪对不支持的品种返回全 0
-        out[code] = {"price": now_p,
-                     "pre_close": pre if pre > 0 else None}
+        rec = {"price": now_p, "pre_close": pre if pre > 0 else None}
+        # ⚠️ 额外带出**日内**字段（2026-12-09 加）：盘中拼"当天这根 K 线"要用
+        #    open=今开 high=最高 low=最低 close=现价。
+        #    新浪 A 股字段：[1]今开 [2]昨收 [3]现价 [4]最高 [5]最低 [8]成交量(股)
+        _o = _num_or_none(f[1] if len(f) > 1 else None)
+        _h = _num_or_none(f[4] if len(f) > 4 else None)
+        _l = _num_or_none(f[5] if len(f) > 5 else None)
+        _v = _num_or_none(f[8] if len(f) > 8 else None)
+        if _o or _h or _l:
+            rec["open"] = _o
+            rec["high"] = _h
+            rec["low"] = _l
+            rec["volume"] = _v
+        out[code] = rec
     if out:
         with _LOCK:
             _A_QUOTE_CACHE["items"].update(out)

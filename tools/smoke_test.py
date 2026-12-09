@@ -204,6 +204,19 @@ def main() -> int:
                         check("ETF 的 K 线也补齐了（走 fund_etf_hist_sina）",
                               _eb[-1].get("date") >= _days_ago(5),
                               f"末根={_eb[-1].get('date')}")
+                        # ⚠️ **盘中必须有"当天这根"** —— TDX 本地日线盘后才下、
+                        #    日线源盘中也不更新当天，光补日线的话末根会停在昨天。
+                        #    正确做法是用实时快照拼出当天（open/high/low/close）。
+                        _lastb = _eb[-1]
+                        if _bj_today() == _lastb.get("date"):
+                            check("ETF 的当天这根带完整 OHLC（实时快照拼的）",
+                                  all(_lastb.get(k) is not None
+                                      for k in ("open", "high", "low", "close")),
+                                  str(_lastb))
+                        else:
+                            check("非交易时段：末根是最近的已完成交易日（可接受）",
+                                  _lastb.get("date") >= _days_ago(5),
+                                  f"末根={_lastb.get('date')}")
                 # 周期粒度不能被日线污染（周K 不能出现连续几天两根）
                 _dates = [x.get("date") for x in _bars]
                 check("K线日期不重复", len(_dates) == len(set(_dates)),
