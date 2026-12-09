@@ -89,20 +89,26 @@ def find_main():
 def send_code(hwnd, code):
     """进经典界面 → 敲代码 + 回车。
 
-    ⚠️ **必须先 F4**：停在首页（版面）时敲代码不跳转 —— 实测发完代码
-    窗口标题仍是「版面-知行合一」，数据也没下载。
+    ⚠️ 实测要点（2026-12-07）：
+      · 停在首页（版面）时敲代码**不跳转** —— 必须先 F4 进经典界面
+      · F4 后界面还在加载时要等，否则代码被吞掉
+      · 回车后要给足下载时间（通达信按需下载）
     """
     user32.SetForegroundWindow(hwnd)
-    time.sleep(0.6)
+    time.sleep(0.8)
     # F4 → 经典行情界面
     user32.PostMessageW(hwnd, WM_KEYDOWN, 0x73, 0)   # VK_F4
     user32.PostMessageW(hwnd, WM_KEYUP, 0x73, 0)
-    time.sleep(2.5)
+    time.sleep(4.0)
+    # ESC 退出可能卡住的子视图，再敲代码
+    user32.PostMessageW(hwnd, WM_KEYDOWN, 0x1B, 0)   # VK_ESCAPE
+    user32.PostMessageW(hwnd, WM_KEYUP, 0x1B, 0)
+    time.sleep(1.0)
     for ch in code:
         user32.PostMessageW(hwnd, WM_KEYDOWN, ord(ch), 0)
         user32.PostMessageW(hwnd, WM_KEYUP, ord(ch), 0)
-        time.sleep(0.15)
-    time.sleep(0.4)
+        time.sleep(0.2)
+    time.sleep(1.0)
     user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0)
     user32.PostMessageW(hwnd, WM_KEYUP, VK_RETURN, 0)
 

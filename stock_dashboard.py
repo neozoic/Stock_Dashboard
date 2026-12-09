@@ -2783,7 +2783,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_health()
         elif route == "/api/alerts":
             self._serve_alerts()
-            self._serve_alerts()
+        elif route == "/api/remind/_probe2":
+            self._serve_ot_probe()
         elif route == "/api/feishu/status":
             self._serve_feishu_status()
         elif route == "/api/select/summary":
@@ -4087,6 +4088,83 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             health["market_flow_cache"] = {"error": "unavailable"}
         self._send_json_response(200, health)
+
+    def _serve_ot_probe(self):
+        """⚠️ 临时探测端点（2026-12-07，验证完即删）—— /api/remind/_probe2?code=005561
+
+        验证 `tq.refresh_kline(['005561.OT'], '1d')` 能不能触发通达信
+        下载场外基金的日线（落到 vipdoc/ot/）。
+        目标：**和通达信 GUI 显示的 KDJ 完全对齐** —— 同一份数据 +
+        同一个公式引擎（formula_zb），结果必然一致。
+
+        ⚠️ 必须在看板进程内跑 —— 独立进程 import tdx_client 会 init 一个
+           TQ 槽位（可能和看板抢 mode 1），退出时 close 还会把它关掉。
+        """
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        code = (qs.get("code", ["005561"])[0] or "").strip().upper()
+        full = code if code.endswith(".OT") else code + ".OT"
+        out = {"ok": True, "code": full}
+
+        def _ot_dir():
+            try:
+                return sorted(os.listdir(r"C:\new_tdx64\vipdoc\ot"))
+            except OSError:
+                return []
+
+        out["files_before"] = _ot_dir()
+        try:
+            import tdx_client
+            from tqcenter import tq as _tq
+            # ① refresh_kline —— 会不会触发下载？
+            try:
+                r = _tq.refresh_kline([full], "1d")
+                out["refresh_kline"] = {"ret": str(r)[:80]}
+            except Exception as e:
+                out["refresh_kline"] = {"error": type(e).__name__,
+                                        "msg": str(e)[:120]}
+            import time as _t
+            _t.sleep(8)
+            out["files_after"] = _ot_dir()
+            # ② 再读 K 线
+            for per in ("1d", "1w"):
+                try:
+                    raw = tdx_client.get_minute_bars([full], period=per, count=30)
+                    g = (raw or {}).get(full) or {}
+                    ts = (g.get("timestamps") or [])
+                    o = g.get("Open") or []
+                    h = g.get("High") or []
+                    lo = g.get("Low") or []
+                    c = g.get("Close") or []
+                    v = g.get("Volume") or []
+                    same_hl = bool(h) and all(
+                        abs(h[i] - lo[i]) < 1e-9 for i in range(len(h)))
+                    out["kline_%s" % per] = {
+                        "n": len(ts),
+                        "last3": [{"date": ts[i], "o": o[i], "h": h[i], "l": lo[i],
+                                   "c": c[i], "v": v[i]}
+                                  for i in range(max(0, len(ts) - 3), len(ts))],
+                        "high_equals_low": same_hl,
+                    }
+                except Exception as e:
+                    out["kline_%s" % per] = {"error": type(e).__name__}
+            # ③ 公式引擎算 KDJ（通达信 GUI 用的就是这个）
+            try:
+                ind = tdx_client.get_formula_indicator("KDJ", "9,3,3", full,
+                                                       period="1d", count=30)
+                lines = ind.get("lines") if isinstance(ind, dict) else None
+                out["formula_kdj"] = {
+                    "lines": [{"name": ln.get("name"),
+                               "n": len(ln.get("values") or []),
+                               "last": (ln.get("values") or [None])[-1]}
+                              for ln in (lines or [])]}
+            except Exception as e:
+                out["formula_kdj"] = {"error": type(e).__name__,
+                                      "msg": str(e)[:150]}
+        except Exception as e:
+            out["ok"] = False
+            out["error"] = "%s: %s" % (type(e).__name__, e)
+        self._send_json_response(200, out)
 
     def _serve_alerts(self):
         """实时异动监测状态"""
