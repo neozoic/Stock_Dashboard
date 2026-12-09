@@ -999,6 +999,56 @@ def get_minute_bars(stock_list, period: str = "1m", count: Optional[int] = None,
 
 
 # ============================================================
+# 刷新缓存 / 刷新K线（客户端自己的「刷新数据」命令）
+# ============================================================
+#
+# 这两个是 **TPythClient.dll** 的导出，是真正的"命令"（不是 GUI 交互）：
+#   ReFreshCacheAll (run_id, {"market": N, "force": bool}, timeout)
+#   ReFreshCacheKLine(run_id, codes, period, timeout)
+#
+# ⚠️ **实测结论（2026-12-10）**：这两个都**不会**批量下日线文件 ——
+#    `refresh_cache` 刷的是行情快照，`refresh_kline` 只对"按需单只"生效。
+#    批量下沪深京日线仍然只有客户端自己的「盘后数据下载」
+#    （见 tools/tdx_afterhours.py）。留这两个封装是因为它们对
+#    **单只**股票的按需补数据有用（没在客户端打开过的票，TQ 返回空）。
+
+def refresh_cache(market: str = "AG", force: bool = False, timeout: int = 180):
+    """让客户端刷新某个市场的行情缓存（`ReFreshCacheAll`）。
+
+    `market` 用 TQ 的写法（'AG'=A股 / 'HK'=港股 / 'US'=美股）。
+    返回客户端的原始回执（JSON 字符串 → dict）或 None。
+    """
+    if not _ensure_ready_silent():
+        return None
+    raw = _call_with_timeout(
+        tq.refresh_cache, market=market, force=bool(force),
+        default=None, timeout=timeout,
+        label="refresh_cache(%s,force=%s)" % (market, force),
+    )
+    return _jsonable(raw) if raw is not None else None
+
+
+def refresh_kline(stock_list, period: str = "1d", timeout: int = 600):
+    """让客户端刷新指定股票的K线缓存（`ReFreshCacheKLine`）。
+
+    period 只支持 '1m' / '5m' / '1d'（客户端侧的限制）。
+    """
+    if isinstance(stock_list, str):
+        stock_list = [stock_list]
+    stock_list = list(stock_list or [])
+    if not stock_list:
+        return None
+    if not _ensure_ready_silent():
+        return None
+    raw = _call_with_timeout(
+        tq.refresh_kline, stock_list=stock_list, period=period,
+        default=None, timeout=timeout,
+        label="refresh_kline(%s,%d只)" % (period, len(stock_list)),
+    )
+    return _jsonable(raw) if raw is not None else None
+
+
+# ============================================================
 # 预警信号回推（send_warn）
 # ============================================================
 

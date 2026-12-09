@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-注册「通达信盘后数据同步」计划任务（每天 15:50）
+注册「通达信盘后数据同步」计划任务（每天 16:30）
 
 为什么
 ----
@@ -26,14 +26,15 @@ V7.72 里**没有**可见的「盘后数据下载」菜单项 —— 数据页�
 下一个 5 分钟节点把看板拉起来；而且客户端没起来时看门狗走的是
 「通达信未登录」分支，**不会**误报「看板连不上通达信」。
 
-时间选 **15:50**：
-  - 15:00 A 股收盘，留 50 分钟给通达信/交易所把日线发下来
-  - 避开 0AMV 的每日任务（15:30）—— 见下方"错峰"说明
+时间选 **16:30**：
+  - 15:00 A 股收盘，留 90 分钟给通达信/交易所把日线发下来
+    （通达信自己的定时下载也在收盘后，15:50 偶尔会拿到不完整的日线）
+  - 避开 0AMV 的每日任务（15:30 收盘 + 活跃市值推送）—— 见下方"错峰"说明
 
 错峰
 ----
 0AMV 的每日任务（`compass_0amv/daily_0amv.py`）也在盘后跑，
-两边都要用指南针/通达信。**本任务用 schtasks 注册在 15:50**。
+两边都要用指南针/通达信。**本任务用 schtasks 注册在 16:30**。
 
 安装：
     python tools/install_tdx_afterhours.py            # 注册
@@ -49,7 +50,7 @@ PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(PROJECT_DIR, "tools", "tdx_afterhours.py")
 TASK_NAME = "TDX_AfterHours_Sync"
 PYTHON = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-RUN_AT = "15:50"
+RUN_AT = "16:30"
 
 
 def run(args):

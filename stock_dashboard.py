@@ -2801,6 +2801,9 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_oamv_push_status()
         elif route.startswith("/api/indicator"):
             self._serve_indicator()
+        # 通达信客户端的「刷新数据」命令（TPythClient.dll 的 ReFreshCacheAll）
+        elif route == "/api/tdx/refresh":
+            self._serve_tdx_refresh()
         elif route.startswith("/api/data/period_compare"):
             self._serve_period_compare()
         elif route.startswith("/api/data/daily_top"):
@@ -3840,6 +3843,62 @@ class Handler(BaseHTTPRequestHandler):
             "arg": arg,
             "period": period,
             "data": result,
+        })
+
+    def _serve_tdx_refresh(self):
+        """GET /api/tdx/refresh?market=AG&force=1[&codes=600519.SH,000001.SZ&period=1d]
+
+        让**通达信客户端**去刷新自己的缓存 —— 走 TPythClient.dll 的
+        `ReFreshCacheAll` / `ReFreshCacheKLine`，**不是 GUI 交互**。
+
+        - `market=AG`（默认）/ HK / US …
+        - `force=1` 强制重新拉
+        - 给了 `codes` 就走 `ReFreshCacheKLine`（单只按需补数据），`period` 只支持 1m/5m/1d
+
+        ⚠️ **实测（2026-12-10）：这两个命令都不会批量下沪深京日线文件** ——
+           `refresh_cache` 刷的是行情快照，`refresh_kline` 只对"按需单只"生效。
+           批量下日线仍然只有客户端自己的「盘后数据下载」
+           （见 tools/tdx_afterhours.py）。这里暴露出来是为了能脚本化地
+           触发**单只**补数据 / 刷快照（不用点界面）。
+        """
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        market = (qs.get("market", ["AG"])[0] or "AG").strip().upper()
+        force = (qs.get("force", ["0"])[0] or "0").strip() in ("1", "true", "yes")
+        period = (qs.get("period", ["1d"])[0] or "1d").strip().lower()
+        codes = [c.strip().upper() for c in
+                 (qs.get("codes", [""])[0] or "").split(",") if c.strip()]
+        if not TDX_OK:
+            self._send_json_response(503, {"ok": False, "code": 503,
+                                           "error": "tdx_unavailable",
+                                           "message": "tdx_client 不可用"})
+            return
+        try:
+            if codes:
+                if period not in ("1m", "5m", "1d"):
+                    self._send_json_response(400, {"ok": False, "code": 400,
+                                                   "error": "invalid_period",
+                                                   "message": "period 仅支持 1m / 5m / 1d"})
+                    return
+                result = tdx_client.refresh_kline(codes, period=period)
+            else:
+                result = tdx_client.refresh_cache(market=market, force=force)
+        except Exception as e:
+            logger.warning("tdx refresh 异常: %s", e)
+            self._send_json_response(503, {"ok": False, "code": 503,
+                                           "error": "tdx_error",
+                                           "message": "刷新失败"})
+            return
+        if result is None:
+            self._send_json_response(503, {"ok": False, "code": 503,
+                                           "error": "tdx_unavailable",
+                                           "message": "通达信 TQ 调用失败或超时"})
+            return
+        self._send_json_response(200, {
+            "ok": True,
+            "mode": "refresh_kline" if codes else "refresh_cache",
+            "market": market, "force": force, "period": period,
+            "codes": codes, "result": result,
         })
 
     def _serve_period_compare(self):
