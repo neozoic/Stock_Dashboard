@@ -455,6 +455,75 @@ def _sina_symbol(code):
     return (p + num) if p else None
 
 
+def _tx_symbol(code):
+    """600519.SH -> sh600519；00700.HK -> hk00700（腾讯的港股格式实测就是 hk 前缀）。"""
+    try:
+        num, mkt = code.split(".")
+    except (AttributeError, ValueError):
+        return None
+    p = {"SH": "sh", "SZ": "sz", "BJ": "bj", "HK": "hk"}.get(mkt.upper())
+    return (p + num) if p else None
+
+
+def _tx_quotes(codes):
+    """腾讯行情（`qt.gtimg.cn/q=sh600519,hk00700,...`）—— **一次请求拿全部**。
+
+    字段位置（2026-12-09 实测，A股 88 个 / 港股 78 个，位置**完全一致**）：
+      [1] 名称  [2] 代码  [3] 现价  [4] 昨收  [5] 今开
+      [31] 涨跌额  [32] 涨跌幅%  [33] 最高  [34] 最低
+
+    ⚠️ **为什么加这个源**（2026-12-09）：
+      新浪是**间歇性**挂的 —— 实测 2026-12-08 13:56~16:01 有 **343 次**
+      `getaddrinfo failed`（DNS 解析挂），期间所有 A 股涨幅都退回了
+      通达信快照（而快照停在 12-07 → 显示两天前的涨幅）。
+      多一个源 = 一个挂了另一个顶上。
+    ⚠️ 腾讯对**场外基金**不支持（只有场内 ETF 和股票）。
+    """
+    out = {}
+    syms = []
+    code_by_sym = {}
+    for c in codes:
+        sym = _tx_symbol(c)
+        if not sym:
+            continue
+        syms.append(sym)
+        code_by_sym[sym] = c
+    if not syms:
+        return out
+    try:
+        import urllib.request
+        url = "https://qt.gtimg.cn/q=" + ",".join(syms)
+        req = urllib.request.Request(url, headers={"Referer": "https://gu.qq.com/"})
+        raw = urllib.request.urlopen(req, timeout=6).read().decode("gbk", "replace")
+    except Exception as e:
+        logger.warning("腾讯行情失败: %s: %s", type(e).__name__, str(e)[:100])
+        return out
+    for line in raw.strip().split("\n"):
+        if '="' not in line:
+            continue
+        key = line.split("=")[0].replace("v_", "").strip()
+        code = code_by_sym.get(key)
+        if not code:
+            continue
+        f = line.split('="', 1)[1].rstrip('";').split("~")
+        if len(f) < 5:
+            continue
+        try:
+            now_p = float(f[3])
+            pre = float(f[4])
+        except (TypeError, ValueError):
+            continue
+        if now_p <= 0:
+            # 开盘前腾讯的现价也是 0 → 用昨收当现价（涨幅 0，正确）
+            if pre > 0:
+                now_p = pre
+            else:
+                continue
+        out[code] = {"price": now_p,
+                     "pre_close": pre if pre > 0 else None}
+    return out
+
+
 def _sina_a_quotes(codes):
     """A 股/ETF 现价走新浪（`hq.sinajs.cn/list=sh600519,sz000001,...`）。
 
@@ -641,29 +710,59 @@ def quotes(codes):
     #    几乎变成"一直转"。并行后慢的那路不再拖累其他两路。
     from concurrent.futures import ThreadPoolExecutor
 
-    def _a_quotes():
-        """A 股/ETF：**新浪优先**，TDX 快照兜底。
+    def _market_quotes():
+        """A 股/ETF/港股现价：**腾讯 + 新浪双源并发**，谁先成功用谁。
 
-        ⚠️ **为什么新浪优先**（2026-12-08 实测）：
-          通达信客户端从 12-07 12:32 一直跑着，它的本地日线**和快照**
-          都停在 12-07 —— 而当天（12-08）收盘后新浪早就是正确数据了。
-          TDX 客户端的数据下载不刷新时，只有外部源能给对数。
-          实测同一时刻：新浪 兆易创新 现价 225.68 = 当日收盘；
-                        TDX 快照 现价 218.50 = 停在 12-07。
+        ⚠️ **为什么要两个源**（2026-12-09）：
+          新浪是**间歇性**挂的 —— 实测 2026-12-08 13:56~16:01 有 **343 次**
+          `getaddrinfo failed`（DNS 解析挂），期间所有 A 股涨幅都退回了
+          通达信快照 —— 而快照停在 12-07，用户看到的是**两天前**的涨幅。
+          多一个源 = 一个挂了另一个顶上。
+          腾讯（qt.gtimg.cn）实测 0.25 秒可用，且**一次请求覆盖 A股+港股+ETF**。
+
+        ⚠️ **通达信快照只做最后的兜底**：
+          它读的是客户端本地数据，客户端不更新时就停在旧日期
+          （2026-12-08 实测停在 12-07）—— 兜底值要标 `stale`。
         """
-        if not a_codes:
+        need = a_codes + hk_codes
+        if not need:
             return {}
         res = {}
-        # ① 新浪批量（一次请求拿全部 SH/SZ；BJ 新浪不支持会返回 0）
-        sina = _sina_a_quotes(a_codes)
-        res.update(sina)
-        # ② 新浪没覆盖的（BJ / 失败）→ TDX 快照兜底
-        rest = [c for c in a_codes if c not in res]
-        if not rest:
+
+        # ① 双源并发：腾讯一次拿全部，新浪分 A/港两路
+        from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            futs = [ex.submit(_tx_quotes, need),
+                    ex.submit(_sina_a_quotes, a_codes),
+                    ex.submit(_sina_hk_quotes, hk_codes)]
+            done, pending = wait(futs, timeout=8,
+                                 return_when=FIRST_COMPLETED)
+            # 谁先成功用谁；不等的那些直接放弃（它们的结果没意义了）
+            for fut in done:
+                try:
+                    r = fut.result(timeout=1)
+                except Exception:
+                    continue
+                if r:
+                    res.update(r)
+            if pending:
+                # 都还没回 → 再等等（最多 5 秒）
+                done2, _ = wait(pending, timeout=5,
+                                return_when=FIRST_COMPLETED)
+                for fut in done2:
+                    try:
+                        r = fut.result(timeout=1)
+                    except Exception:
+                        continue
+                    if r:
+                        res.update(r)
+        if res:
             return res
+
+        # ② 两个外部源都挂了 → 通达信快照兜底（可能滞后，标 stale）
         try:
             import tdx_client
-            rows = (tdx_client.batch_snapshot(rest, max_workers=4,
+            rows = (tdx_client.batch_snapshot(need, max_workers=4,
                                              timeout=15) or [])
             for r in rows:
                 c = r.get("code")
@@ -681,7 +780,7 @@ def quotes(codes):
                     except (TypeError, ValueError):
                         pass
                 if d:
-                    # ⚠️ **标 stale**：TDX 兜底意味着新浪没覆盖（BJ）或新浪挂了。
+                    # ⚠️ **标 stale**：TDX 兜底意味着外部源都挂了。
                     #    而 TDX 客户端的数据可能**停在几天前**（2026-12-08 实测：
                     #    快照停在 12-07），前端要能提示"这个数可能滞后"，
                     #    否则用户会把两天前的涨幅当成今天的。
@@ -690,15 +789,6 @@ def quotes(codes):
         except Exception as e:
             logger.warning("批量取现价失败: %s", type(e).__name__)
         return res
-
-    def _hk_quotes():
-        if not hk_codes:
-            return {}
-        try:
-            return _sina_hk_quotes(hk_codes)
-        except Exception as e:
-            logger.warning("港股行情失败: %s", type(e).__name__)
-            return {}
 
     def _f_quotes():
         if not fund_codes:
@@ -709,8 +799,8 @@ def quotes(codes):
             logger.warning("场外基金行情失败: %s", type(e).__name__)
             return {}
 
-    with ThreadPoolExecutor(max_workers=3) as ex:
-        futs = [ex.submit(_a_quotes), ex.submit(_hk_quotes), ex.submit(_f_quotes)]
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        futs = [ex.submit(_market_quotes), ex.submit(_f_quotes)]
         for fut in futs:
             try:
                 for c, v in fut.result().items():
