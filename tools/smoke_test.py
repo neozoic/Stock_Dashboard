@@ -191,6 +191,19 @@ def main() -> int:
                 _last = _bars[-1].get("date")
                 check("个股K线末根不早于最近 5 个自然日（补尾生效）",
                       _last >= _days_ago(5), f"末根={_last}")
+                # ⚠️ **ETF 必须单独验** —— 2026-12-09 实测：
+                #    `ak.stock_zh_a_daily` 对 ETF 抛 JSONDecodeError（只认股票），
+                #    补尾对 ETF 静默失败 → 588170 的末根停在 12-07。
+                #    修法：ETF 走 `ak.fund_etf_hist_sina`。
+                st_etf, b_etf, _m2, _h2 = http(
+                    f"{base}/api/stock/chart?code=588170.SH&period=day", timeout=40)
+                if st_etf == 200:
+                    d_etf = json.loads(b_etf.decode("utf-8", "replace"))
+                    _eb = d_etf.get("bars") or []
+                    if _eb:
+                        check("ETF 的 K 线也补齐了（走 fund_etf_hist_sina）",
+                              _eb[-1].get("date") >= _days_ago(5),
+                              f"末根={_eb[-1].get('date')}")
                 # 周期粒度不能被日线污染（周K 不能出现连续几天两根）
                 _dates = [x.get("date") for x in _bars]
                 check("K线日期不重复", len(_dates) == len(set(_dates)),

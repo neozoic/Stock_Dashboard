@@ -1069,13 +1069,74 @@ def _stock_name(code):
     return name
 
 
+def _is_etf_code(code):
+    """是不是场内 ETF（代码前缀 51/52/56/58/15/16/18）。
+
+    ⚠️ **ETF 的日线必须走 `fund_etf_hist_sina`** ——
+    `stock_zh_a_daily` 对 ETF 会抛 `JSONDecodeError`（接口只认股票），
+    于是补尾对 ETF 静默失败（2026-12-09 实测：588170 末根停在 12-07）。
+    """
+    c = (code or "").strip().upper()
+    if "." not in c:
+        return False
+    num = c.split(".")[0]
+    return num.startswith(("51", "52", "56", "58", "15", "16", "18"))
+
+
+def _fetch_etf_daily_sina(code, count=250):
+    """**场内 ETF** 的新浪日线（`ak.fund_etf_hist_sina`）。返回 bars 列表。
+
+    ⚠️ 为什么 ETF 要单独一套（2026-12-09 实测）：
+      `ak.stock_zh_a_daily(symbol='sh588170')` → **JSONDecodeError**
+      （这个接口只认股票，不认 ETF）。异常被 `_call_akshare_silent` 吞掉 →
+      补尾拿不到数据 → ETF 的 K 线末根停在旧日期（588170 停在 12-07）。
+      `ak.fund_etf_hist_sina` 是新浪的 ETF 历史，**不复权**（字段里没有 adjust
+      参数），和 TDX 的 `dividend_type="none"` 口径正好一致。
+    """
+    symbol = _sina_symbol(code)
+    if not symbol or not AK_OK:
+        return []
+    now = time.time()
+    cache_key = (code, int(count), "etf")
+    with _STOCK_MINUTE_LOCK:
+        hit = _STOCK_DAILY_CACHE.get(cache_key)
+        if hit and now - hit["ts"] < _STOCK_DAILY_TTL:
+            return hit["bars"]
+    bars = []
+    try:
+        df = _call_akshare_silent(ak.fund_etf_hist_sina, symbol=symbol)
+        if df is not None and len(df):
+            df = df.tail(int(count))
+            for _, row in df.iterrows():
+                bars.append({
+                    "date": str(row.get("date"))[:10],
+                    "open": _fnum(row.get("open")),
+                    "high": _fnum(row.get("high")),
+                    "low": _fnum(row.get("low")),
+                    "close": _fnum(row.get("close")),
+                    "volume": _fnum(row.get("volume")),
+                    "amount": _fnum(row.get("amount")),
+                })
+    except Exception as e:
+        logger.warning("新浪ETF日线拉取失败(%s): %s", code, type(e).__name__)
+        return []
+    if bars:
+        with _STOCK_MINUTE_LOCK:
+            _STOCK_DAILY_CACHE[cache_key] = {"ts": now, "bars": bars}
+    return bars
+
+
 def _fetch_stock_daily_sina(code, count=250, adjust="qfq"):
     """新浪日线（TDX 本地没有该股时兜底）。返回 bars 列表。
 
     adjust：日/周/月 K 用前复权（qfq）；分时的"昨收"基准线必须用**不复权**
     —— 分时 bar 本身是 adjust="" 拉的不复权价，拿前复权的昨收去画基准线，
     除权除息股的基准线会画在完全错误的价位上。
+
+    ⚠️ **ETF 走 `_fetch_etf_daily_sina`** —— `stock_zh_a_daily` 不认 ETF。
     """
+    if _is_etf_code(code):
+        return _fetch_etf_daily_sina(code, count)
     symbol = _sina_symbol(code)
     if not symbol or not AK_OK:
         return []
