@@ -3248,7 +3248,12 @@ class Handler(BaseHTTPRequestHandler):
             if now.weekday() > 4:          # 日历不可用时降级为只判周末
                 return False
         # A 股 9:30 开盘；港股也是 9:30（北京时间）。开盘前行情仍是昨收。
-        return (now.hour, now.minute) >= (9, 30)
+        # ⚠️ **9:15 就开始集合竞价**（沪市 9:15-9:25，深市 9:15-9:20），
+        #    那时已经有"当日价格"了 —— 用 9:30 判断会把集合竞价的实时价
+        #    误标成"上一交易日的"（前端打「延」）。
+        #    实测 2026-12-09 09:25：新浪已返回当日竞价价（兆易创新 221.00，
+        #    昨收 225.68 → -2.07%），这时标「延」是错的。
+        return (now.hour, now.minute) >= (9, 15)
 
     def _serve_watchlist(self):
         """GET /api/watchlist — 自选清单 + 现价 + 盈亏 + 当日涨幅"""
@@ -3306,6 +3311,9 @@ class Handler(BaseHTTPRequestHandler):
                 "change_pct": chg,
                 # 未开盘 → 行情还是上一交易日的，涨幅是上一交易日的（前端标「延」）
                 "change_delayed": delayed,
+                # True = 现价来自通达信快照（可能**滞后几天**，
+                # 因为通达信客户端的数据下载不刷新）—— 前端要提示
+                "price_stale": bool(quote.get("stale")),
                 # 场外基金的净值日期（前端可显示"净值截至 X"）
                 "nav_date": quote.get("nav_date"),
                 "pnl": pnl, "pnl_pct": pnl_pct,

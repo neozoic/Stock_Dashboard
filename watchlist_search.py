@@ -518,8 +518,18 @@ def _sina_a_quotes(codes):
             pre = float(f[2])
         except (TypeError, ValueError):
             continue
+        # ⚠️ **开盘前（和集合竞价刚开始的几分钟）现价字段是 0** ——
+        #    实测 2026-12-09 09:22（开盘前 8 分钟）：
+        #      f[1]今开=0.000  f[2]昨收=225.680  f[3]现价=0.000
+        #    这时"现价 = 昨收"才是对的（还没成交，涨幅就是 0）。
+        #    之前在这里 `continue` 掉 → 整只没取到 → 退回 TDX 快照 ——
+        #    而 TDX 快照停在 12-07，用户看到的涨幅是**两天前的**（-5.77%），
+        #    比显示 0% 糟糕得多。
         if now_p <= 0:
-            continue                      # 新浪对不支持的品种返回全 0
+            if pre > 0:
+                now_p = pre
+            else:
+                continue                  # 新浪对不支持的品种返回全 0
         out[code] = {"price": now_p,
                      "pre_close": pre if pre > 0 else None}
     if out:
@@ -671,6 +681,11 @@ def quotes(codes):
                     except (TypeError, ValueError):
                         pass
                 if d:
+                    # ⚠️ **标 stale**：TDX 兜底意味着新浪没覆盖（BJ）或新浪挂了。
+                    #    而 TDX 客户端的数据可能**停在几天前**（2026-12-08 实测：
+                    #    快照停在 12-07），前端要能提示"这个数可能滞后"，
+                    #    否则用户会把两天前的涨幅当成今天的。
+                    d["stale"] = True
                     res[c] = d
         except Exception as e:
             logger.warning("批量取现价失败: %s", type(e).__name__)

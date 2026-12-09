@@ -132,6 +132,13 @@
     color: var(--ink-3); background: rgba(255, 255, 255, .07);
     border: 1px solid var(--line-2);
   }
+  /* 「旧」= 现价来自通达信快照兜底，可能滞后几天（通达信客户端数据未更新）。
+     跟「延」区分：「延」是口径（上一交易日的），「旧」是数据源（可能过期）。 */
+  .wl-chg .dly.stale {
+    right: 16px;
+    color: var(--warn-ink); background: var(--warn-wash);
+    border-color: var(--warn-line);
+  }
   /* 代码列默认隐藏（用户 2026-12-07 定的），用开关展开 */
   .wl-hide-code .wl-code { display: none; }
   .wl-toggle {
@@ -304,6 +311,12 @@
       var dly = it.change_delayed
         ? '<span class="dly" title="' + esc(dlyTitle) + '">延</span>'
         : "";
+      // ⚠️ price_stale = 现价来自通达信快照兜底（新浪没覆盖/挂了），
+      //    而通达信客户端的数据可能**停在几天前** —— 必须标出来，
+      //    否则用户会把两天前的涨幅当成今天的。
+      var staleTip = it.price_stale
+        ? '<span class="dly stale" title="现价来自通达信快照，可能滞后（通达信客户端的数据未更新）">旧</span>'
+        : "";
       // 「提醒」列：**只显示，不交互**（2026-12-07 上线）。
       // 勾选在侧栏里改 —— 行内放 checkbox 有两个坑：
       //   ① 行点击委托（#wl-body）会开侧栏，checkbox 必须 stopPropagation，漏了就弹侧栏；
@@ -320,7 +333,7 @@
         : '<span class="wl-rm-none">—</span>';
       return '<tr data-code="' + esc(it.code) + '" data-name="' + esc(it.name) + '">' +
         '<td class="wl-name">' + esc(it.name || "--") + badge + "</td>" +
-        '<td class="num wl-chg ' + chgCls + '" data-cell="chg">' + fmtPct(it.change_pct) + dly + "</td>" +
+        '<td class="num wl-chg ' + chgCls + '" data-cell="chg">' + fmtPct(it.change_pct) + dly + staleTip + "</td>" +
         '<td class="wl-code">' + esc(it.code) + "</td>" +
         '<td class="num ' + pnlCls + '" data-cell="pnl">' + fmtMoney(it.pnl) + "</td>" +
         '<td class="num ' + pctCls + '" data-cell="pnl_pct">' + fmtPct(it.pnl_pct) + "</td>" +
@@ -393,6 +406,9 @@
                 it.kind === "fund"
                   ? "净值收盘后才公布 —— 这个涨幅是上一交易日的"
                   : "今天还没开盘 —— 这是上一交易日的涨幅") + '">延</span>'
+            : "") +
+          (it.price_stale
+            ? '<span class="dly stale" title="现价来自通达信快照，可能滞后（通达信客户端的数据未更新）">旧</span>'
             : "");
       }
       var pnlEl = tr.querySelector('[data-cell="pnl"]');

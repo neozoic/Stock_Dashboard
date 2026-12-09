@@ -218,8 +218,11 @@ def main() -> int:
                     _gaps.append((_c - _a).days)
                 except Exception:
                     pass
-            _short = [g for g in _gaps if 0 < g < 5]
-            check("周K 是周粒度（相邻间隔 >= 5 天，无日线混入）",
+            _short = [g for g in _gaps if 0 < g < 3]
+            # ⚠️ 阈值是 3 而不是 5：A 股的"周"是**上周五→本周五**，
+            #    跨周末那根只有 3 天（周五→周一），属正常。
+            #    日线混进来才会产生 1~2 天的间隔。
+            check("周K 是周粒度（无日线混入，相邻间隔 >= 3 天）",
                   not _short, f"短间隔 {len(_short)} 个，最小 {min(_gaps) if _gaps else '-'}")
         except Exception as e:
             check("周K 是周粒度（相邻间隔 >= 5 天，无日线混入）", False, str(e)[:120])
