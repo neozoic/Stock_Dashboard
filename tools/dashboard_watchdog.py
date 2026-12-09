@@ -79,6 +79,10 @@ LOG_KEEP = int(os.environ.get("DASHBOARD_LOG_KEEP", 3))
 
 # TQ 假死连续几次才重启看板（每 5 分钟一次 -> 15 分钟容忍窗）
 TDX_FAIL_THRESHOLD = int(os.environ.get("DASHBOARD_TDX_FAIL_THRESHOLD", 3))
+# 「看板报 ok 但通达信进程不存在」要连续几次才动手（2026-12-10 新增）。
+# ⚠️ 必须 >1：客户端重启的窗口里 tasklist 会短暂查不到它，
+#    一次就动作会误判（尤其 tdx_afterhours 的 --gui 路径会重启客户端）。
+TDX_PROC_MISSING_THRESHOLD = int(os.environ.get("DASHBOARD_TDX_PROC_MISSING_THRESHOLD", 2))
 # 1 小时内最多重启几次（总量上限，防缓慢抖动）
 MAX_RESTARTS_PER_HOUR = int(os.environ.get("DASHBOARD_MAX_RESTARTS_PER_HOUR", 10))
 # 崩溃自愈的突发限制：真崩溃循环会在秒级~分钟级反复重启
@@ -840,6 +844,53 @@ def main() -> int:
         health = dashboard_health()
         tdx_state = health.get("tdx_health")
         if tdx_state == "ok":
+            # ⚠️ **tdx_health 是缓存值** —— /api/health 刻意不做实时 TQ 调用
+            # （巡检 P1-1：实时探测在扫描期间必然超时 → 误报 fail → 重启风暴）。
+            # 代价是：**客户端崩溃后，看板会一直报 ok 直到下一轮刷新失败**。
+            # 2026-12-10 实测：客户端死了 20+ 分钟，keepalive 全程以为正常
+            # （graph: 11:50 客户端消失，12:00 仍报"看板正常"）。
+            # 所以在 ok 分支里**必须单独确认客户端进程还在**。
+            if not tdx_alive():
+                n = int(st.get("tdx_proc_missing", 0)) + 1
+                st["tdx_proc_missing"] = n
+                save_state(st)
+                log(f"[WARN] 看板报 tdx_health=ok 但通达信进程不存在 "
+                    f"(连续 {n}/{TDX_PROC_MISSING_THRESHOLD})")
+                notify_event("tdx_proc_gone", "⚠️ 通达信进程已退出",
+                             ["看板仍报 tdx_health=ok —— 那是缓存值",
+                              f"连续 {n}/{TDX_PROC_MISSING_THRESHOLD} 次检测到进程不存在",
+                              "够数后自动拉起客户端并重启看板"],
+                             level="warn", cooldown=NOTIFY_COOLDOWN_SEC)
+                if n < TDX_PROC_MISSING_THRESHOLD:
+                    return 0
+                # 够数 —— 拉起客户端 + 重启看板（它的 TQ 连接已经死了）
+                st["tdx_proc_missing"] = 0
+                save_state(st)
+                if not restart_budget_ok(st):
+                    log("[WARN] 重启预算耗尽，通达信掉了但不再自动拉起，等人工介入")
+                    return 0
+                log("[ACTION] 通达信进程丢失，拉起客户端并重启看板")
+                ok, pid = start_tdx_client()
+                if ok and pid:
+                    st["tdx_pid"] = pid
+                    save_state(st)
+                ensure_tdx_logged_in()
+                if wait_for_tdx_ready():
+                    log("[OK] 通达信已恢复，重启看板重建 TQ 连接")
+                    stop_dashboard()
+                    time.sleep(2)
+                    if start_dashboard_and_wait(st):
+                        record_restart(st)
+                        save_state(st)
+                else:
+                    log("[WARN] 通达信起来但 TQ 未就绪 —— 下一轮再重启看板")
+                    st["needs_tdx_restart"] = True
+                    save_state(st)
+                return 0
+            # 进程正常 → 清掉历史计数
+            if st.get("tdx_proc_missing"):
+                st["tdx_proc_missing"] = 0
+                save_state(st)
             if st.get("tdx_fail_count") or st.get("needs_tdx_restart"):
                 st["tdx_fail_count"] = 0
                 st.pop("needs_tdx_restart", None)
