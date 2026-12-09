@@ -438,6 +438,42 @@ def local_day_codes():
     return out
 
 
+def alive_day_codes(max_stale_days=30):
+    """只返回**还活着**的品种（本地 .day 末根在「最新末根 - max_stale_days」之内）。
+
+    ⚠️ **这个过滤是必须的**（2026-12-10 实测）：
+    客户端去下载**服务器上已经不存在**的代码（退市股 / 长期停牌）时，
+    拿到空响应会**直接把通达信客户端搞崩** —— 看板也跟着死
+    （实测 000003.SZ / 000004.SZ 这类老代码，一调 ReFreshCacheKLine
+      客户端就没了；可转债 / 板块指数 / 北交所 / ETF 都好好的）。
+    末根日期停在很久以前的，就是这类"死代码"。
+
+    ⚠️ 阈值是**相对最新末根**算的，不是相对今天 ——
+    万一客户端关了很久、数据整体陈旧，"相对今天"会把活着的也全滤掉。
+    """
+    import glob
+    best = 0
+    dated = []
+    for mkt in ("sh", "sz", "bj"):
+        for p in glob.glob(os.path.join(TDX_HOME, "vipdoc", mkt, "lday", "*.day")):
+            d = _day_last_date(p)
+            if d is None:
+                continue
+            dated.append((d, p))
+            if d > best:
+                best = d
+    if not best:
+        return [], 0, 0
+    thr = best - max_stale_days          # YYYYMMDD 是可以直接减的
+    alive = [(d, p) for d, p in dated if d >= thr]
+    codes = []
+    for _d, p in alive:
+        c = _market_code(p)
+        if c:
+            codes.append(c)
+    return codes, len(alive), len(dated)
+
+
 def dashboard_stocklist(timeout=90):
     """看板给的**客户端沪深京A股列表**（走看板的 TQ 连接，不占槽位）。
 
@@ -493,13 +529,27 @@ def _dashboard_refresh(codes, period="1d", timeout=180):
         return False, "%s: %s" % (type(e).__name__, str(e)[:100])
 
 
+def _tdx_alive():
+    """通达信客户端进程还在吗。"""
+    try:
+        out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq TdxW.exe", "/FO", "CSV", "/NH"],
+                             capture_output=True, text=True,
+                             creationflags=_NO_WINDOW).stdout
+        return "TdxW.exe" in out
+    except Exception:
+        return True          # 查不到就当它活着（宁可多打也不要误杀）
+
+
 def run_command_download(period="1d", dry_run=False):
     """**命令式**下载全市场日线。返回 (成功?, 说明)。
 
     走看板的 `/api/tdx/refresh` → TQ 的 `ReFreshCacheKLine` → 客户端写 .day。
     不碰 GUI、不重启客户端、不断 TQ 连接、不占槽位。
     """
-    codes = set(local_day_codes())
+    alive, n_alive, n_total = alive_day_codes()
+    codes = set(alive)
+    print("  本地日线 %d 个，其中末根还新鲜的 %d 个（其余是退市/长期停牌，"
+          "下载它们会**崩客户端**，跳过）" % (n_total, n_alive))
     extra = dashboard_stocklist()
     if extra:
         print("  客户端沪深京A股列表 %d 只（并入代码表）" % len(extra))
@@ -525,6 +575,10 @@ def run_command_download(period="1d", dry_run=False):
         else:
             fail += 1
             print("     [批 %d/%d] 失败: %s" % (i, len(batches), msg))
+            # ⚠️ **熔断**：客户端崩了就没意义了，继续打只会连环崩
+            if not _tdx_alive():
+                print("     ⚠️ 通达信客户端已退出 —— 熔断，停止下载")
+                return False, "客户端在第 %d 批崩溃" % i
         if i % 10 == 0 or i == len(batches):
             print("     进度 %d/%d 批（%d 成功 / %d 失败），已用 %.0fs"
                   % (i, len(batches), ok_batches, fail, time.time() - t0))
