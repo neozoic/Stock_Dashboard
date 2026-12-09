@@ -586,6 +586,35 @@ def test_engine():
     check("浮盈浮亏已注册进 DETECTORS",
           "loss_to_profit" in E.DETECTORS and "profit_to_loss" in E.DETECTORS)
 
+    # ---- 场外基金：等当天净值更新后才评估（2026-12-09 用户要求）----
+    from datetime import datetime as _dt, time as _t
+    _today = _dt.now().strftime("%Y-%m-%d")
+    _yest = _dt.now().strftime("%Y-%m-%d")
+    _navctx = {"quote": None, "nav_date": _yest, "price": None,
+               "day": [], "week": [], "cost": 2.20}
+    check("场外基金净值不是今天 → 不评估",
+          E._det_loss_to_profit(_navctx)[0] is None
+          and E._det_profit_to_loss(_navctx)[0] is None
+          and E._det_gain_sum(_navctx)[0] is None)
+    _navctx2 = dict(_navctx, nav_date=_today, price=2.30)
+    check("场外基金净值已是今天 → 正常评估",
+          E._det_loss_to_profit(_navctx2)[0] is True
+          and E._det_profit_to_loss(_navctx2)[0] is False)
+
+    # ---- 晚间净值窗口（15:40 → 次日 05:00，跨零点）----
+    check("晚间窗口：15:40 后 / 05:00 前",
+          E._in_evening_window(_t(16, 0)) is True
+          and E._in_evening_window(_t(20, 30)) is True
+          and E._in_evening_window(_t(2, 0)) is True)
+    check("晚间窗口：15:40 前 / 05:00 后不跑",
+          E._in_evening_window(_t(15, 0)) is False
+          and E._in_evening_window(_t(6, 0)) is False)
+    # 有场外基金 → 晚间跑；纯 A 股 → 晚间不跑（没新数据，纯浪费）
+    _n = _dt.now().replace(hour=20, minute=30, second=0, microsecond=0)
+    check("_should_run：晚间有场外基金才跑",
+          E._should_run(_n, has_fund=True) is True
+          and E._should_run(_n, has_fund=False) is False)
+
     # ---- 边沿：浮亏↔浮盈 只在穿越那一刻触发 ----
     # ⚠️ k1 = loss_to_profit 的 edge 记「**是否浮盈**」；
     #    k2 = profit_to_loss 的 edge 记「**是否浮亏**」（两者互补）。
@@ -665,7 +694,7 @@ def test_engine():
     try:
         E._fetch_quotes = fake_quotes
         E._fetch_bars = fake_bars
-        E._should_run = lambda now: True
+        E._should_run = lambda now, has_fund=False: True
         F.notify_reminder = lambda name, label, detail: (
             pushed.append((name, label, detail)) or True)
 
@@ -689,12 +718,14 @@ def test_engine():
         check("条件持续满足 → 不重复触发", n2 == 0 and not pushed, "n=%d" % n2)
 
         # ---- 回落 → 再满足 → 再次触发 ----
-        # ⚠️ gain_sum 的判定读的是**日线**（不是 quote）—— 要改判定结果
-        #    就得改日线的最后两根 close。
-        _set_day_close(93.0, 94.0)      # 涨幅 (94/93-1)=1.08% → 不满足
+        # ⚠️ gain_sum 的判定**优先用实时价**拼「今天这根」（盘中也要能算），
+        #    所以回落/再满足时**实时价和日线都要改**。
+        _set_day_close(93.0, 94.0)               # 日线：涨幅 (94/93-1)=1.08%
+        quotes["600519.SH"] = {"price": 94.0, "pre_close": 93.0}   # 实时价同步
         n3 = E.tick()
         check("条件回落后 → 不触发", n3 == 0, "n=%d" % n3)
-        _set_day_close(93.0, 100.0)     # 涨幅 (100/93-1)=7.5% → 满足
+        _set_day_close(93.0, 100.0)              # 日线：涨幅 (100/93-1)=7.5%
+        quotes["600519.SH"] = {"price": 100.0, "pre_close": 93.0}  # 实时价同步
         n4 = E.tick()
         check("再次满足 → 再次触发", n4 == 1, "n=%d" % n4)
 
@@ -711,10 +742,11 @@ def test_engine():
 
         # ---- 飞书入队失败 → 不影响状态 ----
         day.update(_base_day)
-        quotes.update({"600519.SH": {"price": 100.0, "pre_close": 93.0}})
-        _set_day_close(93.0, 94.0)         # 回落
+        quotes.update({"600519.SH": {"price": 94.0, "pre_close": 93.0}})
+        _set_day_close(93.0, 94.0)         # 回落（实时价也要同步）
         E.tick()
         _set_day_close(93.0, 100.0)        # 再满足
+        quotes["600519.SH"] = {"price": 100.0, "pre_close": 93.0}
         F.notify_reminder = lambda *a: False    # 模拟队列满/未配置
         pushed.clear()
         n6 = E.tick()

@@ -534,6 +534,46 @@ def daily_bars(code, count=120):
     return bars
 
 
+def fund_nav(code):
+    """场外基金的最新净值。返回 `{"price": 净值, "nav_date": "YYYY-MM-DD"}` 或 None。
+
+    ⚠️ **净值日期是判断"能不能评估"的关键**：
+      场外基金的当日净值要**当晚**（通常 20:00 后）才公布，
+      盘中拿到的最新净值还是**上一交易日**的。
+      ⇒ 用它算浮盈浮亏/涨幅等于拿昨天的价格跟成本比 → 误报。
+      调用方要拿 `nav_date` 和今天比。
+
+    缓存 5 分钟（`_BARS_TTL`）。
+    """
+    c = (code or "").strip().upper()
+    if not _is_fund(c):
+        return None
+    cache_key = ("nav", c)
+    now = time.time()
+    with _LOCK:
+        hit = _BARS_CACHE.get(cache_key)
+        if hit and now - hit["ts"] < _BARS_TTL:
+            return hit["bars"]
+    try:
+        import akshare as ak
+        df = ak.fund_open_fund_info_em(symbol=_fund_bare(c),
+                                       indicator="单位净值走势")
+    except Exception as e:
+        logger.warning("取场外基金 %s 净值失败: %s", c, type(e).__name__)
+        return None
+    if df is None or not len(df):
+        return None
+    last = df.iloc[-1]
+    nav = _num_or_none(last.get("单位净值"))
+    if not nav:
+        return None
+    rec = {"price": nav,
+           "nav_date": str(last.get("净值日期"))[:10]}
+    with _LOCK:
+        _BARS_CACHE[cache_key] = {"ts": now, "bars": rec}
+    return rec
+
+
 def _ak_fund_nav_bars(code, count):
     """场外基金的净值序列 → bars（形状与日线一致）。"""
     bare = _fund_bare(code)

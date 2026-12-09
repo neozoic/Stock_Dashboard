@@ -77,6 +77,11 @@ INTERVAL_SEC = 300          # 盘中每 5 分钟一轮
 #    所以窗口拉宽到 15:40，让 15:30 之后的那几轮能用上真正定格的日线。
 CLOSE_START = (15, 5)
 CLOSE_END = (15, 40)
+# 晚间净值窗口（2026-12-09）：场外基金的当日净值当晚才公布，
+# 收盘窗口 15:40 结束后没人再跑 → 提醒永远不触发。
+# 延到次日凌晨 05:00（跨零点），且**只在有场外基金标的时**启用。
+EVENING_START = (15, 40)
+EVENING_END = (5, 0)
 
 CHUNK = 10                  # 每批持 TQ 锁处理多少只（批间释放让路）
 QUOTE_SLEEP = 0.05          # 逐只之间喘口气
@@ -199,6 +204,16 @@ def _fetch_bars(codes, period, count):
     return out
 
 
+def _fund_nav(code):
+    """场外基金最新净值（走 watchlist_search 的缓存版本）。"""
+    try:
+        import watchlist_search as _ws
+        return _ws.fund_nav(code)
+    except Exception as e:
+        logger.debug("[remind] 取场外基金 %s 净值失败: %s", code, type(e).__name__)
+        return None
+
+
 def _fetch_hk(code):
     """港股日线（akshare，**不占 TQ**）。返回 `(day_bars, week_bars)` 或 `(None, None)。
 
@@ -244,11 +259,34 @@ def _det_gain_sum(ctx):
 
     ⚠️ **2026-12-09 改成用日线自己算**（原来用 TQ 的 `ZAF`/`ZAFYesterday`
     —— 但本机 level-1 客户端**根本不下发**这两个字段，实测返回空，
-    所以这条规则**从来没生效过**）。现在从日线的 close 序列算：
-      今日涨幅 = (close[-1]/close[-2]-1)*100
-      昨日涨幅 = (close[-2]/close[-3]-1)*100
+    所以这条规则**从来没生效过**）。
+
+    计算：
+      今日涨幅 = (最近收盘 / 前一收盘 - 1) * 100
+      昨日涨幅 = (前一收盘 / 再前一收盘 - 1) * 100
+
+    **盘中**日线末根是昨天 → 用**实时价**把「今天这根」拼上去再算，
+    这样盘中也能算当日涨幅（不然要等收盘）。
+
+    ⚠️ **场外基金**：当日净值当晚才公布，盘中拿到的还是昨天的。
+    `nav_date != 今天` → 直接不评估（等净值更新）。
     """
-    day = ctx.get("day") or []
+    nav_date = ctx.get("nav_date")
+    if nav_date:
+        today = _now().strftime("%Y-%m-%d")
+        if nav_date != today:
+            return None, None
+
+    day = list(ctx.get("day") or [])
+    price = ctx.get("price")
+    today = _now().strftime("%Y-%m-%d")
+    if price and (not day or day[-1].get("date") != today):
+        # 盘中：日线末根还是昨天 → 用实时价拼出「今天这根」
+        prev_close = _num(day[-1].get("close")) if day else None
+        if prev_close:
+            day = day + [{"date": today, "close": price,
+                          "open": prev_close, "high": None, "low": None,
+                          "volume": 0.0}]
     if len(day) < 3:
         return None, None
     c0 = _num(day[-1].get("close"))
@@ -328,19 +366,47 @@ def _up_for(remind_type, ctx):
 # 一轮
 # ============================================================
 
-def _should_run(now):
-    """盘中每 5 分钟 + 收盘确认窗口。"""
+def _should_run(now, has_fund=False):
+    """该跑这一轮吗？
+
+    三个窗口：
+      ① **盘中**（9:30-11:30 / 13:00-15:00）—— 每 5 分钟
+      ② **收盘确认**（15:05-15:40）—— 用收盘数据定案
+      ③ **晚间净值窗口**（15:40-次日 05:00）—— **仅当有场外基金标的时**
+
+    ③ 是为什么（2026-12-09 用户要求「场外基金等当天净值更新后再触发」）：
+      场外基金的**当日净值当晚才公布**（实测 akshare 18:20 已有当日净值，
+      但 15:00 收盘时还是昨天的）。收盘窗口 15:40 就结束了，
+      净值 20:00 出来后没人再跑 → 提醒永远不触发。
+      ⇒ 有场外基金时把窗口延到次日凌晨。
+
+      纯 A 股/港股的自选**不跑**晚间窗口（没有新数据，纯浪费）。
+    """
     try:
         import alert_monitor
         if not alert_monitor.is_trading_day(now):
-            return False
-        if alert_monitor.in_trading_hours(now):
-            return True
+            # ⚠️ 晚间窗口**不要求是交易日** —— 净值可能凌晨才更新，
+            #    而且周五晚间的净值是周五的（周五是交易日 ✓）
+            #    但周六凌晨跑也没意义（净值不会变）。这里放宽：只要有场外基金就跑。
+            if not (has_fund and _in_evening_window(now.time())):
+                return False
+        else:
+            if alert_monitor.in_trading_hours(now):
+                return True
     except Exception as e:
         logger.warning("[remind] 交易时段判断不可用: %s", type(e).__name__)
         return False
     t = now.time()
-    return dtime(*CLOSE_START) <= t < dtime(*CLOSE_END)
+    if dtime(*CLOSE_START) <= t < dtime(*CLOSE_END):
+        return True
+    if has_fund and _in_evening_window(t):
+        return True
+    return False
+
+
+def _in_evening_window(t):
+    """晚间净值窗口：15:40 → 次日 05:00（跨零点）"""
+    return (t >= dtime(*EVENING_START)) or (t < dtime(*EVENING_END))
 
 
 def _dispatch(fired):
@@ -379,9 +445,6 @@ def _dispatch(fired):
 def tick(stop_event=None):
     """跑一轮。返回本次触发的提醒条数。"""
     now = _now()
-    if not _should_run(now):
-        return 0
-
     try:
         import watchlist_store
         items = (watchlist_store.load().get("items") or [])
@@ -392,6 +455,7 @@ def tick(stop_event=None):
 
     active = []
     cost_by_code = {}
+    has_fund = False
     for it in items:
         code = it.get("code")
         types = [t for t in (it.get("remind") or []) if t]
@@ -403,11 +467,17 @@ def tick(stop_event=None):
             active.append((code, it.get("name") or code, types))
             # 持仓成本（移动加权平均）—— 浮盈浮亏判定要用
             cost_by_code[code] = it.get("cost")
+            if _is_fund(code):
+                has_fund = True
     if not active:
         return 0
 
-    # ⚠️ 场外基金（.OT）没有盘中价格（只有每日净值）→ 浮盈浮亏/涨幅对它们
-    #    天然不适用，整类排除（混进去只会每次取不到数）。
+    # ⚠️ 必须在**读自选之后**判：晚间净值窗口依赖"有没有场外基金标的"
+    if not _should_run(now, has_fund=has_fund):
+        return 0
+
+    # 场外基金（.OT）走净值单独一支（见下面的 ctx 组装）——
+    # 它们没有盘中价格，浮盈浮亏要等**当天净值更新**后才评估。
     a_codes = [c for c, _, _ in active if not _is_hk(c) and not _is_fund(c)]
     need_week = any("kdj_j" in ts for _, _, ts in active
                     if not _is_hk(_) and not _is_fund(_))
@@ -433,8 +503,21 @@ def tick(stop_event=None):
             ctx[code] = {"quote": _hk_quote_from_bars(day_bars),
                          "day": day_bars, "week": week_bars}
         elif _is_fund(code):
-            # 场外基金：只有净值，没有盘中价格 → 所有规则都不评估（ok=None）
-            ctx[code] = {"quote": None, "day": None, "week": None}
+            # 场外基金（2026-12-09 用户要求「等当天净值更新后再触发」）：
+            #   · 用**净值**当现价
+            #   · **只有净值日期 == 今天才评估** —— 当日净值当晚（20:00 后）
+            #     才公布，盘中拿到的还是上一交易日的，用它跟成本比会误报。
+            # 所以这里 price 只在「净值是今天的」时才给，否则留 None →
+            # 判定器返回 None（不评估）→ edge 保持原值，等净值更新后再判。
+            nav = _fund_nav(code)
+            day_bars = _fetch_bars([code], "1d", DAY_COUNT).get(code) or []
+            week_bars = _fetch_bars([code], "1w", WEEK_COUNT).get(code) or []
+            today = _now().strftime("%Y-%m-%d")
+            is_today = bool(nav) and nav.get("nav_date") == today
+            ctx[code] = {"quote": None,
+                         "day": day_bars, "week": week_bars,
+                         "nav_date": (nav or {}).get("nav_date"),
+                         "price": (nav or {}).get("price") if is_today else None}
 
     # **现价 + 成本**（2026-12-09）：浮盈浮亏判定要用
     #   · 现价 → 实时快照（腾讯/新浪），盘中能捕捉"穿越成本"的时刻
