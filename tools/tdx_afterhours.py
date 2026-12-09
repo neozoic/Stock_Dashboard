@@ -4,29 +4,35 @@
 通达信盘后数据同步
 ====================
 
-**为什么需要**（2026-12-08 实测）：
-  通达信客户端的**本地日线**和**快照**都停在旧日期（12-07 收盘），
-  12-08 收盘后一直没更新 —— 因为客户端停在「版面-知行合一」首页，
-  **没人打开 K 线界面触发下载**。通达信的「盘后数据下载」是
-  **经典界面的菜单项**（exe 里的字符串：`盘后数据下载` /
-  `盘后数据下载中...` / `下载所有沪深京品种的日线数据`），
-  没有配置开关、也没有命令行参数 —— 只能 GUI 自动化触发。
+**为什么需要**（2026-12-08/09 实测）：
+  通达信客户端的**本地日线**停在旧日期（12-09 实测：末根 **20261208**，
+  也就是差今天一根），而看板当天能显示 12-09 —— 那是 `_patch_stock_tail`
+  用**新浪**补的尾。新浪/akshare 是外部源、依赖网络（实测 DNS 挂过 343 次），
+  TDX 本地数据才是最稳的底座。
 
-  后果：依赖 TDX 的数据全滞后 —— 知行趋势线（走 TQ 公式引擎读本地数据）、
-  资金流排榜。本项目已经用**新浪/akshare 补齐**了 K 线和当日涨幅
-  （`_patch_stock_tail` / `_sina_a_quotes`），但那些是外部源、
-  依赖网络（实测 DNS 挂过 343 次），TDX 本地数据才是最稳的底座。
+**下载入口（2026-12-09 查实）**：
+  V7.72 里**没有**可见的「盘后数据下载」菜单项 —— 数据页侧栏（翻到
+  「宏观分析」为止）、功能菜单、选项菜单都找过了。唯一的入口是
+  **客户端启动时**弹的「是否要下载补全」对话框，点「是(&Y)」=
+  "下载所有沪深京品种的日线数据"（exe 字符串：`盘后数据下载` /
+  `盘后数据下载中...` / `下载所有沪深京品种的日线数据`）。
+  ⇒ 要触发就得**让客户端重新起一次**（`--restart-client`）。
 
 **安全约束**（这个脚本会动用户的通达信窗口）：
   1. 只在**北京时间 15:00 之后**执行（盘后）—— 盘中会打断看盘
   2. 只在**通达信停在首页/非 K 线界面**时执行（不在看你正在看的图）
   3. 失败/退出时**恢复原状**（关掉弹窗，不留半开的对话框）
   4. 全程有超时上限，不会挂死
+  5. `--restart-client` 会断掉看板的 TQ 连接 —— 看门狗会自己把看板拉回来
+     （而且客户端没起来时看门狗走「通达信未登录」分支，**不会**误报
+     "看板连不上通达信"）
 
 用法：
     python tools/tdx_afterhours.py --status     # 只看状态，不动任何东西
     python tools/tdx_afterhours.py --probe      # 探测下载入口（探完就关）
     python tools/tdx_afterhours.py --run        # 真跑下载
+    python tools/tdx_afterhours.py --run --restart-client
+                                              # 客户端没弹提示时重启它
 """
 import argparse
 import ctypes
@@ -178,6 +184,79 @@ def data_status():
     return files[0]
 
 
+# ============================================================
+# 数据新鲜度（2026-12-09 查实的 .day 格式）
+# ============================================================
+#
+# 通达信个股日线 `vipdoc/<market>/lday/<code>.day`：
+#   **每根 32 字节**，字段：
+#     [0] u32  日期 **YYYYMMDD**（不是 (y-1900)*2048+m*100+d 那种编码！）
+#     [1] u32  开盘×100   [2] u32 最高×100
+#     [3] u32  最低×100   [4] u32 收盘×100
+#     [5] f32  成交额(元) [6] u32 成交量(股)  [7] u32 保留
+#   实测 sh600519.day 首根 20010827 开34.51/高37.78/低32.85/收35.55 ✓
+#   ⚠️ **指数文件（sh000001.day）是另一套布局**，别拿来判新鲜度。
+#
+# 新鲜度的正确口径是「**末根的日期**」，不是文件 mtime ——
+# mtime 只说明"上次什么时候下载过"，不说明数据覆盖到哪天。
+# （2026-12-09 实测：.day 文件 mtime 停在 12-08 21:23 EST，末根日期 20261208，
+#   而看板当天能显示 12-09 —— 那是 `_patch_stock_tail` 用新浪补的尾，
+#   通达信本地数据本身是缺的。）
+
+def _day_last_date(path):
+    """读 .day 末根的 YYYYMMDD（int）。读不了返回 None。"""
+    import struct
+    try:
+        size = os.path.getsize(path)
+        if size < 32:
+            return None
+        with open(path, "rb") as fh:
+            fh.seek(size - 32)
+            raw = fh.read(32)
+        if len(raw) < 32:
+            return None
+        d = struct.unpack("<I", raw[:4])[0]
+        if not (19900101 <= d <= 21001231):    # YYYYMMDD 合理性检查
+            return None
+        return d
+    except OSError:
+        return None
+
+
+def data_freshness(sample=400):
+    """扫本地日线 → (最新末根日期int, 扫了几个文件, {日期: 个数})。
+
+    只扫按 mtime 最新的前 `sample` 个文件 —— 9725 个全读太慢，
+    而下载是**批量重写**的，抽 400 个足够判断。
+    """
+    import glob
+    import collections
+    files = []
+    for pat in ("sh/lday/*.day", "sz/lday/*.day", "bj/lday/*.day"):
+        files += glob.glob(os.path.join(TDX_HOME, "vipdoc", pat))
+    if not files:
+        return None, 0, {}
+    files.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    files = files[:sample]
+    dist = collections.Counter()
+    best = None
+    for p in files:
+        d = _day_last_date(p)
+        if d is None:
+            continue
+        dist[d] += 1
+        if best is None or d > best:
+            best = d
+    return best, len(files), dict(dist)
+
+
+def fmt_date(d):
+    if not d:
+        return "无"
+    d = int(d)
+    return "%04d-%02d-%02d" % (d // 10000, (d // 100) % 100, d % 100)
+
+
 def describe(pid):
     print("=" * 66)
     print("通达信盘后数据同步")
@@ -208,6 +287,15 @@ def describe(pid):
               % (name, datetime.datetime.fromtimestamp(mt).strftime("%Y-%m-%d %H:%M:%S")))
     else:
         print("  最新日线文件: 找不到")
+
+    best, n, dist = data_freshness()
+    if best:
+        top = sorted(dist.items(), reverse=True)[:3]
+        print("  **本地日线末根日期: %s**（抽样 %d 个文件；分布 %s）"
+              % (fmt_date(best), n,
+                 ", ".join("%s×%d" % (fmt_date(k), v) for k, v in top)))
+    else:
+        print("  **本地日线末根日期: 读不出来**")
 
 
 def is_user_busy(pid):
@@ -299,12 +387,235 @@ def dump_dialog(h):
               % (k, _cls(k)[:20], user32.GetDlgCtrlID(k), _text(k)[:40]))
 
 
+# ============================================================
+# 下载触发（2026-12-09 查实）
+# ============================================================
+#
+# V7.72 里**没有**可见的「盘后数据下载」菜单项 —— 数据页侧栏（翻到
+# 「宏观分析」为止）、功能菜单、选项菜单都找过了。唯一的下载入口是
+# **客户端启动时**弹的对话框：
+#
+#   「按您设置的定时下载和使用模式经检测本地沪深日线数据可能不全。
+#     现在是否要下载补全？」              [是(&Y)] [否(&N)]
+#   —— 点「是」= "下载所有沪深京品种的日线数据"
+#      （TdxW.exe 里的字符串：盘后数据下载 / 盘后数据下载中...
+#        / 下载所有沪深京品种的日线数据）
+#
+# 启动时还有另一个弹窗也得处理：
+#   「扩展市场行情」免责声明    [连接主站] [取消] [通讯设置]
+#   —— 场外基金属于**扩展市场 market 33**，不连主站就下载不到基金数据
+#      （T0002\ds_cache\ 会是空的）
+#
+# 重启客户端会断掉看板的 TQ 连接，但**看门狗不会误报**：
+# dashboard_watchdog 只在「通达信已登录、但看板连不上 TQ」时才发
+# "看板连不上通达信"；客户端没起来时走的是「通达信未登录」分支，不发通知。
+
+DLG_DOWNLOAD = "下载补全"
+DLG_EXTEND = "扩展市场行情"
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def find_dialog(pid, keywords, timeout=6.0, exclude=()):
+    """在超时内找一个标题/子控件含任一 keyword 的**可见顶层**窗口"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        for h in _top_windows(pid):
+            if h in exclude or not user32.IsWindowVisible(h):
+                continue
+            blob = _text(h)
+            for k in _descendants(h, 3):
+                blob += " " + _text(k)
+            if any(kw in blob for kw in keywords):
+                return h
+        time.sleep(0.4)
+    return None
+
+
+def click_button(dlg, keyword):
+    """在对话框里按文本点按钮（BM_CLICK —— 不动鼠标、不抢用户光标）"""
+    for k in _descendants(dlg, 3):
+        if _cls(k) == "Button" and keyword in _text(k):
+            user32.SendMessageW(k, BM_CLICK, 0, 0)
+            return k
+    return None
+
+
+def tdx_pids():
+    out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq TdxW.exe", "/FO", "CSV", "/NH"],
+                         capture_output=True, text=True,
+                         creationflags=_NO_WINDOW).stdout
+    pids = []
+    for line in out.strip().split("\n"):
+        parts = [x.strip('"') for x in line.split('","')]
+        if len(parts) >= 2 and parts[1].isdigit():
+            pids.append(int(parts[1]))
+    return pids
+
+
+def restart_client(wait=90):
+    """重启通达信客户端（为了把启动时的「下载补全」提示逼出来）。
+
+    返回 (ok, 新pid)。会断掉看板的 TQ 连接 —— 看门狗会自己拉回来。
+    """
+    old = find_tdx_pid()
+    if old:
+        for h in _top_windows(old):
+            if user32.IsWindowVisible(h) and TDX_MAIN_MARK in _text(h):
+                user32.PostMessageW(h, WM_CLOSE, 0, 0)
+        for _ in range(30):
+            time.sleep(1)
+            if old not in tdx_pids():
+                break
+        if old in tdx_pids():
+            subprocess.run(["taskkill", "/F", "/PID", str(old)],
+                           capture_output=True, creationflags=_NO_WINDOW)
+            time.sleep(2)
+    before = set(tdx_pids())
+    try:
+        subprocess.Popen(["cmd", "/c", "start", "", TDX_EXE], cwd=TDX_HOME,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         creationflags=_NO_WINDOW)
+    except Exception as e:
+        print("     启动失败: %s" % e)
+        return False, None
+    for _ in range(max(1, wait // 2)):
+        time.sleep(2)
+        now = set(tdx_pids())
+        if now and now != before:
+            pid = sorted(now)[0]
+            print("     通达信已重启 (PID=%d)" % pid)
+            return True, pid
+    print("     通达信启动超时")
+    return False, None
+
+
+def handle_startup_dialogs(pid, click_yes=True, timeout=90):
+    """处理启动弹窗：扩展市场行情(连接主站) + 是否要下载补全(是)。
+
+    返回 (点了下载, 点了连主站)。
+    """
+    clicked_dl = clicked_ext = False
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        d = find_dialog(pid, (DLG_EXTEND,), timeout=1.0)
+        if d:
+            if click_button(d, "连接主站"):
+                clicked_ext = True
+                print("     已点「连接主站」（扩展市场 —— 场外基金数据靠它）")
+            else:
+                user32.PostMessageW(d, WM_CLOSE, 0, 0)
+            time.sleep(0.6)
+            continue
+        d = find_dialog(pid, (DLG_DOWNLOAD,), timeout=1.0)
+        if d:
+            if click_yes and click_button(d, "是"):
+                clicked_dl = True
+                print("     已点「是(&Y)」→ 开始下载沪深京日线")
+            else:
+                user32.PostMessageW(d, WM_CLOSE, 0, 0)
+            time.sleep(0.8)
+            continue
+        if clicked_dl:
+            break
+        time.sleep(0.5)
+    return clicked_dl, clicked_ext
+
+
+def wait_download(pid, before_date, timeout=2400):
+    """等下载完成。返回 (成功?, 现在的末根日期)。
+
+    完成信号有两个：末根日期前进；下载进度窗出现后又消失。
+    """
+    seen = set(_top_windows(pid))
+    progress = None
+    deadline = time.time() + timeout
+    last_report = 0
+    while time.time() < deadline:
+        now = set(_top_windows(pid))
+        for h in now:
+            if h in seen or not user32.IsWindowVisible(h):
+                continue
+            blob = _text(h)
+            for k in _descendants(h, 2):
+                blob += " " + _text(k)
+            if "下载" in blob:
+                progress = h
+                break
+        if progress is not None and not user32.IsWindowVisible(progress):
+            break            # 进度窗关掉了 → 下完了
+        best, _, _ = data_freshness(sample=200)
+        if best and before_date and best > before_date:
+            return True, best
+        if time.time() - last_report > 60:
+            print("     ...下载中（当前末根日期 %s）" % fmt_date(best))
+            last_report = time.time()
+        time.sleep(10)
+    best, _, _ = data_freshness(sample=200)
+    return (bool(best and before_date and best > before_date)), best
+
+
+def target_date():
+    """今天该有的日线日期（YYYYMMDD）。周末往前推；节假日不特殊处理。"""
+    import datetime
+    d = bj_now().date()
+    while d.weekday() >= 5:
+        d -= datetime.timedelta(days=1)
+    return d.strftime("%Y%m%d")
+
+
+def do_download(pid, allow_restart=False, timeout=2400):
+    """触发通达信下载日线并等它下完。返回 (成功?, 说明)"""
+    before, _, _ = data_freshness()
+    tgt = int(target_date())
+    print("  [1/4] 当前本地日线末根: %s（目标 %s）"
+          % (fmt_date(before), fmt_date(tgt)))
+    if before and before >= tgt:
+        print("  [OK] 已经是 %s 的数据，无需下载" % fmt_date(before))
+        return True, "已是最新"
+
+    d = find_dialog(pid, (DLG_DOWNLOAD,), timeout=2.0)
+    if d:
+        print("  [2/4] 客户端弹着「是否要下载补全」→ 点「是(&Y)」")
+        click_button(d, "是")
+    elif allow_restart:
+        print("  [2/4] 没有下载提示（V7.72 只在启动时弹）→ 重启客户端")
+        ok, new_pid = restart_client()
+        if not ok:
+            return False, "客户端重启失败"
+        pid = new_pid
+        # 客户端每次启动都停在登录框 —— 自动登录（复用 tools/tdx_login.py）
+        try:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import tdx_login
+            print("     登录状态: %s" % tdx_login.ensure_login(pid, wait_seconds=60))
+        except Exception as e:
+            print("     自动登录跳过: %s" % e)
+        clicked, _ext = handle_startup_dialogs(pid, click_yes=True, timeout=120)
+        if not clicked:
+            return False, "没找到下载提示"
+    else:
+        print("  [2/4] 没有下载提示（V7.72 只在客户端启动时弹）")
+        print("        → 加 --restart-client 可重启客户端把提示逼出来")
+        return False, "提示未出现"
+
+    print("  [3/4] 等下载完成…")
+    ok, best = wait_download(pid, before, timeout=timeout)
+    print("  [4/4] 下载后本地日线末根: %s" % fmt_date(best))
+    if ok:
+        print("  [OK] 下载完成")
+        return True, fmt_date(best)
+    print("  [WARN] 等了 %d 秒仍未见新数据（末根 %s）" % (timeout // 60, fmt_date(best)))
+    return False, fmt_date(best)
+
+
 def main():
     ap = argparse.ArgumentParser(description="通达信盘后数据同步")
     ap.add_argument("--status", action="store_true", help="只看状态")
     ap.add_argument("--probe", action="store_true", help="探测下载入口（不下载）")
     ap.add_argument("--run", action="store_true", help="执行盘后下载")
     ap.add_argument("--force", action="store_true", help="忽略盘后限制")
+    ap.add_argument("--restart-client", action="store_true",
+                    help="客户端没弹下载提示时，重启通达信把它逼出来")
     args = ap.parse_args()
 
     pid = find_tdx_pid()
@@ -345,8 +656,11 @@ def main():
         return 0
 
     if args.run:
-        print("\n  [TODO] 真正的下载流程要等 --probe 找到入口后填。")
-        return 0
+        print()
+        ok, msg = do_download(pid, allow_restart=args.restart_client)
+        print()
+        print("  结果: %s（%s）" % ("成功" if ok else "未完成", msg))
+        return 0 if ok else 1
     return 0
 
 
