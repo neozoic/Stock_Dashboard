@@ -9,32 +9,39 @@
 差当天一根）—— 看板当天能显示 12-09 靠的是 `_patch_stock_tail` 用**新浪**
 补尾，而新浪是外部源、依赖网络（实测 DNS 挂过 343 次）。TDX 本地数据才是稳的底座。
 
-下载入口（2026-12-09 查实）
-----------------------------
-V7.72 里**没有**可见的「盘后数据下载」菜单项 —— 数据页侧栏（翻到「宏观分析」
-为止）、功能菜单、选项菜单都找过了。唯一入口是**客户端启动时**弹的
-「是否要下载补全」对话框，点「是(&Y)」= "下载所有沪深京品种的日线数据"
-（exe 字符串：`盘后数据下载` / `下载所有沪深京品种的日线数据`）。
-⇒ **要触发就得让客户端重新起一次** ⇒ 动作里带 `--restart-client`。
+下载方式（2026-12-10 更新：走命令，不走 GUI）
+--------------------------------------------
+**不需要重启客户端、不碰界面** —— `TPythClient.dll` 的
+`ReFreshCacheKLine` 就是"按需下载日线"命令：客户端从服务器拉数据、
+**写进 vipdoc/<market>/lday/<code>.day**。实测与 GUI 下载内容逐字节一致。
 
-实测（2026-12-09 23:43~23:56）：重启 → 自动登录 → 点「是(&Y)」→ 下载 →
-本地日线末根 20261208 → **20261209**（抽样 400 个文件全部更新）。
+走看板的 `/api/tdx/refresh`（用看板现成的 TQ 连接，不占槽位）。
+全量约 9500 只 → 约 100 批 → **40~50 秒**。
 
-副作用
-------
-重启客户端会断掉看板的 TQ 连接 —— 看门狗（`dashboard_watchdog`）会在
-下一个 5 分钟节点把看板拉起来；而且客户端没起来时看门狗走的是
-「通达信未登录」分支，**不会**误报「看板连不上通达信」。
+⚠️ 三个必须注意的点（实测踩出来的）：
+  1. **按市场分组**：一次调用只处理一个市场的代码，混传会静默忽略后面的；
+  2. **排除退市/长期停牌**：下载服务器上已不存在的代码会**把客户端搞崩**
+     （实测 000003.SZ）；现在用「末根日期比最新早 30 天以上」过滤；
+  3. **代码表要缓存在 logs/tdx_day_codes.json**：只靠本地 .day 文件反推的话，
+     文件一旦被删它的代码就从表里消失，永远补不回来（ETF/板块指数/B股
+     也不在 A 股列表里）。
 
-时间选 **16:30**：
+GUI 兜底：`--gui` 仍保留（重启客户端 + 点「是(&Y)」），但默认不用。
+
+⚠️ **时区**（2026-12-10 踩到）：schtasks 用的是**系统本地时间**，
+   而这台机器是**美东（UTC-5）**，不是北京时间。
+   要北京时间 16:30 = 本地 **03:30**。
+   （夏令时期间本地 03:30 = 北京 16:30 + 0？—— EDT 是 UTC-4，
+    本地 03:30 → UTC 07:30 → 北京 15:30，偏早 1 小时；仍在收盘后，无害。）
+
+时间选**北京时间 16:30**（= 本地 03:30）：
   - 15:00 A 股收盘，留 90 分钟给通达信/交易所把日线发下来
-    （通达信自己的定时下载也在收盘后，15:50 偶尔会拿到不完整的日线）
-  - 避开 0AMV 的每日任务（15:30 收盘 + 活跃市值推送）—— 见下方"错峰"说明
+  - 避开 0AMV 的每日任务（15:30 收盘 + 活跃市值推送）
 
 错峰
 ----
 0AMV 的每日任务（`compass_0amv/daily_0amv.py`）也在盘后跑，
-两边都要用指南针/通达信。**本任务用 schtasks 注册在 16:30**。
+两边都要用指南针/通达信。
 
 安装：
     python tools/install_tdx_afterhours.py            # 注册
@@ -45,12 +52,18 @@ import argparse
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
+
+
+def bj_now():
+    return datetime.now(timezone(timedelta(hours=8)))
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(PROJECT_DIR, "tools", "tdx_afterhours.py")
 TASK_NAME = "TDX_AfterHours_Sync"
 PYTHON = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-RUN_AT = "16:30"
+# ⚠️ **本地时间**（这台机器是美东 UTC-5）—— 北京 16:30 = 本地 03:30
+RUN_AT = "03:30"
 
 
 def run(args):
@@ -63,7 +76,7 @@ def install():
         print("[ERROR] 找不到 %s" % SCRIPT)
         return False
     pythonw = PYTHON if os.path.exists(PYTHON) else sys.executable
-    action = '"%s" "%s" --run --restart-client --force' % (pythonw, SCRIPT)
+    action = '"%s" "%s" --run --force' % (pythonw, SCRIPT)
     # 先删旧的（schtasks /create 同名会报错）
     run(["schtasks", "/delete", "/tn", TASK_NAME, "/f"])
     ok, out = run(["schtasks", "/create",
@@ -73,7 +86,10 @@ def install():
                     "/st", RUN_AT,
                     "/f"])
     if ok:
-        print("[OK] 计划任务 '%s' 已注册（每天 %s）" % (TASK_NAME, RUN_AT))
+        print("[OK] 计划任务 '%s' 已注册（本地 %s，约合北京 %s）"
+          % (TASK_NAME, RUN_AT,
+             (bj_now().replace(hour=int(RUN_AT[:2]), minute=int(RUN_AT[3:]))
+              + timedelta(hours=13)).strftime("%H:%M")))
         print("     动作: %s" % action)
     else:
         print("[ERROR] 注册失败: %s" % out.strip())

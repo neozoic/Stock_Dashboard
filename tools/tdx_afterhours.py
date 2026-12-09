@@ -474,6 +474,44 @@ def alive_day_codes(max_stale_days=30):
     return codes, len(alive), len(dated)
 
 
+def code_cache_path():
+    """代码表缓存的路径（项目 logs/ 下）。"""
+    proj = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(proj, "logs", "tdx_day_codes.json")
+
+
+def load_code_cache():
+    """读上次记住的完整代码表。
+
+    ⚠️ **必须有这个缓存**（2026-12-10 实测）：代码表如果只来自
+    「当前存在的 .day 文件」+「A 股列表」，那么一旦某个文件被删
+    （或本来就没下过），它的代码就**从表里消失了**，永远补不回来。
+    实测：预删 300 个文件后跑命令，只回来 180 个 —— 少掉的全是
+    ETF(159xxx/51xxx) / 板块指数(880/881) / B股(200xxx)，
+    它们既不在 .day 里（被删了）也不在 A 股列表里。
+    """
+    import json
+    try:
+        with open(code_cache_path(), "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        return set(d.get("codes") or [])
+    except Exception:
+        return set()
+
+
+def save_code_cache(codes):
+    import json
+    try:
+        path = code_cache_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"updated_at": bj_now().strftime("%Y-%m-%d %H:%M:%S"),
+                       "count": len(codes), "codes": sorted(codes)},
+                      fh, ensure_ascii=False)
+    except Exception as e:
+        print("     ⚠️ 写代码表缓存失败: %s" % str(e)[:80])
+
+
 def dashboard_stocklist(timeout=90):
     """看板给的**客户端沪深京A股列表**（走看板的 TQ 连接，不占槽位）。
 
@@ -495,17 +533,29 @@ def dashboard_stocklist(timeout=90):
 
 
 def _split_batches(codes, budget=BATCH_BYTES):
-    """按**字节**切批（DLL 的 code_str 缓冲 ≈1000B）。"""
-    batches, cur, size = [], [], 0
+    """切批：**先按市场分组**，再各自按字节切（DLL 的 code_str 缓冲 ≈1000B）。
+
+    ⚠️ **必须按市场分组**（2026-12-10 实测踩到）：
+    `ReFreshCacheKLine` 一次只处理**一个市场**的代码。混着传（如 `.SH` + `.SZ` + `.BJ`）
+    时，客户端只下第一个市场、后面的**静默忽略** —— 不报错、不崩溃，就是没数据。
+    实测：混批 300 个文件只回来 180（正好是"每个市场里第一组"的数量）。
+    """
+    by_market = {}
     for c in codes:
-        n = len(c) + 1                      # 含分隔符
-        if cur and size + n > budget:
+        sfx = c.rsplit(".", 1)[-1] if "." in c else ""
+        by_market.setdefault(sfx, []).append(c)
+    batches = []
+    for sfx in sorted(by_market):
+        cur, size = [], 0
+        for c in by_market[sfx]:
+            n = len(c) + 1                  # 含分隔符
+            if cur and size + n > budget:
+                batches.append(cur)
+                cur, size = [], 0
+            cur.append(c)
+            size += n
+        if cur:
             batches.append(cur)
-            cur, size = [], 0
-        cur.append(c)
-        size += n
-    if cur:
-        batches.append(cur)
     return batches
 
 
@@ -554,7 +604,14 @@ def run_command_download(period="1d", dry_run=False):
     if extra:
         print("  客户端沪深京A股列表 %d 只（并入代码表）" % len(extra))
         codes |= set(extra)
+    cached = load_code_cache()
+    if cached:
+        missing = cached - codes
+        print("  历史代码表缓存 %d 只（其中 %d 只当前没有 .day，一并补拉）"
+              % (len(cached), len(missing)))
+        codes |= cached
     codes = sorted(codes)
+    save_code_cache(codes)
     if not codes:
         return False, "拿不到任何品种代码（本地 .day 为空 + 看板列表取不到）"
     batches = _split_batches(codes)
