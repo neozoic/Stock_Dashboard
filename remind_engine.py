@@ -142,96 +142,73 @@ def _norm_bars(raw):
 # ============================================================
 # 取数
 # ============================================================
+# ⚠️ **2026-12-09 大改：脱离通达信，走外部源。**
+#
+# 原来用 TQ 的 `get_more_info` + `get_market_data`，实测两个问题：
+#   ① `get_more_info` 在本机 **level-1 客户端根本不下发**（返回空）
+#      → 涨幅类规则**从来没生效过**；
+#   ② `get_market_data` 要抢 TQ 锁，而 `acquire_tq(priority=False)` 是
+#      **非阻塞**的 → 看板主拉数一忙就整轮跳过（日志里满屏「TQ 忙，本轮让路」）。
+#
+# 现在改成：
+#   · **实时现价/昨收** → 腾讯 + 新浪多源快照（HTTP，无锁，0.25 秒）
+#   · **日线/周线**     → akshare（HTTP，有 5 分钟缓存）
+# 好处：提醒不再和看板抢 TQ、不受通达信客户端数据陈旧影响。
 
 def _fetch_quotes(codes, stop_event):
-    """A 股/ETF 逐只取 `ZAF` / `ZAFYesterday` / `Now`。返回 `{code: dict|None}`。
-
-    **不用 `batch_get_more_info`** —— 它默认 `field_list=None`（拉全量 ~22 字段）
-    而且会走 `_normalize_flow` 再写共享的 `market_flow_cache`；
-    我们只要 3 个字段，也不该污染那个缓存。
-
-    分批持锁（每批 CHUNK 只），批间释放让路。拿不到锁就**整轮到此为止**。
-    """
-    import tdx_client
+    """实时现价 + 昨收（多源快照）。返回 `{code: {price, pre_close} | None}`。"""
+    import watchlist_search as _ws
     out = {}
     for i in range(0, len(codes), CHUNK):
         if stop_event is not None and stop_event.is_set():
             break
-        if not tdx_client.acquire_tq(priority=False):
-            logger.info("[remind] TQ 忙，本轮让路（已完成 %d/%d）", i, len(codes))
-            return out, True          # True = 本轮未取全
+        chunk = codes[i:i + CHUNK]
         try:
-            for code in codes[i:i + CHUNK]:
-                # ⚠️ **场外基金（.OT）不能走 TQ 的 get_more_info** ——
-                #    DLL 直接报 "codestr error:005561.OT"（2026-12-07 实测）。
-                #    TQ 只认 get_market_data 的 .OT 格式，不认 get_more_info。
-                #    场外基金本来也没有盘中价格（只有每日净值），
-                #    涨幅规则对它们不适用 —— 直接跳过，不评估。
-                if _is_fund(code):
-                    out[code] = None
-                    continue
-                try:
-                    out[code] = tdx_client.get_more_info(
-                        code, remind_calc.QUOTE_FIELDS) or None
-                except Exception as e:
-                    logger.debug("[remind] get_more_info(%s) 失败: %s",
-                                 code, type(e).__name__)
-                    out[code] = None
-                time.sleep(QUOTE_SLEEP)
-        finally:
-            tdx_client.release_tq()
-            time.sleep(CHUNK_GAP)
+            res = _ws._tx_quotes(chunk) or {}
+            if not res:
+                res = _ws._sina_a_quotes(chunk) or {}
+            if not res:
+                res = _ws._sina_hk_quotes(chunk) or {}
+        except Exception as e:
+            logger.warning("[remind] 取快照失败: %s", type(e).__name__)
+            res = {}
+        for c in chunk:
+            r = res.get(c)
+            out[c] = {"price": (r or {}).get("price"),
+                      "pre_close": (r or {}).get("pre_close")} if r else None
+        time.sleep(QUOTE_SLEEP)
     return out, False
 
 
 def _fetch_bars(codes, period, count):
-    """批量取 K 线。返回 `{code: bars|None}`；整批失败返回 `{}`。"""
+    """批量取 K 线（akshare，**不占 TQ**）。返回 `{code: bars|None}`。"""
     if not codes:
         return {}
-    import tdx_client
-    if not tdx_client.acquire_tq(priority=False):
-        logger.info("[remind] TQ 忙，跳过 %s K 线取数", period)
-        return {}
-    try:
-        raw = tdx_client.get_minute_bars(
-            codes, period=period, count=count, dividend_type="front")
-    except Exception as e:
-        logger.warning("[remind] get_minute_bars(%s) 异常: %s", period, type(e).__name__)
-        raw = None
-    finally:
-        tdx_client.release_tq()
-        time.sleep(CHUNK_GAP)
-    if not raw:
-        return {}
-    return {c: (_norm_bars(raw.get(c)) or None) for c in codes}
+    import watchlist_search as _ws
+    out = {}
+    for c in codes:
+        try:
+            if period == "1w":
+                b = _ws.weekly_bars(c, count)
+            else:
+                b = _ws.daily_bars(c, count)
+            out[c] = b or None
+        except Exception as e:
+            logger.debug("[remind] %s 取 %s 线失败: %s", c, period, type(e).__name__)
+            out[c] = None
+    return out
 
 
 def _fetch_hk(code):
-    """港股日线（akshare，**不占 TQ**）。返回 `(day_bars, week_bars)` 或 `(None, None)`。"""
+    """港股日线（akshare，**不占 TQ**）。返回 `(day_bars, week_bars)` 或 `(None, None)。
+
+    ⚠️ 2026-12-09：改成复用 `watchlist_search.daily_bars/weekly_bars`
+    （那边已修好港股 symbol 是**裸 5 位**的坑）。
+    """
     try:
-        import akshare as ak
-    except Exception:
-        return None, None
-    try:
-        sym = (code or "").split(".")[0]
-        df = ak.stock_hk_daily(symbol=sym, adjust="qfq")
-        if df is None or not len(df):
-            return None, None
-        tail = df.tail(DAY_COUNT * 3)
-        bars = []
-        for _, row in tail.iterrows():
-            bars.append({
-                "date": str(row.get("date"))[:10],
-                "open": _num(row.get("open")),
-                "high": _num(row.get("high")),
-                "low": _num(row.get("low")),
-                "close": _num(row.get("close")),
-                "volume": _num(row.get("volume")),
-            })
-        if not bars:
-            return None, None
-        day = bars[-DAY_COUNT:]
-        week = remind_calc.aggregate_by_period(bars, "week")[-WEEK_COUNT:]
+        import watchlist_search as _ws
+        day = _ws.daily_bars(code, DAY_COUNT) or None
+        week = _ws.weekly_bars(code, WEEK_COUNT) or None
         return day, week
     except Exception as e:
         logger.debug("[remind] 港股 %s 取数失败: %s", code, type(e).__name__)
@@ -263,17 +240,24 @@ def _hk_quote_from_bars(day):
 #    条件补上后只需在这里加一行，存储和 UI 都不用动。
 
 def _det_gain_sum(ctx):
-    q = ctx.get("quote") or {}
-    zaf = q.get("ZAF")
-    yest = q.get("ZAFYesterday")
-    if yest is None:
-        # ZAFYesterday 可能没被 TQ 下发 → 用复权日线算昨日涨幅
-        day = ctx.get("day") or []
-        if len(day) >= 3:
-            c1 = _num(day[-2].get("close"))
-            c2 = _num(day[-3].get("close"))
-            if c1 and c2:
-                yest = (c1 / c2 - 1.0) * 100.0
+    """单日涨幅 > 5% 或连续两日涨幅加和 > 5%。
+
+    ⚠️ **2026-12-09 改成用日线自己算**（原来用 TQ 的 `ZAF`/`ZAFYesterday`
+    —— 但本机 level-1 客户端**根本不下发**这两个字段，实测返回空，
+    所以这条规则**从来没生效过**）。现在从日线的 close 序列算：
+      今日涨幅 = (close[-1]/close[-2]-1)*100
+      昨日涨幅 = (close[-2]/close[-3]-1)*100
+    """
+    day = ctx.get("day") or []
+    if len(day) < 3:
+        return None, None
+    c0 = _num(day[-1].get("close"))
+    c1 = _num(day[-2].get("close"))
+    c2 = _num(day[-3].get("close"))
+    if not (c0 and c1 and c2):
+        return None, None
+    zaf = (c0 / c1 - 1.0) * 100.0
+    yest = (c1 / c2 - 1.0) * 100.0
     return remind_calc.gain_hit(zaf, yest)
 
 
@@ -281,18 +265,54 @@ def _det_kdj_j(ctx):
     return remind_calc.kdj_j_hit(ctx.get("week") or [])
 
 
+def _det_loss_to_profit(ctx):
+    """**浮亏转盈**：现价从低于持仓成本涨到高于成本。
+
+    判定返回「当前是否处于浮盈状态」（现价 ≥ 成本）——
+    边沿机制（False→True）自动识别出"从亏变盈"的那一刻。
+    和 `profit_to_loss` 互补，各自独立的 edge key，互不干扰。
+
+    ⚠️ **没有持仓（qty=0）或成本=0 → 不评估**（返回 None）：
+       cost=0 时 `price >= 0` 恒成立 → 会误报"浮亏转盈"。
+    """
+    price = ctx.get("price")
+    cost = ctx.get("cost")
+    if price is None or not cost or cost <= 0:
+        return None, None
+    return (price >= cost), "现价 %.3f / 成本 %.3f" % (price, cost)
+
+
+def _det_profit_to_loss(ctx):
+    """**浮盈转亏**：现价从高于持仓成本跌到低于成本。
+
+    判定返回「当前是否处于浮亏状态」（现价 < 成本）。
+    边界：现价**等于**成本算浮盈（不亏），所以这里的 `<` 是严格的。
+    """
+    price = ctx.get("price")
+    cost = ctx.get("cost")
+    if price is None or not cost or cost <= 0:
+        return None, None
+    return (price < cost), "现价 %.3f / 成本 %.3f" % (price, cost)
+
+
 DETECTORS = {
     "gain_sum": _det_gain_sum,
     "kdj_j": _det_kdj_j,
+    "loss_to_profit": _det_loss_to_profit,
+    "profit_to_loss": _det_profit_to_loss,
 }
 
 
 def _up_for(remind_type, ctx):
-    """toast / 卡片的方向（红涨绿跌）。KDJ 没有方向 → None。"""
-    if remind_type != "gain_sum":
-        return None
-    z = _num((ctx.get("quote") or {}).get("ZAF"))
-    return None if z is None else (z >= 0)
+    """toast / 卡片的方向（红涨绿跌）。KDJ/浮盈浮亏没有统一方向 → None。"""
+    if remind_type == "gain_sum":
+        z = _num((ctx.get("quote") or {}).get("ZAF"))
+        return None if z is None else (z >= 0)
+    if remind_type == "loss_to_profit":
+        return True          # 变盈利 = 红
+    if remind_type == "profit_to_loss":
+        return False         # 变亏损 = 绿
+    return None
 
 
 # ============================================================
@@ -362,6 +382,7 @@ def tick(stop_event=None):
         return 0
 
     active = []
+    cost_by_code = {}
     for it in items:
         code = it.get("code")
         types = [t for t in (it.get("remind") or []) if t]
@@ -371,13 +392,13 @@ def tick(stop_event=None):
         types = [t for t in types if t in DETECTORS]
         if types:
             active.append((code, it.get("name") or code, types))
+            # 持仓成本（移动加权平均）—— 浮盈浮亏判定要用
+            cost_by_code[code] = it.get("cost")
     if not active:
         return 0
 
-    # ⚠️ **场外基金（.OT）整类排除在 TQ 取数之外**：
-    #   - `get_more_info` 认不了 .OT（DLL 报 "codestr error:005561.OT"）
-    #   - 它们没有盘中价格（只有每日净值），涨幅类提醒对它们天然不适用
-    #   混进去只会每次都报错，还白占一个 TQ 批次。
+    # ⚠️ 场外基金（.OT）没有盘中价格（只有每日净值）→ 浮盈浮亏/涨幅对它们
+    #    天然不适用，整类排除（混进去只会每次取不到数）。
     a_codes = [c for c, _, _ in active if not _is_hk(c) and not _is_fund(c)]
     need_week = any("kdj_j" in ts for _, _, ts in active
                     if not _is_hk(_) and not _is_fund(_))
@@ -387,7 +408,7 @@ def tick(stop_event=None):
         quotes, partial = _fetch_quotes(a_codes, stop_event)
         for c in a_codes:
             ctx.setdefault(c, {})["quote"] = quotes.get(c)
-        # 周线 / 日线各一次批量调用（拿不到锁就整类跳过）
+        # 周线 / 日线各一次（akshare，HTTP，无 TQ 锁）
         week = _fetch_bars(a_codes, "1w", WEEK_COUNT) if need_week else {}
         day = _fetch_bars(a_codes, "1d", DAY_COUNT)
         for c in a_codes:
@@ -405,6 +426,22 @@ def tick(stop_event=None):
         elif _is_fund(code):
             # 场外基金：只有净值，没有盘中价格 → 所有规则都不评估（ok=None）
             ctx[code] = {"quote": None, "day": None, "week": None}
+
+    # **现价 + 成本**（2026-12-09）：浮盈浮亏判定要用
+    #   · 现价 → 实时快照（腾讯/新浪），盘中能捕捉"穿越成本"的时刻
+    #   · 成本 → watchlist_store 的移动加权平均成本
+    for code, name, types in active:
+        c = ctx.get(code) or {}
+        q = c.get("quote") or {}
+        price = q.get("price")
+        if price is None:
+            # 快照没拿到 → 用日线末根收盘价兜底（收盘后就是收盘价）
+            day = c.get("day") or []
+            if day:
+                price = _num(day[-1].get("close"))
+        c["price"] = price
+        c["cost"] = _num(cost_by_code.get(code))
+        ctx[code] = c
 
     import remind_state
     state = remind_state.load_state()

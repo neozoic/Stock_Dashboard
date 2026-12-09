@@ -59,6 +59,9 @@ _FUND_CACHE = {"items": None, "ts": 0.0, "loading": False}
 _HK_QUOTE_CACHE = {"items": {}, "ts": 0.0, "last_key": ""}
 # A 股现价的兜底缓存（结构同港股那套）—— 新浪 A 股接口偶尔超时
 _A_QUOTE_CACHE = {"items": {}, "ts": 0.0, "last_key": ""}
+# 日线/周线缓存（akshare 日线要 1~3 秒，提醒引擎每 5 分钟一轮）
+_BARS_CACHE = {}
+_BARS_TTL = 300.0
 
 
 def _normalize_query(q):
@@ -463,6 +466,112 @@ def _tx_symbol(code):
         return None
     p = {"SH": "sh", "SZ": "sz", "BJ": "bj", "HK": "hk"}.get(mkt.upper())
     return (p + num) if p else None
+
+
+def _ak_daily(symbol, count, kind):
+    """akshare 日线。kind: 'stock' | 'etf' | 'hk'。返回 bars 列表。
+
+    ⚠️ **不复权** —— TDX 的 `get_minute_bars` 没传 dividend_type（默认 "none"），
+    口径必须一致，否则除权日之前的价格整体错位。
+    """
+    try:
+        import akshare as ak
+    except Exception:
+        return []
+    try:
+        if kind == "etf":
+            df = ak.fund_etf_hist_sina(symbol=symbol)
+        elif kind == "hk":
+            df = ak.stock_hk_daily(symbol=symbol, adjust="qfq")
+        else:
+            df = ak.stock_zh_a_daily(symbol=symbol, adjust="")
+        if df is None or not len(df):
+            return []
+        df = df.tail(int(count))
+        out = []
+        for _, row in df.iterrows():
+            out.append({
+                "date": str(row.get("date"))[:10],
+                "open": _num_or_none(row.get("open")),
+                "high": _num_or_none(row.get("high")),
+                "low": _num_or_none(row.get("low")),
+                "close": _num_or_none(row.get("close")),
+                "volume": _num_or_none(row.get("volume")),
+            })
+        return out
+    except Exception as e:
+        logger.warning("akshare 日线失败(%s/%s): %s", kind, symbol, type(e).__name__)
+        return []
+
+
+def daily_bars(code, count=120):
+    """日线（升序）。A股/ETF/港股/场外基金都支持。返回 bars 列表。
+
+    ⚠️ **场外基金**走 `fund_open_fund_info_em`（单位净值）→ 与其它源的字段
+    形状一致（open/high/low/close 用净值近似，volume=0）。
+    """
+    c = (code or "").strip().upper()
+    cache_key = ("daily", c, int(count))
+    now = time.time()
+    with _LOCK:
+        hit = _BARS_CACHE.get(cache_key)
+        if hit and now - hit["ts"] < _BARS_TTL:
+            return hit["bars"]
+    if _is_fund(c):
+        bars = _ak_fund_nav_bars(c, count)
+    else:
+        if c.endswith(".HK"):
+            # ⚠️ 港股 akshare 要**裸 5 位代码**（00700），不是 "hk00700"
+            sym = c.split(".")[0].strip()
+            bars = _ak_daily(sym, count, "hk") if sym.isdigit() else []
+        else:
+            sym = _sina_symbol(c)
+            kind = "etf" if _is_etf_code(c) else "stock"
+            bars = _ak_daily(sym, count, kind) if sym else []
+    if bars:
+        with _LOCK:
+            _BARS_CACHE[cache_key] = {"ts": now, "bars": bars}
+    return bars
+
+
+def _ak_fund_nav_bars(code, count):
+    """场外基金的净值序列 → bars（形状与日线一致）。"""
+    bare = _fund_bare(code)
+    try:
+        import akshare as ak
+        df = ak.fund_open_fund_info_em(symbol=bare, indicator="单位净值走势")
+    except Exception:
+        return []
+    if df is None or not len(df):
+        return []
+    out = []
+    prev = None
+    for _, row in df.tail(int(count)).iterrows():
+        nav = _num_or_none(row.get("单位净值"))
+        if not nav:
+            continue
+        out.append({"date": str(row.get("净值日期"))[:10],
+                    "open": prev if prev else nav, "high": max(prev or nav, nav),
+                    "low": min(prev or nav, nav), "close": nav, "volume": 0.0})
+        prev = nav
+    return out
+
+
+def weekly_bars(code, count=120):
+    """周线（由日线聚合）。返回 bars 列表。"""
+    days = daily_bars(code, max(count * 6, 200))
+    if not days:
+        return []
+    from remind_calc import aggregate_by_period
+    return aggregate_by_period(days, "week")[-int(count):]
+
+
+def _is_etf_code(code):
+    """场内 ETF（代码前缀 51/52/56/58/15/16/18）"""
+    c = (code or "").strip().upper()
+    if "." not in c:
+        return False
+    return c.split(".")[0].startswith(("51", "52", "56", "58", "15", "16", "18"))
 
 
 def _tx_quotes(codes):

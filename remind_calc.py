@@ -63,6 +63,13 @@ REMIND_TYPES = [
      "title": "单日涨幅 > 5%，或连续两日涨幅加和 > 5%", "ready": True},
     {"type": "kdj_j", "label": "周 KDJ J ≤ 13", "short": "K",
      "title": "周K线 KDJ(9,3,3) 的 J 值 ≤ 13", "ready": True},
+    # 浮盈/浮亏（2026-12-09 新增）：靠**边沿机制**实现 ——
+    # 「浮亏转盈」判定返回"当前是否浮盈"，「浮盈转亏」返回"当前是否浮亏"，
+    # 两者互补且各自独立的 edge key，于是 False→True 的那一瞬间就是转换点。
+    {"type": "loss_to_profit", "label": "浮亏转盈", "short": "亏→盈",
+     "title": "现价从低于持仓成本涨到高于成本", "ready": True},
+    {"type": "profit_to_loss", "label": "浮盈转亏", "short": "盈→亏",
+     "title": "现价从高于持仓成本跌到低于成本", "ready": True},
     {"type": "s1", "label": "S1 信号", "short": "S1",
      "title": "S1 信号（触发条件待补充）", "ready": False},
     {"type": "brick_g2r", "label": "绿砖变红砖", "short": "砖↑",
@@ -70,6 +77,9 @@ REMIND_TYPES = [
     {"type": "brick_r2g", "label": "红砖变绿砖", "short": "砖↓",
      "title": "红砖变绿砖（触发条件待补充）", "ready": False},
 ]
+
+# **默认勾选**的类型（2026-12-09 用户要求：所有自选标的都默认勾上这两个）
+DEFAULT_REMIND_TYPES = ("loss_to_profit", "profit_to_loss")
 
 REMIND_TYPE_IDS = [t["type"] for t in REMIND_TYPES]
 REMIND_READY_IDS = [t["type"] for t in REMIND_TYPES if t["ready"]]

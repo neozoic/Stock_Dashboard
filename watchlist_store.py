@@ -42,6 +42,7 @@ from datetime import datetime, timezone, timedelta
 
 # 提醒类型清单来自 remind_calc（纯函数模块，零副作用 —— 不会连带拉进 tdx_client）
 from remind_calc import REMIND_TYPE_IDS
+import remind_calc
 
 __all__ = [
     "WatchlistError", "WatchlistCorrupted",
@@ -351,7 +352,12 @@ def add_item(code, name=None, kind=None):
             return it, True
         it = {"code": c, "name": (name or "").strip(),
               "kind": k or guess_kind(c), "added_at": _now_str(),
-              "qty": 0, "cost": 0.0, "remind": [], "ops": []}
+              "qty": 0, "cost": 0.0,
+              # ⚠️ **默认勾上浮盈浮亏**（2026-12-09 用户要求）。
+              #    「浮亏转盈 / 浮盈转亏」是所有自选都该有的基础提醒，
+              #    新加的标的直接带上，不用用户手动勾。
+              "remind": list(remind_calc.DEFAULT_REMIND_TYPES),
+              "ops": []}
         data["items"].append(it)
         save(data)
         return it, False
