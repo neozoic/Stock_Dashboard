@@ -337,6 +337,19 @@ OAMV_BANDS_FILE = os.environ.get(
 DATA_LOCK = threading.Lock()
 FETCH_LOCK = threading.Lock()
 
+# 关停信号：置位后**不再开始新的 TDX 拉数**。
+#
+# 为什么需要（2026-12-09 实测的槽位泄漏根因）：
+#   关停流程里 `tdx_client.close()` 要等"在途 TQ 调用归零"才敢关连接
+#   （对活跃连接 CloseConnect 会让通达信客户端访问冲突崩溃）。
+#   但主拉数 `batch_fund_flow(timeout=240)` 一轮要几分钟 —— 关停时它**必然还在跑**
+#   → close 必然 drain 不净 → **跳过 close → mode 槽位永久泄漏**。
+#   漏光 4 个槽位后 TQ 再也起不来（今天就是这么连不上的）。
+#
+#   置位后，**已经跑完的那一轮**仍是最后一轮；新的不会再开始。
+#   配合关停流程里加长的 drain 等待（见 `_safe_close_tdx`），槽位就能干净归还。
+_SHUTDOWN = threading.Event()
+
 # TQ 连接状态缓存 —— /api/health 只读它，**不做实时 TQ 调用**。
 # 原因（2026-11-22 巡检 P1-1，重启风暴根因）：原来的 health_check 是带 3s
 # 超时的实时 TQ 调用，而全市场扫描期间 TQ 必然忙 → 3s 必然超时 → 把健康看板
@@ -2116,6 +2129,11 @@ def fetch_once():
     """
     with FETCH_LOCK:
         now = bj_now_naive()
+        # 关停中 → 不再开始新一轮拉数（让正在跑的那轮成为最后一轮，
+        # 这样 close() 的 drain 才有机会归零 → 槽位干净归还）
+        if _SHUTDOWN.is_set():
+            logger.info("[bg] 关停中，跳过本轮拉数")
+            return
         snapshot = _compose_snapshot(now)
 
         # === 阶段 1：TDX 主路径（资金流持续全 0 时粘性跳过）===
@@ -3972,9 +3990,16 @@ def _safe_close_tdx() -> None:
 
     单独抽出来是为了能在独立线程里跑 —— close() 可能卡在 tdx_client._init_lock 上
     （后台线程正卡在 TQ 调用里时），而关停流程不能被无限期挂住（巡检 P0-4）。
+
+    ⚠️ **drain 等待从 8 秒加到 30 秒**（2026-12-09）：
+      close() 要等"在途 TQ 调用归零"才敢关连接（防通达信客户端崩溃）。
+      8 秒太短 —— 主拉数 `batch_fund_flow(timeout=240)` 一轮要几分钟，
+      关停时它必然还在跑 → drain 必然不净 → **跳过 close → mode 槽位泄漏**
+      → 漏光 4 个后 TQ 再也起不来（2026-12-09 实测到的故障）。
+      配合 `_SHUTDOWN`（不再开始新拉数）+ 加长的 join，这一轮能 drain 干净。
     """
     try:
-        tdx_client.close(timeout=8)
+        tdx_client.close(timeout=30)
     except Exception as e:
         logger.warning("[stop] TDX 关闭异常: %s", e)
 
@@ -4116,6 +4141,11 @@ def main(port=None, fetch_interval=180):
     finally:
         # 通知后台线程停
         stop_event.set()
+        # ⚠️ **同时禁止开始新的 TDX 拉数**（2026-12-09 槽位泄漏修复）。
+        #    没有这个，主拉数（batch_fund_flow timeout=240）会在关停过程中
+        #    又开始一轮新的几分钟拉数 → close() 的 drain 永远等不到归零
+        #    → 跳过 close → mode 槽位泄漏。
+        _SHUTDOWN.set()
         # 关 HTTP（shutdown 停服务循环，server_close 才真正释放端口）
         if srv is not None:
             try:
@@ -4126,7 +4156,11 @@ def main(port=None, fetch_interval=180):
                 srv.server_close()
             except Exception:
                 pass
-        # 等后台线程（最多 10s）
+        # 等后台线程（最多 25s）
+        # ⚠️ **10 秒不够**（2026-12-09 槽位泄漏修复）：主拉数一轮要几分钟，
+        #    join 超时就放弃 → 它还在跑 → close() drain 不净 → 跳过 close
+        #    → mode 槽位泄漏 → 漏光后 TQ 再也起不来。
+        #    25 秒配合 `_SHUTDOWN`（不再开新拉数）能让绝大多数情况 drain 干净。
         stuck = []
         join_list = [("background_loop", bg_thread),
                      ("period_background_loop", period_thread),
@@ -4139,9 +4173,9 @@ def main(port=None, fetch_interval=180):
             # 提醒线程同理：它也往飞书入队 + 写事件流
             join_list.append(("remind_loop", remind_thread))
         for name, th in join_list:
-            th.join(timeout=10)
+            th.join(timeout=25)
             if th.is_alive():
-                logger.warning("[stop] %s 未能在 10s 内退出，强制离开", name)
+                logger.warning("[stop] %s 未能在 25s 内退出，强制离开", name)
                 stuck.append(name)
         # 停告警监控（它的线程还在用 TQ；不停就关连接 = 在活跃调用上 CloseConnect，
         # 那是通达信客户端崩溃的诱因，巡检 P2-6）
@@ -4154,13 +4188,19 @@ def main(port=None, fetch_interval=180):
         # close() 可能卡在 _init_lock 上（后台线程正卡在 TQ 调用里），
         # 所以放独立线程并限时等待：卡住就直接走 os._exit 兜底，
         # 绝不能让 finally 永远结束不了（巡检 P0-4）。
+        #
+        # ⚠️ **join 40 秒**（原 10）：close 内部要 drain 到 30 秒，
+        #    这里必须比它更久，否则 close 线程还在跑就被 os._exit 砍掉
+        #    —— 那就等于又漏一个槽位。
         if TDX_OK:
             closer = threading.Thread(target=_safe_close_tdx, daemon=True)
             closer.start()
-            closer.join(timeout=10)
+            closer.join(timeout=40)
             if closer.is_alive():
-                logger.warning("[stop] TDX 关闭超时（10s），槽位可能泄漏")
+                logger.warning("[stop] TDX 关闭超时（40s），槽位可能泄漏")
                 stuck.append("tdx_client.close")
+            else:
+                logger.info("[stop] TDX 关闭完成（槽位应已归还）")
         # 把飞书队列里没发完的消息补发掉。
         # 必须放在 os._exit(0) 之前 —— os._exit 不跑 atexit，队列里的消息会全丢。
         try:
