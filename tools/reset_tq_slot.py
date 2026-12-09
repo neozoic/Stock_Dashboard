@@ -130,11 +130,29 @@ def main():
                     json.dump(st, f, ensure_ascii=False)
             except Exception:
                 pass
-            for _ in range(30):
+            # ⚠️ **必须等登录成功**（2026-12-09 修）：
+            #    原来只等 60 秒就启动看板 —— 通达信重启后要 30~60 秒才加载完，
+            #    登录框没点掉的话 TQ 一定连不上（"TQ数据接口初始化失败"），
+            #    看板起来就是个空壳（实测踩到：00:04 起来的看板连不上 TQ）。
+            #    主动点一次登录（tdx_login.ensure_login），再等它进行情界面。
+            logged_in = False
+            for _ in range(45):                 # 最多 90 秒
                 if W.tdx_logged_in():
-                    log("通达信已登录")
+                    logged_in = True
                     break
+                try:
+                    import tdx_login
+                    pids = W.tdx_pids()
+                    if pids:
+                        tdx_login.ensure_login(pids[0], wait_seconds=1)
+                except Exception:
+                    pass
                 time.sleep(2)
+            if logged_in:
+                log("通达信已登录")
+            else:
+                log("⚠️ 通达信登录超时 —— 仍继续启动看板，"
+                    "但 TQ 可能连不上（需要人工在客户端点一次登录）")
         else:
             log("通达信拉起失败")
     else:
