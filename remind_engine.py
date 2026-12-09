@@ -300,6 +300,23 @@ def _det_gain_sum(ctx):
 
 
 def _det_kdj_j(ctx):
+    """周K 的 KDJ(9,3,3) 的 J ≤ 13。
+
+    ⚠️ **场外基金**：净值当晚才公布，盘中算出来的 J 是**昨天的净值**算的，
+    等净值更新后 J 会变 → 可能误触发。所以同样要 **nav_date == 今天** 才评估。
+
+    ⚠️ **场外基金的 K 线是我们自己构造的**（通达信不给 —— 2026-12-07 实测：
+    get_market_data 0 根 / 快照 AttributeError / 公式引擎无输出，
+    它只「认得代码」）。构造口径见 `watchlist_search._ak_fund_nav_bars`：
+      open = 前一日净值, close = 当日净值,
+      high = max(open, close), low = min(open, close), volume = 0
+    KDJ 用的 LLV(L,9)/HHV(H,9) 因此是「**9 日最低/最高净值**」——
+    RSV = (今日净值 - 9日最低) / (9日最高 - 9日最低) ∈ [0,100]，有实际意义。
+    """
+    nav_date = ctx.get("nav_date")
+    if nav_date:
+        if nav_date != _now().strftime("%Y-%m-%d"):
+            return None, None
     return remind_calc.kdj_j_hit(ctx.get("week") or [])
 
 
