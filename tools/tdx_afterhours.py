@@ -388,6 +388,158 @@ def dump_dialog(h):
 
 
 # ============================================================
+# 命令式下载（2026-12-10 挖出来的「真命令」，不走 GUI）
+# ============================================================
+#
+# **发现**：TPythClient.dll 的 `ReFreshCacheKLine(run_id, codes, period)` 就是
+# 通达信客户端的「按需下载日线」命令 —— 客户端会从服务器把该股票的日线拉下来
+# **写进 `vipdoc/<market>/lday/<code>.day`**。实测：
+#   * 删掉 sh600519.day → 40 秒不会自己回来（客户端不会自动补）
+#   * 调 refresh_kline(['600519.SH'],'1d') → **5 秒内文件回来了**，内容逐字节一致
+#   * 把末 3 根截掉 → 刷新 → 3 根补回，日期 20261207/08/09 ✅
+#
+# 对比：`ReFreshCacheAll(force=True)`（"刷新缓存行情"）**不会**动 .day 文件
+#   （实测 9725 个文件 0 个被重写）—— 它刷的是行情快照。
+#
+# **批量上限 ≈ 1000 字节**（DLL 的 code_str 缓冲区）：100 只(999B) ✅ / 110 只(1099B) ❌。
+# 全量 9725 只 → 约 100 批 × 约 10 秒 ≈ **17 分钟**。
+#
+# **为什么走看板的 HTTP 接口**：`ReFreshCacheKLine` 必须有 TQ 连接，
+# 而独立进程 init 会**占一个 TQ 槽位**（4 个烧光就再也起不来，见
+# [[stock-dashboard-tq-slots]]）。看板本来就持有一条 mode 1 的连接，
+# 让它代跑 = 零槽位风险、零 GUI 交互、**也不会断 TQ**（不用重启客户端）。
+
+# DLL 的 code_str 缓冲 ≈ 1000 字节 → 每批 90 只（990 字节）留点余量
+BATCH_BYTES = 960
+DASHBOARD_BASE = "http://127.0.0.1:%s" % os.environ.get("DASHBOARD_PORT", "8765")
+
+
+def _market_code(day_path):
+    """`vipdoc/sh/lday/sh600519.day` → `600519.SH`；认不出来返回 None。"""
+    b = os.path.basename(day_path)
+    if not b.endswith(".day"):
+        return None
+    b = b[:-4]
+    for mkt, suf in (("sh", "SH"), ("sz", "SZ"), ("bj", "BJ")):
+        if b.startswith(mkt) and b[2:].isdigit():
+            return "%s.%s" % (b[2:], suf)
+    return None
+
+
+def local_day_codes():
+    """本地 vipdoc 里所有日线品种的代码（按市场后缀）。"""
+    import glob
+    out = []
+    for pat in ("sh/lday/*.day", "sz/lday/*.day", "bj/lday/*.day"):
+        for p in glob.glob(os.path.join(TDX_HOME, "vipdoc", pat)):
+            c = _market_code(p)
+            if c:
+                out.append(c)
+    return out
+
+
+def dashboard_stocklist(timeout=90):
+    """看板给的**客户端沪深京A股列表**（走看板的 TQ 连接，不占槽位）。
+
+    ⚠️ 代码表**必须**把这份并进来 —— 只用本地 `.day` 文件反推的话，
+    「本地还没有文件」的品种（新股等）永远拉不到数据
+    （2026-12-10 实测：删掉 300 个 .day 后跑命令路径，99 批全成功，
+      但那 300 个没回来 —— 它们根本不在代码表里）。
+    """
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(DASHBOARD_BASE + "/api/tdx/stocklist",
+                                     timeout=timeout) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return d.get("codes") or []
+    except Exception as e:
+        print("     ⚠️ 取股票列表失败（%s）—— 只用本地 .day 列表" % str(e)[:80])
+        return []
+
+
+def _split_batches(codes, budget=BATCH_BYTES):
+    """按**字节**切批（DLL 的 code_str 缓冲 ≈1000B）。"""
+    batches, cur, size = [], [], 0
+    for c in codes:
+        n = len(c) + 1                      # 含分隔符
+        if cur and size + n > budget:
+            batches.append(cur)
+            cur, size = [], 0
+        cur.append(c)
+        size += n
+    if cur:
+        batches.append(cur)
+    return batches
+
+
+def _dashboard_refresh(codes, period="1d", timeout=180):
+    """让看板代跑 ReFreshCacheKLine（用看板现有的 TQ 连接）。
+
+    返回 (ok, 说明)。看板不在 / 调用失败 → (False, 原因)。
+    """
+    import json
+    import urllib.parse
+    import urllib.request
+    qs = urllib.parse.urlencode({"codes": ",".join(codes), "period": period})
+    url = "%s/api/tdx/refresh?%s" % (DASHBOARD_BASE, qs)
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        if data.get("ok"):
+            return True, (data.get("result") or "")[:120]
+        return False, str(data.get("message") or data.get("error"))[:120]
+    except Exception as e:
+        return False, "%s: %s" % (type(e).__name__, str(e)[:100])
+
+
+def run_command_download(period="1d", dry_run=False):
+    """**命令式**下载全市场日线。返回 (成功?, 说明)。
+
+    走看板的 `/api/tdx/refresh` → TQ 的 `ReFreshCacheKLine` → 客户端写 .day。
+    不碰 GUI、不重启客户端、不断 TQ 连接、不占槽位。
+    """
+    codes = set(local_day_codes())
+    extra = dashboard_stocklist()
+    if extra:
+        print("  客户端沪深京A股列表 %d 只（并入代码表）" % len(extra))
+        codes |= set(extra)
+    codes = sorted(codes)
+    if not codes:
+        return False, "拿不到任何品种代码（本地 .day 为空 + 看板列表取不到）"
+    batches = _split_batches(codes)
+    print("  本地日线品种 %d 只，切成 %d 批（每批 ≤%d 字节）"
+          % (len(codes), len(batches), BATCH_BYTES))
+    if dry_run:
+        print("  [dry-run] 第一批: %s ..." % ",".join(batches[0][:5]))
+        return True, "dry-run"
+
+    before, _, _ = data_freshness(sample=200)
+    print("  下载前末根日期: %s" % fmt_date(before))
+    ok_batches = fail = 0
+    t0 = time.time()
+    for i, batch in enumerate(batches, 1):
+        ok, msg = _dashboard_refresh(batch, period=period)
+        if ok:
+            ok_batches += 1
+        else:
+            fail += 1
+            print("     [批 %d/%d] 失败: %s" % (i, len(batches), msg))
+        if i % 10 == 0 or i == len(batches):
+            print("     进度 %d/%d 批（%d 成功 / %d 失败），已用 %.0fs"
+                  % (i, len(batches), ok_batches, fail, time.time() - t0))
+    after, n, dist = data_freshness(sample=400)
+    print("  下载后末根日期: %s（抽样 %d 个文件；分布 %s）"
+          % (fmt_date(after), n,
+             ", ".join("%s×%d" % (fmt_date(k), v)
+                       for k, v in sorted(dist.items(), reverse=True)[:3])))
+    if fail:
+        print("  ⚠️ %d 批失败" % fail)
+        return False, "%d/%d 批成功" % (ok_batches, len(batches))
+    return True, "全部 %d 批完成，末根 %s" % (ok_batches, fmt_date(after))
+
+
+# ============================================================
 # 下载触发（2026-12-09 查实）
 # ============================================================
 #
@@ -645,6 +797,9 @@ def main():
     ap.add_argument("--probe", action="store_true", help="探测下载入口（不下载）")
     ap.add_argument("--run", action="store_true", help="执行盘后下载")
     ap.add_argument("--force", action="store_true", help="忽略盘后限制")
+    ap.add_argument("--gui", action="store_true",
+                    help="走 GUI 路径（重启客户端+点「是(&Y)」）；默认走命令路径")
+    ap.add_argument("--dry-run", action="store_true", help="只算批次，不真的下")
     ap.add_argument("--restart-client", action="store_true",
                     help="客户端没弹下载提示时，重启通达信把它逼出来")
     args = ap.parse_args()
@@ -662,8 +817,10 @@ def main():
         print("         确需执行请加 --force")
         return 0
 
+    # ⚠️ **只有 GUI 路径才需要"不在行情页"这条守卫** ——
+    #    命令路径（ReFreshCacheKLine）完全不碰通达信窗口。
     busy, title = is_user_busy(pid)
-    if busy and not args.force:
+    if busy and not args.force and args.gui:
         print("\n  [SKIP] 主窗口在行情页（%r）—— 你可能正在看盘，不打扰。" % title[:60])
         return 0
     print("  主窗口状态: %s" % ("在行情页（可能正在看盘）" if busy else "不在行情页，可以动"))
@@ -688,7 +845,12 @@ def main():
 
     if args.run:
         print()
-        ok, msg = do_download(pid, allow_restart=args.restart_client)
+        if args.gui:
+            print("  [GUI 路径] 重启客户端 + 点「是(&Y)」")
+            ok, msg = do_download(pid, allow_restart=args.restart_client)
+        else:
+            print("  [命令路径] TQ ReFreshCacheKLine（不碰 GUI、不重启客户端、不断 TQ）")
+            ok, msg = run_command_download(period="1d", dry_run=args.dry_run)
         print()
         print("  结果: %s（%s）" % ("成功" if ok else "未完成", msg))
         return 0 if ok else 1

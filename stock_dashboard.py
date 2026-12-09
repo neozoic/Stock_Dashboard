@@ -2804,6 +2804,8 @@ class Handler(BaseHTTPRequestHandler):
         # 通达信客户端的「刷新数据」命令（TPythClient.dll 的 ReFreshCacheAll）
         elif route == "/api/tdx/refresh":
             self._serve_tdx_refresh()
+        elif route == "/api/tdx/stocklist":
+            self._serve_tdx_stocklist()
         elif route.startswith("/api/data/period_compare"):
             self._serve_period_compare()
         elif route.startswith("/api/data/daily_top"):
@@ -3900,6 +3902,32 @@ class Handler(BaseHTTPRequestHandler):
             "market": market, "force": force, "period": period,
             "codes": codes, "result": result,
         })
+
+    def _serve_tdx_stocklist(self):
+        """GET /api/tdx/stocklist — 客户端的沪深京 A 股代码列表。
+
+        给 `tools/tdx_afterhours.py` 用：命令式下载的代码表必须来自
+        **客户端自己的股票列表**，不能只来自本地 `.day` 文件 ——
+        后者漏掉「本地还没有文件」的品种（新股、刚退市再上市…），
+        那些品种就永远拉不到数据。
+        """
+        if not TDX_OK:
+            self._send_json_response(503, {"ok": False, "code": 503,
+                                           "error": "tdx_unavailable",
+                                           "message": "tdx_client 不可用"})
+            return
+        try:
+            sl = tdx_client.get_a_share_list()
+        except Exception as e:
+            logger.warning("get_a_share_list 异常: %s", e)
+            self._send_json_response(503, {"ok": False, "code": 503,
+                                           "error": "tdx_error",
+                                           "message": "取股票列表失败"})
+            return
+        codes = sorted({(x.get("Code") or "").strip().upper()
+                        for x in (sl or []) if x.get("Code")})
+        self._send_json_response(200, {"ok": True, "count": len(codes),
+                                       "codes": codes})
 
     def _serve_period_compare(self):
         """GET /api/data/period_compare — 1d/3d/5d/10d 累计流入流出总额 + 近5日明细。"""
