@@ -575,7 +575,22 @@ def fund_nav(code):
 
 
 def _ak_fund_nav_bars(code, count):
-    """场外基金的净值序列 → bars（形状与日线一致）。"""
+    """场外基金的净值序列 → bars（形状与日线一致）。
+
+    ⚠️ **O = H = L = C = 净值**（2026-12-09 对齐通达信；原来是「带昨收」的口径）。
+    场外基金**没有开盘价/最高价/最低价** —— 每个交易日只有一个净值，
+    通达信画的日K 就是一条横线（O=H=L=C）。
+
+    ❌ 原来的写法把「昨收」塞进 open（open=昨收, high/low=max/min(open,close)）——
+       看着像根有实体的 K 线，但**周K 会因此算错**：周K 的 high/low 由该周
+       各日 high/low 取极值，于是**上一周最后一个净值也被圈进本周的 HHV/LLV**，
+       RSV 失真 → KDJ 偏。
+
+    ✅ 实测（2026-12-09，005561 创金红利低波A，通达信 V7.72 周K 面板读数）：
+       通达信    K=68.896  D=76.439  J=53.811
+       本构造     K=68.8962 D=76.4387 J=53.8112  ← 逐位一致
+       旧构造     K=68.97   D=76.68   J=53.56   ← 偏了
+    """
     bare = _fund_bare(code)
     try:
         import akshare as ak
@@ -585,15 +600,13 @@ def _ak_fund_nav_bars(code, count):
     if df is None or not len(df):
         return []
     out = []
-    prev = None
     for _, row in df.tail(int(count)).iterrows():
         nav = _num_or_none(row.get("单位净值"))
         if not nav:
             continue
         out.append({"date": str(row.get("净值日期"))[:10],
-                    "open": prev if prev else nav, "high": max(prev or nav, nav),
-                    "low": min(prev or nav, nav), "close": nav, "volume": 0.0})
-        prev = nav
+                    "open": nav, "high": nav, "low": nav,
+                    "close": nav, "volume": 0.0})
     return out
 
 

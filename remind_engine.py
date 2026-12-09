@@ -305,13 +305,18 @@ def _det_kdj_j(ctx):
     ⚠️ **场外基金**：净值当晚才公布，盘中算出来的 J 是**昨天的净值**算的，
     等净值更新后 J 会变 → 可能误触发。所以同样要 **nav_date == 今天** 才评估。
 
-    ⚠️ **场外基金的 K 线是我们自己构造的**（通达信不给 —— 2026-12-07 实测：
-    get_market_data 0 根 / 快照 AttributeError / 公式引擎无输出，
-    它只「认得代码」）。构造口径见 `watchlist_search._ak_fund_nav_bars`：
-      open = 前一日净值, close = 当日净值,
-      high = max(open, close), low = min(open, close), volume = 0
-    KDJ 用的 LLV(L,9)/HHV(H,9) 因此是「**9 日最低/最高净值**」——
-    RSV = (今日净值 - 9日最低) / (9日最高 - 9日最低) ∈ [0,100]，有实际意义。
+    ⚠️ **场外基金的 K 线是我们自己构造的**（通达信不给 —— 2026-12-09 复测：
+    `get_market_data` 7 种代码格式全 0 根、`formula_zb` 无输出、
+    `refresh_kline` 也不落盘；客户端把基金数据写到 `T0002\ds_cache\*.dfz`，
+    TQ 压根不认那个目录）。构造口径见 `watchlist_search._ak_fund_nav_bars`：
+      **open = high = low = close = 当日净值**，volume = 0
+    —— 场外基金没有开/高/低，通达信画的日K 就是一条横线。
+
+    ⚠️ **口径必须与通达信一致，否则 J 对不上**（2026-12-09 实测，005561）：
+       通达信周K 面板   K=68.896  D=76.439  J=53.811
+       净值直聚周(现在)  K=68.8962 D=76.4387 J=53.8112  ✅ 逐位一致
+       带昨收的老口径    K=68.97   D=76.68   J=53.56     ❌ 偏了
+    老口径把「昨收」塞进 open，周K 的 HHV/LLV 会把**上一周的净值**也圈进来 → RSV 失真。
     """
     nav_date = ctx.get("nav_date")
     if nav_date:
