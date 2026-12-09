@@ -214,6 +214,51 @@ def _fund_nav(code):
         return None
 
 
+def _fetch_custom_indicators(codes, stop_event=None):
+    """用 TQ 算自定义指标（S1 用「5点检查」、砖用「知砖型图短期」）。
+
+    返回 `{code: {"s1": OUTPUT3序列|None, "brick": OUTPUT3序列|None}}`。
+
+    ⚠️ **必须走 TQ** —— 这两个公式在通达信客户端公式库里，没有别的数据源。
+    用 `acquire_tq(priority=False)` **非阻塞**拿锁：拿不到就返回空 dict，
+    本轮跳过（决不硬等，否则看板主拉数一忙就整轮卡住）。
+    ⚠️ 只对 A 股/ETF 调用（港股/场外基金拿不到这两个公式）。
+    """
+    if not codes:
+        return {}
+    try:
+        import tdx_client
+    except Exception:
+        logger.debug("[remind] tdx_client 不可用，跳过自定义指标")
+        return {}
+    if not tdx_client.acquire_tq(priority=False):
+        logger.info("[remind] TQ 忙，跳过 5点检查/知砖型图短期 取数")
+        return {}
+    out = {}
+    try:
+        for c in codes:
+            if stop_event is not None and stop_event.is_set():
+                break
+            rec = {}
+            try:
+                five = tdx_client.get_custom_indicator(
+                    "5点检查", c, period="1d", count=10)
+                rec["s1"] = (five or {}).get("OUTPUT3")
+            except Exception as e:
+                logger.debug("[remind] %s 5点检查失败: %s", c, type(e).__name__)
+            try:
+                brick = tdx_client.get_custom_indicator(
+                    "知砖型图短期", c, period="1d", count=10)
+                rec["brick"] = (brick or {}).get("OUTPUT3")
+            except Exception as e:
+                logger.debug("[remind] %s 知砖型图短期失败: %s", c, type(e).__name__)
+            out[c] = rec
+            time.sleep(0.02)
+    finally:
+        tdx_client.release_tq()
+    return out
+
+
 def _fetch_hk(code):
     """港股日线（akshare，**不占 TQ**）。返回 `(day_bars, week_bars)` 或 `(None, None)。
 
@@ -355,11 +400,32 @@ def _det_profit_to_loss(ctx):
     return (price < cost), "现价 %.3f / 成本 %.3f" % (price, cost)
 
 
+def _det_s1(ctx):
+    """S1（第一卖点）= 「5点检查」的无巨量阴(OUTPUT3) == 0。
+
+    ⚠️ 命名键「无巨量阴」恒为 0（DRAWTEXT 锚点），**不能用** —— 必须用 OUTPUT3。
+    """
+    return remind_calc.s1_hit(ctx.get("s1_o3") or [])
+
+
+def _det_brick_g2r(ctx):
+    """绿砖变红砖：知砖型图短期 OUTPUT3 前=1(绿) → 本=0(红)。"""
+    return remind_calc.brick_hit(ctx.get("brick_o3") or [], "g2r")
+
+
+def _det_brick_r2g(ctx):
+    """红砖变绿砖：知砖型图短期 OUTPUT3 前=0(红) → 本=1(绿)。"""
+    return remind_calc.brick_hit(ctx.get("brick_o3") or [], "r2g")
+
+
 DETECTORS = {
     "gain_sum": _det_gain_sum,
     "kdj_j": _det_kdj_j,
     "loss_to_profit": _det_loss_to_profit,
     "profit_to_loss": _det_profit_to_loss,
+    "s1": _det_s1,
+    "brick_g2r": _det_brick_g2r,
+    "brick_r2g": _det_brick_r2g,
 }
 
 
@@ -381,6 +447,10 @@ def _up_for(remind_type, ctx):
         return True          # 变盈利 = 红
     if remind_type == "profit_to_loss":
         return False         # 变亏损 = 绿
+    if remind_type == "brick_g2r":
+        return True          # 绿砖变红砖 = 红
+    if remind_type in ("brick_r2g", "s1"):
+        return False         # 红变绿 / 卖点 = 绿
     return None
 
 
@@ -503,6 +573,11 @@ def tick(stop_event=None):
     a_codes = [c for c, _, _ in active if not _is_hk(c) and not _is_fund(c)]
     need_week = any("kdj_j" in ts for _, _, ts in active
                     if not _is_hk(_) and not _is_fund(_))
+    # S1 / 砖 需要通达信自定义指标（「5点检查」/「知砖型图短期」）——走 TQ
+    need_custom = any(
+        t in ("s1", "brick_g2r", "brick_r2g")
+        for c, _, ts in active if not _is_hk(c) and not _is_fund(c)
+        for t in ts)
 
     ctx = {}
     if a_codes:
@@ -518,6 +593,13 @@ def tick(stop_event=None):
         if partial:
             logger.info("[remind] 本轮取数被让路中断，已取 %d/%d",
                         len(quotes), len(a_codes))
+        # S1 / 砖：TQ 自定义指标（只在有标的勾了这三类时才取）
+        if need_custom:
+            inds = _fetch_custom_indicators(a_codes, stop_event)
+            for c in a_codes:
+                r = inds.get(c) or {}
+                ctx[c]["s1_o3"] = r.get("s1")
+                ctx[c]["brick_o3"] = r.get("brick")
 
     for code, name, types in active:
         if _is_hk(code):

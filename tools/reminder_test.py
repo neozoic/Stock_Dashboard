@@ -75,12 +75,13 @@ def test_types(R):
     print("\n[2] 提醒类型元数据")
     check("共 7 个类型", len(R.REMIND_TYPES) == 7,
           str(R.REMIND_TYPE_IDS))
-    check("已实现的是 gain_sum/kdj_j/浮盈浮亏 4 个",
+    check("7 个类型全部已实现（含 S1 / 砖）",
           R.REMIND_READY_IDS == ["gain_sum", "kdj_j",
-                                "loss_to_profit", "profit_to_loss"],
+                                "loss_to_profit", "profit_to_loss",
+                                "s1", "brick_g2r", "brick_r2g"],
           str(R.REMIND_READY_IDS))
-    check("三个待定类型 ready=False",
-          all(not R.remind_meta(t)["ready"]
+    check("s1 / 砖 ready=True",
+          all(R.remind_meta(t)["ready"]
               for t in ("s1", "brick_g2r", "brick_r2g")))
     check("未知类型返回 None", R.remind_meta("nope") is None)
     check("每个类型都有 short（表格徽章用）",
@@ -652,7 +653,10 @@ def test_engine():
          "remind": ["gain_sum", "kdj_j"], "ops": []},
         {"code": "000001.SZ", "name": "平安银行", "kind": "stock",
          "added_at": "2026-12-07 09:00:00", "qty": 0, "cost": 0.0,
-         "remind": ["s1"], "ops": []},          # 待定类型 → 永不触发
+         "remind": ["s1"], "ops": []},
+        {"code": "000002.SZ", "name": "万科A", "kind": "stock",
+         "added_at": "2026-12-07 09:00:00", "qty": 0, "cost": 0.0,
+         "remind": ["brick_g2r", "brick_r2g"], "ops": []},
     ]})
 
     # ---- 假取数 ----
@@ -686,6 +690,17 @@ def test_engine():
     def fake_bars(codes, period, count):
         return week if period == "1w" else day
 
+    # 自定义指标（S1/砖）打桩：默认「无巨量阴」成立(OUTPUT3=1)、砖稳定(1→1)
+    # → s1 不触发、砖不触发，先保证原有断言不变。
+    ind_state = {"s1": [1, 1, 1], "brick": [1, 1]}
+
+    def fake_inds(codes, stop_event=None):
+        s1 = ind_state["s1"]
+        bk = ind_state["brick"]
+        return {c: {"s1": list(s1) if s1 is not None else None,
+                    "brick": list(bk) if bk is not None else None}
+                for c in codes}
+
     pushed = []
     import feishu_push as F
     orig_notify = F.notify_reminder
@@ -694,13 +709,15 @@ def test_engine():
     try:
         E._fetch_quotes = fake_quotes
         E._fetch_bars = fake_bars
+        E._fetch_custom_indicators = fake_inds
         E._should_run = lambda now, has_fund=False: True
         F.notify_reminder = lambda name, label, detail: (
             pushed.append((name, label, detail)) or True)
 
         n = E.tick()
         check("首次 tick 触发 2 条（gain_sum + kdj_j）", n == 2, "n=%d" % n)
-        check("待定类型 s1 不触发", "平安银行" not in [p[0] for p in pushed])
+        check("s1 数据=无巨量阴(OUTPUT3=1) → 不触发",
+              "平安银行" not in [p[0] for p in pushed])
         check("飞书收到 2 张卡", len(pushed) == 2, str(pushed))
         check("卡片带标的/类型/数值",
               all(p[0] and p[1] and p[2] for p in pushed), str(pushed))
@@ -755,6 +772,43 @@ def test_engine():
         check("失败事件带 feishu=false",
               evs2 and evs2[-1].get("feishu") is False,
               str(evs2[-1].get("feishu") if evs2 else None))
+
+        # ---- S1 / 砖（指标打桩）----
+        F.notify_reminder = lambda name, label, detail: (
+            pushed.append((name, label, detail)) or True)
+        day.update(_base_day)
+        _set_day_close(93.0, 100.0)
+        quotes["600519.SH"] = {"price": 100.0, "pre_close": 93.0}
+        E.tick()                                   # 同步 gain_sum 的 edge
+        pushed.clear()
+        ind_state["s1"] = [1, 1, 0]                # 无巨量阴不成立 → S1
+        ind_state["brick"] = [1, 0]                # 绿→红
+        n7 = E.tick()
+        labels7 = [p[1] for p in pushed]
+        check("S1 触发（无巨量阴 OUTPUT3=0）",
+              "S1 信号" in labels7, str(labels7))
+        check("绿砖变红砖触发（OUTPUT3 1→0）",
+              "绿砖变红砖" in labels7, str(labels7))
+        check("S1/砖 共触发 2 条", n7 == 2, "n=%d" % n7)
+
+        # 砖再翻一次：1→0 之后变 0→1 = 红变绿
+        pushed.clear()
+        ind_state["brick"] = [0, 1]
+        n8 = E.tick()
+        labels8 = [p[1] for p in pushed]
+        check("红砖变绿砖触发（OUTPUT3 0→1）",
+              "红砖变绿砖" in labels8, str(labels8))
+        check("砖再翻只触发红变绿 1 条", n8 == 1, "n=%d" % n8)
+
+        # 取不到指标 ≠ 不满足
+        ind_state["s1"] = None
+        ind_state["brick"] = None
+        pushed.clear()
+        n9 = E.tick()
+        st9 = S.load_state(st_path)
+        check("指标取不到 → 不触发、edge 不变",
+              n9 == 0 and st9["edge"].get("000001.SZ|s1") is True,
+              "n=%d edge=%r" % (n9, st9["edge"].get("000001.SZ|s1")))
     finally:
         E._fetch_quotes = orig_q
         E._fetch_bars = orig_b
@@ -763,6 +817,31 @@ def test_engine():
 
 
 # ============================================================
+
+def test_s1_brick(R):
+    print("\n[11] S1 / 砖 纯判定")
+    # s1_hit：OUTPUT3==0 → 触发
+    check("s1: OUTPUT3=0 → 触发", R.s1_hit([1, 1, 0])[0] is True,
+          str(R.s1_hit([1, 1, 0])))
+    check("s1: OUTPUT3=1 → 不触发", R.s1_hit([1, 1, 1])[0] is False)
+    check("s1: 空序列 → 不评估", R.s1_hit([]) == (None, None))
+    check("s1: 末尾 None → 不评估", R.s1_hit([1, None]) == (None, None))
+    # brick_hit
+    check("g2r: 1→0 触发", R.brick_hit([1, 0], "g2r")[0] is True)
+    check("g2r: 0→1 不触发", R.brick_hit([0, 1], "g2r")[0] is False)
+    check("g2r: 1→1 不触发", R.brick_hit([1, 1], "g2r")[0] is False)
+    check("r2g: 0→1 触发", R.brick_hit([0, 1], "r2g")[0] is True)
+    check("r2g: 1→0 不触发", R.brick_hit([1, 0], "r2g")[0] is False)
+    check("砖: 只有 1 根 → 不评估", R.brick_hit([1], "g2r") == (None, None))
+    check("砖: 有 None → 不评估", R.brick_hit([None, 0], "g2r") == (None, None))
+    check("砖: 未知方向 → 不评估", R.brick_hit([1, 0], "xxx") == (None, None))
+    # DETECTORS 注册
+    import remind_engine as E
+    check("DETECTORS 注册了 s1/砖",
+          all(k in E.DETECTORS for k in ("s1", "brick_g2r", "brick_r2g")))
+    check("DETECTORS['s1'] 可调用",
+          E.DETECTORS["s1"]({"s1_o3": [1, 0]})[0] is True)
+
 
 def main():
     ap = argparse.ArgumentParser(description="自选提醒纯逻辑自检")
@@ -784,6 +863,7 @@ def main():
     test_aggregate(R)
     test_state()
     test_events()
+    test_s1_brick(R)
     test_engine()
 
     passed = sum(1 for _, ok, _ in _results if ok)

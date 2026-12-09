@@ -50,6 +50,7 @@ __all__ = [
     "GAIN_THRESHOLD_PCT", "KDJ_J_THRESHOLD", "KDJ_N", "KDJ_M1", "KDJ_M2",
     "KDJ_MIN_BARS", "QUOTE_FIELDS",
     "num_or_none", "js_round2", "tdx_sma", "kdj", "gain_hit", "kdj_j_hit",
+    "s1_hit", "brick_hit",
     "period_key", "aggregate_by_period",
 ]
 
@@ -70,12 +71,16 @@ REMIND_TYPES = [
      "title": "现价从低于持仓成本涨到高于成本", "ready": True},
     {"type": "profit_to_loss", "label": "浮盈转亏", "short": "盈→亏",
      "title": "现价从高于持仓成本跌到低于成本", "ready": True},
+    # S1 = 第一卖点（高位放天量大阴线）。判定依据：通达信附图指标
+    # 「5点检查」的 OUTPUT3（无巨量阴）== 0 —— 用户指定用它的反面。
+    # ⚠️ 命名键「无巨量阴」恒为 0（DRAWTEXT 锚点），必须用 OUTPUT3，见 tdx_client 注释。
     {"type": "s1", "label": "S1 信号", "short": "S1",
-     "title": "S1 信号（触发条件待补充）", "ready": False},
-    {"type": "brick_g2r", "label": "绿砖变红砖", "short": "砖↑",
-     "title": "绿砖变红砖（触发条件待补充）", "ready": False},
-    {"type": "brick_r2g", "label": "红砖变绿砖", "short": "砖↓",
-     "title": "红砖变绿砖（触发条件待补充）", "ready": False},
+     "title": "第一卖点：高位放天量大阴线（5点检查·无巨量阴 不成立）", "ready": True},
+    # 砖 = 通达信附图指标「知砖型图短期」的色块。OUTPUT3=1 绿砖 / =0 红砖。
+    {"type": "brick_g2r", "label": "绿砖变红砖", "short": "砖红",
+     "title": "知砖型图短期：绿砖变红砖", "ready": True},
+    {"type": "brick_r2g", "label": "红砖变绿砖", "short": "砖绿",
+     "title": "知砖型图短期：红砖变绿砖", "ready": True},
 ]
 
 # **默认勾选**的类型（2026-12-09 用户要求：所有自选标的都默认勾上这两个）
@@ -261,6 +266,55 @@ def gain_hit(zaf, zaf_yest, thr=None):
         return None, None
     hit = z > thr or (z + y) > thr
     return hit, "今日 %+.2f%% / 昨日 %+.2f%%" % (z, y)
+
+
+# ============================================================
+# S1 / 砖（通达信自定义指标）
+# ============================================================
+# 数据来自 `tdx_client.get_custom_indicator`：
+#   5点检查      -> OUTPUT3 = 无巨量阴（1=无巨量阴，0=有巨量阴）
+#   知砖型图短期 -> OUTPUT3 = 1 绿砖 / 0 红砖（含红色空心砖）
+# 这两个函数只吃**序列**（纯计算），不 import tdx_client。
+
+def s1_hit(o3_seq):
+    """S1（第一卖点）= 「无巨量阴」不成立，即 5点检查·OUTPUT3 == 0。
+
+    `o3_seq` 是 OUTPUT3 的升序序列（最新在末尾）。
+    返回 (bool|None, 详情|None)；拿不到/为空 → None（不评估）。
+    """
+    if not o3_seq:
+        return None, None
+    last = o3_seq[-1]
+    if last is None:
+        return None, None
+    v = int(round(float(last)))
+    return (v == 0), "5点检查·无巨量阴=%d" % v
+
+
+def brick_hit(o3_seq, want):
+    """砖跳变。`o3_seq` 是「知砖型图短期」OUTPUT3 升序序列。
+
+    want='g2r'（绿变红）：前一根=1（绿）且本根=0（红）
+    want='r2g'（红变绿）：前一根=0（红）且本根=1（绿）
+
+    返回 (bool|None, 详情|None)；序列不足 2 根 / 有 None → None（不评估）。
+    """
+    if not o3_seq or len(o3_seq) < 2:
+        return None, None
+    prev, cur = o3_seq[-2], o3_seq[-1]
+    if prev is None or cur is None:
+        return None, None
+    p = int(round(float(prev)))
+    c = int(round(float(cur)))
+    if want == "g2r":
+        hit = (p == 1 and c == 0)
+        detail = "砖 绿→红"
+    elif want == "r2g":
+        hit = (p == 0 and c == 1)
+        detail = "砖 红→绿"
+    else:
+        return None, None
+    return hit, detail
 
 
 # ============================================================

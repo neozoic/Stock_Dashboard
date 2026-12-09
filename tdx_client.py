@@ -1242,6 +1242,20 @@ def get_formula_indicator(formula_name: str, formula_arg: str = "",
 # 每项 = (要取的线名, 默认参数)
 CUSTOM_INDICATOR_FORMULAS = {
     "知行趋势线-ZG": (("知行短期趋势线", "知行多空线"), "14,28,57,114"),
+    # 「5点检查」——5 个检查项按键顺序：
+    #   OUTPUT1=收盘价升  OUTPUT2=BBI上  **OUTPUT3=无巨量阴**
+    #   OUTPUT4=趋势向上  OUTPUT5=J未死叉
+    # ⚠️ **命名键（无巨量阴/趋势向上/...）恒为 0** —— 它们是 DRAWTEXT 的
+    #    文字锚点（不满足时不画字，返回 0），**不是状态值**。状态在 OUTPUT1~5。
+    #    2026-12-10 用 OHLC 数据反推确认：OUTPUT1 与 close>前收 14/14 吻合，
+    #    OUTPUT2 与 close>BBI 29/30 吻合；OUTPUT3=0 的日期全是阴线（多伴随放量）。
+    "5点检查": (("OUTPUT1", "OUTPUT2", "OUTPUT3", "OUTPUT4", "OUTPUT5"), ""),
+    # 「知砖型图短期」——**OUTPUT3 是砖色**：
+    #   OUTPUT3=1 → 绿砖；OUTPUT3=0 → 红砖（**包括红色空心方块**，2026-12-10 用户确认）
+    #   所以跳变只看 OUTPUT3 的 1→0（绿变红）/ 0→1（红变绿）。
+    #   OUTPUT1 是过渡标记（=1 的根是颜色即将变化的过渡日），OUTPUT2 是"实心红"，
+    #   做颜色判定用不上。
+    "知砖型图短期": (("OUTPUT1", "OUTPUT2", "OUTPUT3"), ""),
 }
 
 
