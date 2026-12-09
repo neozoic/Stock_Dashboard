@@ -89,6 +89,12 @@ CHUNK_GAP = 0.3             # 批间让行，看板拉数有机会插进来
 
 WEEK_COUNT = 120            # 周线根数（KDJ 预热只需 ~15 根，120 够用且不拖慢）
 DAY_COUNT = 60              # 日线根数（ZAFYesterday 缺失时算昨日涨幅用）
+# 自定义指标（5点检查 / 知砖型图短期）绑定的 K 线根数。
+# ⚠️ **绝不能用 10**（2026-12-10 实测）：通达信指标在绑定窗口内计算，
+#    窗口太短时依赖历史的指标会被窗口边界影响 —— 688836 用 count=10 算出
+#    砖 OUTPUT3=0（不触发），用 count=30/60/120 算出 =1（**红变绿应触发**），
+#    即 count=10 会漏报。取 120 与图表口径一致，指标已收敛。
+CUSTOM_IND_COUNT = 120
 
 
 def _now():
@@ -242,13 +248,13 @@ def _fetch_custom_indicators(codes, stop_event=None):
             rec = {}
             try:
                 five = tdx_client.get_custom_indicator(
-                    "5点检查", c, period="1d", count=10)
+                    "5点检查", c, period="1d", count=CUSTOM_IND_COUNT)
                 rec["s1"] = (five or {}).get("OUTPUT3")
             except Exception as e:
                 logger.debug("[remind] %s 5点检查失败: %s", c, type(e).__name__)
             try:
                 brick = tdx_client.get_custom_indicator(
-                    "知砖型图短期", c, period="1d", count=10)
+                    "知砖型图短期", c, period="1d", count=CUSTOM_IND_COUNT)
                 rec["brick"] = (brick or {}).get("OUTPUT3")
             except Exception as e:
                 logger.debug("[remind] %s 知砖型图短期失败: %s", c, type(e).__name__)
