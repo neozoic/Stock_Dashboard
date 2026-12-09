@@ -2140,7 +2140,14 @@ def fetch_once():
         skip_left = _TDX_NOFLOW["skip_until"] - time.time()
         if TDX_OK and skip_left > 0:
             logger.info("[bg] TDX 资金流持续全 0，本轮跳过 TDX 主拉（%ds 后重试）", int(skip_left))
-            tdx_snap, tdx_used, tdx_no_fund_flow = {}, False, False
+            # ⚠️ **tdx_used 必须是 True**（2026-12-09 修复误报）：
+            #    「因为资金流全 0 而**主动跳过** TDX 主拉」说明 **TQ 连接是好的**，
+            #    只是这轮没必要拉。之前这里写 False → 落到下面的失败分支 →
+            #    连续 2 轮后 `_set_tdx_health("fail")` → keepalive 判定
+            #    「看板连不上通达信」→ 飞书误报 + 连续 3 次后**重启看板**
+            #    （又是一次 TQ 槽位泄漏风险）。
+            #    tdx_no_fund_flow=True 仍会走 akshare 兜底、source 仍是 mixed ✓
+            tdx_snap, tdx_used, tdx_no_fund_flow = {}, True, True
         else:
             tdx_snap, tdx_used, tdx_no_fund_flow = _fetch_via_tdx(now)
             if tdx_used and tdx_no_fund_flow:
@@ -2179,8 +2186,17 @@ def fetch_once():
                 _set_tdx_health("busy", error="本轮 TQ 拉取失败（可能 TQ 正忙）")
             elif tdx_client.tq_busy():
                 _set_tdx_health("busy", error="TQ 正被告警扫描占用")
+            elif tdx_client.tq_connected():
+                # ⚠️ **TQ 连接是活的**，只是这一轮没取到数据（不是连接故障）。
+                #    之前这里直接报 fail → keepalive 判定「看板连不上通达信」
+                #    → 飞书误报 + 连续 3 次后**重启看板**（又是槽位泄漏风险）。
+                #    2026-12-09 实测：TDX 资金流全 0 时主动跳过主拉，
+                #    被算成"失败"，连续两轮就误报一次。
+                _TDX_FAIL_STREAK["n"] = 0
+                _set_tdx_health("ok",
+                                error="TDX 本轮未取到数据（连接正常），已走 akshare 兜底")
             else:
-                _set_tdx_health("fail", error="TDX 未取到数据，已走 akshare 兜底")
+                _set_tdx_health("fail", error="TQ 连接不可用，已走 akshare 兜底")
 
         # === 阶段 2+3：history 累积 + LATEST 替换，单 DATA_LOCK 内原子提交 ===
         _commit_snapshot_and_history(snapshot)

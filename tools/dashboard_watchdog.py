@@ -885,7 +885,7 @@ def main() -> int:
                      [f"TQ 状态: {tdx_state}",
                       f"连续失败 {st['tdx_fail_count']}/{TDX_FAIL_THRESHOLD} 次",
                       "通达信已登录但进程内 TQ 状态可能中毒，够数后自动重启看板"],
-                     level="warn", cooldown=60)
+                     level="warn", cooldown=NOTIFY_COOLDOWN_SEC)
 
         # 上一轮 TQ 未就绪就把看板拉起来了 —— 现在 TQ 好了，立刻重启一次
         pending = bool(st.pop("needs_tdx_restart", False))

@@ -214,6 +214,23 @@ def tq_busy() -> bool:
     return locked or _inflight_count() > 0
 
 
+def tq_connected() -> bool:
+    """TQ 连接**是否真的活着**（读 tqcenter 的真实标志）。
+
+    ⚠️ 不用本模块的 `_initialized`：超时路径会把它置 False，
+    而真实连接还活着（这正是槽位泄漏的来源，见 `init()` 里的注释）。
+
+    用途：区分「连不上通达信」（真故障，要重启/重置槽位）和
+    「连着但这一轮没取到数据」（**不是故障**，akshare 兜底即可）。
+    2026-12-09 的飞书误报「看板连不上通达信」就是后者被当成了前者。
+    """
+    try:
+        from tqcenter import tq
+        return bool(getattr(tq, "_initialized", False))
+    except Exception:
+        return False
+
+
 def _check_tdx_process_alive() -> Optional[bool]:
     """
     检查通达信客户端进程是否在运行。
