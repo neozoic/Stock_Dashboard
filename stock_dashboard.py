@@ -3073,7 +3073,8 @@ class Handler(BaseHTTPRequestHandler):
             elif _is_fund_code(code):
                 # 场外基金（6 位纯数字）：**通达信这版拿不到**（见 _is_fund_code
                 # 的实测记录），只能走 akshare 的**单位净值走势**序列。
-                # 净值没有开高低收 → open=前一日净值、high/low=max/min、volume=0，
+                # 净值没有开高低收 → **O=H=L=C=净值**、volume=0（口径与通达信一致，
+                # 见 watchlist_search._ak_fund_nav_bars 的注释），
                 # 前端据此画**净值折线**而不是蜡烛图（蜡烛图会满屏十字星）。
                 import watchlist_search as _ws
                 fund_bars = _ws.fund_nav_bars(code)

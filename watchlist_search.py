@@ -508,7 +508,7 @@ def daily_bars(code, count=120):
     """日线（升序）。A股/ETF/港股/场外基金都支持。返回 bars 列表。
 
     ⚠️ **场外基金**走 `fund_open_fund_info_em`（单位净值）→ 与其它源的字段
-    形状一致（open/high/low/close 用净值近似，volume=0）。
+    形状一致（**open=high=low=close=净值**，volume=0，见 `_ak_fund_nav_bars`）。
     """
     c = (code or "").strip().upper()
     cache_key = ("daily", c, int(count))
@@ -1082,7 +1082,6 @@ def fund_nav_bars(code):
     if df is None or not len(df):
         return []
     bars = []
-    prev_nav = None
     for _, row in df.iterrows():
         try:
             nav = float(row["单位净值"])
@@ -1091,15 +1090,17 @@ def fund_nav_bars(code):
         d = str(row["净值日期"])[:10]
         if not d or nav <= 0:
             continue
-        if prev_nav is None:
-            prev_nav = nav
+        # ⚠️ **O = H = L = C = 净值**（2026-12-09 对齐通达信）。
+        # 场外基金没有开/高/低，通达信画的日K 就是一条横线。
+        # 前端对场外基金画**净值折线**（不是蜡烛图），但 **KDJ 副图照常算**，
+        # 吃的就是这些 high/low → 口径必须和通达信一致，
+        # 否则前端周K 的 KDJ 跟通达信对不上（实测偏 K+0.07/D+0.24/J-0.25）。
+        # 详见 `_ak_fund_nav_bars` 的注释。
         bars.append({
             "date": d,
-            "open": prev_nav, "high": max(prev_nav, nav),
-            "low": min(prev_nav, nav), "close": nav,
+            "open": nav, "high": nav, "low": nav, "close": nav,
             "volume": 0.0,
         })
-        prev_nav = nav
     if bars:
         with _LOCK:
             _NAV_CACHE["items"][c] = bars
