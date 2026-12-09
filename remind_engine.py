@@ -304,10 +304,19 @@ DETECTORS = {
 
 
 def _up_for(remind_type, ctx):
-    """toast / 卡片的方向（红涨绿跌）。KDJ/浮盈浮亏没有统一方向 → None。"""
+    """toast / 卡片的方向（红涨绿跌）。KDJ 没有方向 → None。
+
+    ⚠️ `gain_sum` 的方向要从**日线**算（判定器已改成用日线，
+    quote 里没有 ZAF 了 —— 那是 TQ 的字段，本机 level-1 客户端不下发）。
+    """
     if remind_type == "gain_sum":
-        z = _num((ctx.get("quote") or {}).get("ZAF"))
-        return None if z is None else (z >= 0)
+        day = ctx.get("day") or []
+        if len(day) >= 2:
+            c0 = _num(day[-1].get("close"))
+            c1 = _num(day[-2].get("close"))
+            if c0 and c1:
+                return c0 >= c1
+        return None
     if remind_type == "loss_to_profit":
         return True          # 变盈利 = 红
     if remind_type == "profit_to_loss":

@@ -73,10 +73,11 @@ def test_import_clean():
 
 def test_types(R):
     print("\n[2] 提醒类型元数据")
-    check("共 5 个类型", len(R.REMIND_TYPES) == 5,
+    check("共 7 个类型", len(R.REMIND_TYPES) == 7,
           str(R.REMIND_TYPE_IDS))
-    check("只有 gain_sum / kdj_j 已实现",
-          R.REMIND_READY_IDS == ["gain_sum", "kdj_j"],
+    check("已实现的是 gain_sum/kdj_j/浮盈浮亏 4 个",
+          R.REMIND_READY_IDS == ["gain_sum", "kdj_j",
+                                "loss_to_profit", "profit_to_loss"],
           str(R.REMIND_READY_IDS))
     check("三个待定类型 ready=False",
           all(not R.remind_meta(t)["ready"]
@@ -539,6 +540,7 @@ def test_events():
 def test_engine():
     print("\n[11] 引擎编排（假取数，不碰 TQ / 飞书）")
     import tempfile
+    import remind_calc as R
     import remind_engine as E
     import remind_state as S
     import watchlist_store as W
@@ -555,6 +557,54 @@ def test_engine():
           E._det_gain_sum(_fctx)[0] is None)
     check("场外基金 kdj_j 不评估（None）",
           E._det_kdj_j(_fctx)[0] is None)
+
+    # ---- 浮盈浮亏（2026-12-09 新增）----
+    # 判定返回"当前是否浮盈 / 是否浮亏"，边沿机制识别转换。
+    check("_is_fund 不误判 A股/港股",
+          E._is_fund("600519.SH") is False and E._is_fund("00700.HK") is False)
+    _pctx = {"price": 110.0, "cost": 100.0}
+    check("浮亏转盈判定：现价>成本 → 浮盈=True",
+          E._det_loss_to_profit(_pctx)[0] is True)
+    check("浮盈转亏判定：现价>成本 → 浮亏=False",
+          E._det_profit_to_loss(_pctx)[0] is False)
+    _pctx2 = {"price": 90.0, "cost": 100.0}
+    check("浮亏转盈判定：现价<成本 → 浮盈=False",
+          E._det_loss_to_profit(_pctx2)[0] is False)
+    check("浮盈转亏判定：现价<成本 → 浮亏=True",
+          E._det_profit_to_loss(_pctx2)[0] is True)
+    _peq = {"price": 100.0, "cost": 100.0}
+    check("现价==成本 算浮盈（不亏）",
+          E._det_loss_to_profit(_peq)[0] is True
+          and E._det_profit_to_loss(_peq)[0] is False)
+    check("无持仓（cost=0）→ 不评估（防误报）",
+          E._det_loss_to_profit({"price": 10.0, "cost": 0})[0] is None
+          and E._det_profit_to_loss({"price": 10.0, "cost": 0})[0] is None)
+    check("拿不到现价 → 不评估",
+          E._det_loss_to_profit({"price": None, "cost": 100.0})[0] is None)
+    check("默认提醒类型是浮盈浮亏两个",
+          list(R.DEFAULT_REMIND_TYPES) == ["loss_to_profit", "profit_to_loss"])
+    check("浮盈浮亏已注册进 DETECTORS",
+          "loss_to_profit" in E.DETECTORS and "profit_to_loss" in E.DETECTORS)
+
+    # ---- 边沿：浮亏↔浮盈 只在穿越那一刻触发 ----
+    # ⚠️ k1 = loss_to_profit 的 edge 记「**是否浮盈**」；
+    #    k2 = profit_to_loss 的 edge 记「**是否浮亏**」（两者互补）。
+    #    两组各用干净的 state —— 混在一起测不出方向。
+    st1 = S._empty_state()
+    k1 = S.edge_key("600519.SH", "loss_to_profit")
+    S.apply_edge(st1, k1, False)          # 浮亏
+    fired1, _ = S.apply_edge(st1, k1, True)    # → 变浮盈 ⇒ 触发
+    check("浮亏→浮盈 触发一次", fired1 is True)
+    fired2, _ = S.apply_edge(st1, k1, True)    # 持续浮盈
+    check("持续浮盈 不重复触发", fired2 is False)
+
+    st2 = S._empty_state()
+    k2 = S.edge_key("600519.SH", "profit_to_loss")
+    S.apply_edge(st2, k2, False)          # 浮盈（不浮亏）
+    fired3, _ = S.apply_edge(st2, k2, True)    # → 变浮亏 ⇒ 触发
+    check("浮盈→浮亏 触发一次", fired3 is True)
+    fired4, _ = S.apply_edge(st2, k2, True)    # 持续浮亏
+    check("持续浮亏 不重复触发", fired4 is False)
 
     tmp = tempfile.mkdtemp(prefix="remind_engine_")
     wl = os.path.join(tmp, "watchlist.json")
@@ -577,9 +627,29 @@ def test_engine():
     ]})
 
     # ---- 假取数 ----
-    quotes = {"600519.SH": {"ZAF": 6.5, "ZAFYesterday": 1.0, "Now": 100.0}}
+    # ⚠️ 2026-12-09：`_det_gain_sum` 改成**用日线 close 序列算涨幅**
+    #    （原来用 TQ 的 ZAF —— 本机 level-1 客户端根本不下发，那条规则
+    #    从来没生效过）。所以假数据要给出**日线**，且最后两根要造出 >5% 涨幅。
+    quotes = {"600519.SH": {"price": 100.0, "pre_close": 93.0}}
     week = {"600519.SH": _mk_bars(60, start=40.0, step=-0.5)}   # 单调跌 → J 贴地
-    day = {"600519.SH": _mk_bars(60)}
+    day = {"600519.SH": _mk_bars(60, start=80.0, step=0.0)}
+    # 最后两根：93 → 100（+7.5% 单日涨幅 > 5%）
+    day["600519.SH"][-1] = dict(day["600519.SH"][-1], close=100.0)
+    day["600519.SH"][-2] = dict(day["600519.SH"][-2], close=93.0)
+    _base_day = {"600519.SH": [dict(b) for b in day["600519.SH"]]}
+
+    def _set_day_close(prev_close, last_close):
+        """改日线最后三根的 close（gain_sum 判定读它们）。
+
+        ⚠️ 前两根都设成 prev_close —— 否则「连续两日涨幅加和」会一直满足
+        （昨日涨幅 16% + 今日 1% = 17% > 5%），edge 就永远不变、测不出转换。
+        """
+        bars = day.setdefault("600519.SH", [])
+        if len(bars) < 3:
+            return
+        bars[-3] = dict(bars[-3], close=prev_close)
+        bars[-2] = dict(bars[-2], close=prev_close)
+        bars[-1] = dict(bars[-1], close=last_close)
 
     def fake_quotes(codes, stop_event=None):
         return {c: quotes.get(c) for c in codes}, False
@@ -619,15 +689,18 @@ def test_engine():
         check("条件持续满足 → 不重复触发", n2 == 0 and not pushed, "n=%d" % n2)
 
         # ---- 回落 → 再满足 → 再次触发 ----
-        quotes["600519.SH"] = {"ZAF": 1.0, "ZAFYesterday": 0.5, "Now": 95.0}
+        # ⚠️ gain_sum 的判定读的是**日线**（不是 quote）—— 要改判定结果
+        #    就得改日线的最后两根 close。
+        _set_day_close(93.0, 94.0)      # 涨幅 (94/93-1)=1.08% → 不满足
         n3 = E.tick()
         check("条件回落后 → 不触发", n3 == 0, "n=%d" % n3)
-        quotes["600519.SH"] = {"ZAF": 7.0, "ZAFYesterday": 0.0, "Now": 100.0}
+        _set_day_close(93.0, 100.0)     # 涨幅 (100/93-1)=7.5% → 满足
         n4 = E.tick()
         check("再次满足 → 再次触发", n4 == 1, "n=%d" % n4)
 
         # ---- 取不到数据 ≠ 不满足（铁律）----
         quotes.clear()
+        day.clear()                        # 日线也拿不到
         pushed.clear()
         n5 = E.tick()
         check("取不到数据 → 不触发", n5 == 0 and not pushed, "n=%d" % n5)
@@ -637,9 +710,11 @@ def test_engine():
               str(st["edge"]))
 
         # ---- 飞书入队失败 → 不影响状态 ----
-        quotes.update({"600519.SH": {"ZAF": 1.0, "ZAFYesterday": 0.0, "Now": 90.0}})
-        E.tick()                                # 回落
-        quotes["600519.SH"] = {"ZAF": 8.0, "ZAFYesterday": 0.0, "Now": 100.0}
+        day.update(_base_day)
+        quotes.update({"600519.SH": {"price": 100.0, "pre_close": 93.0}})
+        _set_day_close(93.0, 94.0)         # 回落
+        E.tick()
+        _set_day_close(93.0, 100.0)        # 再满足
         F.notify_reminder = lambda *a: False    # 模拟队列满/未配置
         pushed.clear()
         n6 = E.tick()
