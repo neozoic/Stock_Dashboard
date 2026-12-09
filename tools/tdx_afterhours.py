@@ -489,6 +489,39 @@ def restart_client(wait=90):
     return False, None
 
 
+def wait_client_ready(pid, timeout=240):
+    """等客户端起好。返回 (ok, 说明)。
+
+    ⚠️ **别用 `tdx_login.is_logged_in()` 判断** —— 它查的是标题里的
+    `" - ["`（`LOGGED_IN_MARK`），而客户端刚登录完、版面还没加载时
+    标题只有「通达信金融终端V7.72」→ 会**误判成没登录**（2026-12-09 踩到）。
+    正确判据是**主窗口 class 出现了**：`TdxW_MainFrame_Class`。
+    """
+    deadline = time.time() + timeout
+    clicked = False
+    while time.time() < deadline:
+        has_main = False
+        for h in _top_windows(pid):
+            if not user32.IsWindowVisible(h):
+                continue
+            cls = _cls(h)
+            if cls == "TdxW_MainFrame_Class":
+                has_main = True
+            elif cls == "#32770":
+                # 登录框 —— 点「登录」
+                for b in _descendants(h, 2):
+                    if _cls(b) == "Button" and _text(b) == "登录":
+                        user32.SendMessageW(b, BM_CLICK, 0, 0)
+                        clicked = True
+                        print("     已点「登录」")
+                        time.sleep(3)
+                        break
+        if has_main:
+            return True, ("已登录并出主窗口" if clicked else "已就绪")
+        time.sleep(2)
+    return False, "等主窗口超时"
+
+
 def handle_startup_dialogs(pid, click_yes=True, timeout=90):
     """处理启动弹窗：扩展市场行情(连接主站) + 是否要下载补全(是)。
 
@@ -583,14 +616,12 @@ def do_download(pid, allow_restart=False, timeout=2400):
         if not ok:
             return False, "客户端重启失败"
         pid = new_pid
-        # 客户端每次启动都停在登录框 —— 自动登录（复用 tools/tdx_login.py）
-        try:
-            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-            import tdx_login
-            print("     登录状态: %s" % tdx_login.ensure_login(pid, wait_seconds=60))
-        except Exception as e:
-            print("     自动登录跳过: %s" % e)
-        clicked, _ext = handle_startup_dialogs(pid, click_yes=True, timeout=120)
+        # 客户端每次启动都停在登录框 —— 等它出主窗口（必要时点「登录」）
+        ok_ready, why = wait_client_ready(pid, timeout=240)
+        print("     客户端: %s" % why)
+        if not ok_ready:
+            return False, "客户端没起来"
+        clicked, _ext = handle_startup_dialogs(pid, click_yes=True, timeout=180)
         if not clicked:
             return False, "没找到下载提示"
     else:
