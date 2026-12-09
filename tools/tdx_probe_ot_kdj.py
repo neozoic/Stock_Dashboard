@@ -56,6 +56,32 @@ def _pid_of(h):
     return p.value
 
 
+def _vk(vk):
+    """发一个功能键（真实键盘事件）"""
+    _send_input_vk(vk)
+
+
+def _send_input_vk(vk):
+    INPUT_KEYBOARD = 1
+    KEYEVENTF_KEYUP = 0x0002
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD),
+                    ("dwFlags", wt.DWORD), ("time", wt.DWORD),
+                    ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+
+    class INPUT(ctypes.Structure):
+        class _U(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT)]
+        _anonymous_ = ("u",)
+        _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+    for flags in (0, KEYEVENTF_KEYUP):
+        inp = INPUT(type=INPUT_KEYBOARD)
+        inp.ki = KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=None)
+        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+
 def find_main():
     """通达信主窗口 hwnd"""
     out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq TdxW.exe", "/FO", "CSV", "/NH"],
@@ -86,31 +112,59 @@ def find_main():
     return None, None
 
 
-def send_code(hwnd, code):
-    """进经典界面 → 敲代码 + 回车。
+def _send_input_text(code):
+    """用 SendInput 发**真实键盘事件**（PostMessage 伪造的消息通达信不认）。
 
-    ⚠️ 实测要点（2026-12-07）：
-      · 停在首页（版面）时敲代码**不跳转** —— 必须先 F4 进经典界面
-      · F4 后界面还在加载时要等，否则代码被吞掉
-      · 回车后要给足下载时间（通达信按需下载）
+    ⚠️ SendInput 只发给**前台窗口** → 必须先让通达信成为前台。
+    Windows 对 SetForegroundWindow 有焦点窃取限制，所以用
+    AttachThreadInput 把两个线程的输入队列接上。
     """
+    INPUT_KEYBOARD = 1
+    KEYEVENTF_KEYUP = 0x0002
+    KEYEVENTF_UNICODE = 0x0004
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wt.WORD), ("wScan", wt.WORD),
+                    ("dwFlags", wt.DWORD), ("time", wt.DWORD),
+                    ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+
+    class INPUT(ctypes.Structure):
+        class _U(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT)]
+        _anonymous_ = ("u",)
+        _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+    def _key(vk, flags=0):
+        inp = INPUT(type=INPUT_KEYBOARD)
+        inp.ki = KEYBDINPUT(wVk=vk, wScan=0, dwFlags=flags, time=0, dwExtraInfo=None)
+        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+    def _char(ch):
+        inp = INPUT(type=INPUT_KEYBOARD)
+        inp.ki = KEYBDINPUT(wVk=0, wScan=ord(ch),
+                            dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=None)
+        user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(INPUT))
+
+    for ch in code:
+        _char(ch)
+        time.sleep(0.18)
+    time.sleep(0.5)
+    _key(VK_RETURN)
+    time.sleep(0.1)
+    _key(VK_RETURN, KEYEVENTF_KEYUP)
+
+
+def send_code(hwnd, code):
+    """切到行情报价页 → 敲代码 + 回车（SendInput 真实键盘事件）。"""
     user32.SetForegroundWindow(hwnd)
     time.sleep(0.8)
     # F4 → 经典行情界面
-    user32.PostMessageW(hwnd, WM_KEYDOWN, 0x73, 0)   # VK_F4
-    user32.PostMessageW(hwnd, WM_KEYUP, 0x73, 0)
+    _vk(0x73)          # VK_F4
     time.sleep(4.0)
-    # ESC 退出可能卡住的子视图，再敲代码
-    user32.PostMessageW(hwnd, WM_KEYDOWN, 0x1B, 0)   # VK_ESCAPE
-    user32.PostMessageW(hwnd, WM_KEYUP, 0x1B, 0)
-    time.sleep(1.0)
-    for ch in code:
-        user32.PostMessageW(hwnd, WM_KEYDOWN, ord(ch), 0)
-        user32.PostMessageW(hwnd, WM_KEYUP, ord(ch), 0)
-        time.sleep(0.2)
-    time.sleep(1.0)
-    user32.PostMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0)
-    user32.PostMessageW(hwnd, WM_KEYUP, VK_RETURN, 0)
+    # 「06」= 沪深A股报价页（停在「分析图表」页时敲代码会被当成图表参数）
+    _vk(0x36)          # '6'
+    time.sleep(2.5)
+    _send_input_text(code)
 
 
 def ot_files():

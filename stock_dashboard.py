@@ -4116,6 +4116,24 @@ class Handler(BaseHTTPRequestHandler):
         try:
             import tdx_client
             from tqcenter import tq as _tq
+            # ⭐ **代码格式大排查** —— 通达信本地文件叫 `ds_cache/33#005561.~~~day`
+            #    （`33#` 前缀 = market 33 开放式基金，**没有 .OT 后缀**）。
+            #    `get_stock_list` 给的却是 `005561.OT` —— 两者不一致，
+            #    而 `get_market_data` 可能认的是前者。挨个试。
+            out["code_formats"] = {}
+            for sym in ("005561.OT", "005561", "ot005561", "33#005561",
+                        "jj005561", "005561.OF", "OT005561"):
+                try:
+                    raw = tdx_client.get_minute_bars([sym], period="1d", count=5)
+                    g = (raw or {}).get(sym) or {}
+                    ts = g.get("timestamps") or []
+                    out["code_formats"][sym] = {
+                        "n": len(ts),
+                        "last": (ts[-1] if ts else None),
+                        "close": ((g.get("Close") or [None])[-1] if ts else None),
+                    }
+                except Exception as e:
+                    out["code_formats"][sym] = {"error": type(e).__name__}
             # ① refresh_kline —— 会不会触发下载？
             try:
                 r = _tq.refresh_kline([full], "1d")
@@ -4126,7 +4144,7 @@ class Handler(BaseHTTPRequestHandler):
             import time as _t
             _t.sleep(8)
             out["files_after"] = _ot_dir()
-            # ② 再读 K 线
+            # ② 再读 K 线（用上面试出来的能读到的格式）
             for per in ("1d", "1w"):
                 try:
                     raw = tdx_client.get_minute_bars([full], period=per, count=30)
