@@ -366,6 +366,7 @@
     var macd = pickMacd(macdPayload, closes);
     var kdj = calcKDJ(bars);
     macd.dif.push(null); macd.dea.push(null); macd.hist.push(null);
+    if (macd.signalBars) macd.signalBars.push(null);
     kdj.K.push(null); kdj.D.push(null); kdj.J.push(null);
 
     // 知行趋势线（通达信自定义公式「知行趋势线-ZG」算的，后端已按 bars 末尾对齐）
@@ -568,12 +569,22 @@
             color: function (prm) {
               // 正红负绿，与 K 线配色一致（A 股红涨绿跌）
               var v = prm.value;
-              var base = (v === null || v === undefined || v >= 0) ? COLOR_UP : COLOR_DOWN;
-              // 知行信号柱换成金黄/天蓝（红绿已经表示多空，不换色认不出来）
+              return (v === null || v === undefined || v >= 0) ? COLOR_UP : COLOR_DOWN;
+            }
+          }
+        },
+        // 知行信号：照搬通达信 STICKLINE(cond, 0, MACD, 3, 0) ——
+        // 宽一档 + 按**零轴穿越方向**上色（源码：上穿=蓝 / 下穿=亮绿），
+        // barGap:"-100%" 让它叠在 MACD 柱上。
+        // （没有信号时整条都是 null —— ECharts 会自动不画，不用条件插入）
+        {
+          name: "知行信号", type: "bar", xAxisIndex: 2, yAxisIndex: 2,
+          data: macd.signalBars || [], barMaxWidth: 13, barGap: "-100%", z: 3,
+          itemStyle: {
+            color: function (prm) {
               var s = macdSignalAt(macd.signals, prm.dataIndex);
-              if (s === "up") return MACD_SIGNAL_UP_COLOR;
-              if (s === "down") return MACD_SIGNAL_DOWN_COLOR;
-              return base;
+              if (!s) return "transparent";
+              return s.kind === "up" ? MACD_SIGNAL_UP_COLOR : MACD_SIGNAL_DOWN_COLOR;
             }
           }
         },

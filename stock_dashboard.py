@@ -582,24 +582,53 @@ def _zhixing_indicator_payload(code, period, count, n_bars, formula_arg=None):
 # ============================================================
 # 「知行MACD」——通达信副图公式（2026-12-10 接替页面上的 JS 版 MACD）
 # ============================================================
-# 实测结论（tools/ + 临时探针，600519/000001/300750/002594）：
-#   · 公式名就是「知行MACD」四个字（带描述后缀会失败，规则同「知行趋势线-ZG」）
-#   · 输出 DIFF / DEA / MACD 三条线，**与标准 MACD(12,26,9) 数值完全一致**
-#     （逐根绝对差 ≤0.0002；柱 = 2×(DIFF−DEA)）
-#   · 另有 4 个未命名信号输出（OUTPUT4~7）：
-#       OUTPUT4 只出现在 MACD 柱为**正**（多头区）→ 记作 up
-#       OUTPUT7 只出现在 MACD 柱为**负**（空头区）→ 记作 down
-#       OUTPUT5 / OUTPUT6 实测恒为 0（先不接）
-#     ⚠️ 公式源码读不到，「多头区/空头区」是**实测反推**的规律，
-#        不等于公式定义 —— 前端只标位置，不宣称语义。
-#   · 日K(1d)/周K(1w)/月K(1mon) 都算得出；**5m/30m 绑定会失败**
-#     （"设置公式数据信息0个"）—— 但页面本来就没有分钟级 MACD，无影响。
+# 源码（用户 2026-12-11 提供）：
+#     DIFF:EMA(CLOSE,12) - EMA(CLOSE,26);
+#     DEA:EMA(DIFF,9);
+#     MACD:2*(DIFF-DEA),COLORSTICK;
+#     STICKLINE(CROSS(DIFF,0) AND MACD>0,0,MACD,3,0),COLOR0000FF;
+#     STICKLINE(CROSS(DIFF,0) AND MACD<0,0,MACD,3,0),COLOR0000FF;
+#     STICKLINE(CROSS(0,DIFF) AND MACD>0,0,MACD,3,0),COLORLIGREEN;
+#     STICKLINE(CROSS(0,DIFF) AND MACD<0,0,MACD,3,0),COLORLIGREEN;
+#
+# ⭐ **未命名的输出按「整体行号」编号** —— DIFF/DEA/MACD 占 1~3，
+#   4 条 STICKLINE 就是 **OUTPUT4/5/6/7**（不是 OUTPUT1~4），
+#   顺序就是源码里的声明顺序。已用 6 只票 × 250 根**逐根对拍**：
+#   按源码重算的 4 个条件与 DLL 返回值 **24 组零不一致** ✅
+#
+#   OUTPUT4 = CROSS(DIFF,0) AND MACD>0  → **DIFF 上穿零轴**且在多头区（强上穿）
+#   OUTPUT5 = CROSS(DIFF,0) AND MACD<0  → DIFF 上穿零轴但在空头区（弱上穿）
+#   OUTPUT6 = CROSS(0,DIFF) AND MACD>0  → DIFF 下穿零轴但在多头区（弱下穿）
+#   OUTPUT7 = CROSS(0,DIFF) AND MACD<0  → **DIFF 下穿零轴**且在空头区（强下穿）
+#
+# ⚠️ **TDX 的 CROSS(A,B) 语义**（对拍时踩到的边界）：
+#   判定是 `REF(A,1) < B AND A >= B`（严格小于）。
+#   所以 DIFF 恰好等于 0 的那根**不算上穿**（前一根 0.0 → 0.0678 不算），
+#   用 `<= 0` 判会对不上。
+#
+# ⚠️ **TDX 里的配色**：COLOR0000FF=蓝（两条「上穿零轴」）、COLORLIGREEN=亮绿
+#   （两条「下穿零轴」）⇒ **按穿越方向配色，不按多空区**。
+#   且 STICKLINE 的宽度参数是 3（比普通 MACD 柱宽一档）——
+#   前端照搬：**信号柱更宽 + 按穿越方向上色**。
+#
+# 另：DIFF/DEA/MACD 就是标准 MACD(12,26,9)（柱 = 2×(DIFF−DEA)），
+#   与页面原来 JS 算的**数值完全一致**（逐根差 ≤0.0002）——
+#   真正的差别就是这 4 条 STICKLINE 信号。
+#
+# 日K(1d)/周K(1w)/月K(1mon) 都算得出；**5m/30m 绑定会失败**
+#   （"设置公式数据信息0个"）—— 但页面本来就没有分钟级 MACD，无影响。
 #
 # 口径：**不复权**（dividend_type=0），与图表 K 线一致，否则除权日后整条线错位。
 _MACD_FORMULA = "知行MACD"
 _MACD_LINES = ("DIFF", "DEA", "MACD")
-_MACD_SIGNAL_UP = "OUTPUT4"
-_MACD_SIGNAL_DOWN = "OUTPUT7"
+# 4 条 STICKLINE → (输出名, 穿越方向, 是否"弱")
+#   方向 up=零轴上穿 / down=零轴下穿；weak=True 表示穿越方向与 MACD 柱方向相反
+_MACD_SIGNALS = (
+    ("OUTPUT4", "up", False),
+    ("OUTPUT5", "up", True),
+    ("OUTPUT6", "down", True),
+    ("OUTPUT7", "down", False),
+)
 # 公式不吃参数（传 ''/12,26,9/9,12,26 结果完全一样）
 _MACD_DEFAULT_ARG = ""
 
@@ -677,16 +706,13 @@ def _fetch_zhixing_macd(code, period, count, n_bars):
             _MACD_CACHE[key] = {"ts": now, "ttl": _macd_cache_ttl(), "val": None}
         return None
 
-    # 信号：OUTPUT4 → up（多头区），OUTPUT7 → down（空头区）
+    # 信号：4 条 STICKLINE（OUTPUT4~7）—— 方向 = 零轴穿越方向
     signals = []
-    up = res.get(_MACD_SIGNAL_UP) or []
-    down = res.get(_MACD_SIGNAL_DOWN) or []
-    for i, v in enumerate(up):
-        if v == 1.0:
-            signals.append({"i": i, "kind": "up"})
-    for i, v in enumerate(down):
-        if v == 1.0:
-            signals.append({"i": i, "kind": "down"})
+    for out_name, kind, weak in _MACD_SIGNALS:
+        arr = res.get(out_name) or []
+        for i, v in enumerate(arr):
+            if v == 1.0:
+                signals.append({"i": i, "kind": kind, "weak": weak})
     signals.sort(key=lambda s: s["i"])
 
     payload = {"lines": lines, "signals": signals}

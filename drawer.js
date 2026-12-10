@@ -128,15 +128,19 @@
 
   // 「知行MACD」（通达信副图公式）——优先用后端算的，拿不到就回落到本地算的标准 MACD。
   //
-  // 为什么可以回落：实测「知行MACD」的 DIFF/DEA/MACD 三条线与标准 MACD(12,26,9)
-  // **数值完全一致**（逐根绝对差 ≤0.0002，柱 = 2×(DIFF−DEA)）——
-  // 两者唯一的差别是知行MACD 多了 4 个信号标记（OUTPUT4/7）。
+  // 为什么可以回落：源码里 DIFF/DEA/MACD 就是标准 MACD(12,26,9)（柱 = 2×(DIFF−DEA)），
+  // 与页面原来 JS 算的**数值完全一致**（逐根绝对差 ≤0.0002）——
+  // 两者唯一的差别是知行MACD 多了 4 条 STICKLINE 信号。
   // 所以回落之后视觉零差异，只是没有信号柱。
   //
-  // 信号语义（实测反推，**不是公式定义**）：
-  //   OUTPUT4 只出现在 MACD 柱为正（多头区）→ kind "up"
-  //   OUTPUT7 只出现在 MACD 柱为负（空头区）→ kind "down"
+  // 信号语义（**源码确证**，已用 6 只票 × 250 根逐根对拍，24 组零不一致）：
+  //   OUTPUT4 = CROSS(DIFF,0) AND MACD>0  → DIFF **上穿零轴**且在多头区
+  //   OUTPUT5 = CROSS(DIFF,0) AND MACD<0  → DIFF 上穿零轴但在空头区（弱上穿）
+  //   OUTPUT6 = CROSS(0,DIFF) AND MACD>0  → DIFF **下穿零轴**但在多头区（弱下穿）
+  //   OUTPUT7 = CROSS(0,DIFF) AND MACD<0  → DIFF 下穿零轴且在空头区
+  //   ⇒ kind = "up"/"down"（**零轴穿越方向**），weak = 穿越方向与柱方向相反
   function pickMacd(payload, closes) {
+    var macd = null;
     if (payload && payload.lines && payload.lines.length) {
       var m = { dif: null, dea: null, hist: null };
       payload.lines.forEach(function (ln) {
@@ -148,26 +152,32 @@
       if (m.dif && m.dea && m.hist) {
         m.signals = payload.signals || [];
         m.source = "知行MACD";
-        return m;
+        macd = m;
       }
     }
-    var loc = calcMACD(closes, 12, 26, 9);
-    loc.signals = [];
-    loc.source = "本地 MACD";
-    return loc;
+    if (!macd) {
+      macd = calcMACD(closes, 12, 26, 9);
+      macd.signals = [];
+      macd.source = "本地 MACD";
+    }
+    // 信号柱的数据：非信号位置 null，信号位置用该根的 MACD 柱值
+    // （通达信 STICKLINE(cond, 0, MACD, 3, 0) 画的就是从 0 到 MACD）
+    macd.signalBars = macd.hist.map(function (v, i) {
+      return macdSignalAt(macd.signals, i) ? v : null;
+    });
+    return macd;
   }
 
-  // 信号柱用**金黄 / 天蓝**（而不是红绿）——
-  // 红绿已经表示多空了（沿用 A 股红涨绿跌），信号柱若也用红绿就跟普通柱
-  // 一模一样，根本认不出来。换两个不相干的色相才能一眼定位。
-  var MACD_SIGNAL_UP_COLOR = "#ffc233";
-  var MACD_SIGNAL_DOWN_COLOR = "#38bdf8";
+  // 知行信号的配色 —— **照搬源码**：COLOR0000FF（蓝）= 零轴上穿，
+  // COLORLIGREEN（亮绿）= 零轴下穿。深底上取同色系的亮色版。
+  var MACD_SIGNAL_UP_COLOR = "#38bdf8";
+  var MACD_SIGNAL_DOWN_COLOR = "#5ef2a0";
 
-  // dataIndex → 信号类型（没有就是 null）
+  // dataIndex → 信号对象（没有就是 null）
   function macdSignalAt(signals, idx) {
     if (!signals) return null;
     for (var i = 0; i < signals.length; i++) {
-      if (signals[i].i === idx) return signals[i].kind;
+      if (signals[i].i === idx) return signals[i];
     }
     return null;
   }
@@ -1304,7 +1314,7 @@
         macd = pickMacd(dr.last && dr.last.macd, closes);
         var nsig = (macd.signals || []).length;
         note.push("MACD：" + macd.source +
-                  (nsig ? "（知行信号 " + nsig + " 个：金黄=多头区 / 天蓝=空头区）"
+                  (nsig ? "（知行信号 " + nsig + " 个：蓝=零轴上穿 / 亮绿=零轴下穿）"
                         : ""));
         document.getElementById("dr-note").textContent = note.join(" · ");
       }
@@ -1529,15 +1539,27 @@
           itemStyle: {
             color: function (prm) {
               var v = prm.value;
-              var base = (v === null || v === undefined || v >= 0) ? COLOR_UP : COLOR_DOWN;
-              // 知行信号柱：换成金黄/天蓝，跟红绿涨跌区分开
-              var s = macdSignalAt(macd.signals, prm.dataIndex);
-              if (s === "up") return MACD_SIGNAL_UP_COLOR;
-              if (s === "down") return MACD_SIGNAL_DOWN_COLOR;
-              return base;
+              return (v === null || v === undefined || v >= 0) ? COLOR_UP : COLOR_DOWN;
             }
           }
         });
+        // 知行信号：照搬通达信 STICKLINE(cond, 0, MACD, 3, 0) ——
+        // **宽度 3（比普通 MACD 柱宽一档）** + 按**零轴穿越方向**上色
+        // （源码：上穿=COLOR0000FF 蓝 / 下穿=COLORLIGREEN 亮绿）。
+        // barGap:"-100%" 让它**叠在** MACD 柱上（不是并排成两根）。
+        if (macd.signalBars && macd.signalBars.some(function (x) { return x !== null; })) {
+          series.push({
+            name: "知行信号", type: "bar", xAxisIndex: gi, yAxisIndex: gi,
+            data: macd.signalBars, barMaxWidth: 13, barGap: "-100%", z: 3,
+            itemStyle: {
+              color: function (prm) {
+                var s = macdSignalAt(macd.signals, prm.dataIndex);
+                if (!s) return "transparent";
+                return s.kind === "up" ? MACD_SIGNAL_UP_COLOR : MACD_SIGNAL_DOWN_COLOR;
+              }
+            }
+          });
+        }
         series.push({
           name: "DIF", type: "line", xAxisIndex: gi, yAxisIndex: gi, data: macd.dif,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#b8841c" },
