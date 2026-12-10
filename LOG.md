@@ -421,6 +421,7 @@ with DATA_LOCK:
 | ~~告警链路大面积静默失效~~ ✅ 2026-11-22 已解决 | `send_warn` 缺 `volum_list` 每次必失败；`get_more_info_batch` 根本不存在；扫描游标不轮转导致后一半代码永远扫不到；TQ 重连后订阅丢失不重建；不判法定节假日 | 补 volum_list、改用 `batch_get_more_info`、扫描游标轮转、按连接世代自动重订阅、接 akshare 交易日历 | 
 | ~~查询串导致 API 404 / 缺失文件断连~~ ✅ 2026-11-22 已解决 | `/api/data?t=1` → 404；`/favicon.ico` → 一个响应都不发直接断连 | 路由前 `urlsplit(self.path).path`；`FileNotFoundError` 排在 `OSError` 之前 | 
 | ~~分时图画的是 7 个月前的老曲线~~ ✅ 2026-12-10 已解决 | 通达信客户端的分钟数据下载停更：`minline/*.lc1`（1分钟）停在 2026-04-28、`fzline/*.lc5`（5分钟）停在 2026-03-27，而 `lday/*.day` 正常 ⇒ 分时图曲线陈旧，且 5m/15m/30m/1h 连一根都没有（实测全 0 根）。根因在通达信本地文件，不在看板代码 —— TQ 的分钟数据完全由本地 lc1 支撑（实测：lc1 改名 → `/api/minute` 立刻 count=0，无服务器兜底） | 新增 `minute_source.py`：日内周期（1m/5m/15m/30m/1h）改走外部 API（新浪 raw → 腾讯 raw → 通达信陈旧兜底），**日K及以上仍走通达信**；响应新增 `source`/`stale`/`stale_until`/`note`，前端加数据源徽标，降级到陈旧数据时打琥珀色 ⚠ 标注。详见 CHANGELOG 0.7.0 | 
+| ~~0AMV 收盘涨跌幅与指南针对不上~~ ✅ 2026-12-10 已解决 | 15:15 推送 +1.18%，指南针收盘 +1.19%。三层根因：① 精确收盘在 `Temp\Z_SK0AMV__.cde` 的末点（与 day.vdat 日线收盘位位相同，2026-08-27 实测都是 191409.0），而 fde 只到 14:58:59（差 0.01pp）；② cde **只在客户端退出时写入**，而取数脚本用 `taskkill /F` 强杀 → cde 停在 2026-08-27；③ **指南针不会自动刷新已打开视图的分时** —— 实测 fde 末点冻在 14:37:59 达 42 分钟 ⇒ 收盘推送推的是 40 分钟前的值（14:45 的盘中推送同样陈旧） | `refresh_0amv.py` 新增 `stop_compass_graceful()`（WM_CLOSE → 点「退出(&Y)」，⚠️ 必须用 `PostMessage(BM_CLICK)`，`SendMessage` 实测卡住 60 秒）；`intraday_0amv.py` 收尾改优雅退出 + 每 5 分钟强制重开视图刷新 fde；`oamv_push.py` 的 `resolve_today_close()` 把 cde 提到最优先级（并要求末点 >= 14:59）；`.env` 的 `OAMV_FETCH_END_AT` 15:20 → 15:08（必须早于 15:15 推送）。详见 CHANGELOG 0.7.1 | 
 
 ---
 
