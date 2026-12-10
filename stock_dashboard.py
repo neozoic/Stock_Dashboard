@@ -740,7 +740,7 @@ def _align_macd_payload(payload, n_bars):
         shift = max(0, len(payload["lines"]["MACD"]) - n_bars)
         j = i - shift
         if 0 <= j < n_bars:
-            signals.append({"i": j, "kind": s["kind"]})
+            signals.append({"i": j, "kind": s["kind"], "weak": s.get("weak", False)})
     return {"lines": lines, "signals": signals}
 
 

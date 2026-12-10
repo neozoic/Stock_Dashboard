@@ -171,7 +171,7 @@
   // 知行信号的配色 —— **照搬源码**：COLOR0000FF（蓝）= 零轴上穿，
   // COLORLIGREEN（亮绿）= 零轴下穿。深底上取同色系的亮色版。
   var MACD_SIGNAL_UP_COLOR = "#38bdf8";
-  var MACD_SIGNAL_DOWN_COLOR = "#5ef2a0";
+  var MACD_SIGNAL_DOWN_COLOR = "#7CFFB2";
 
   // dataIndex → 信号对象（没有就是 null）
   function macdSignalAt(signals, idx) {

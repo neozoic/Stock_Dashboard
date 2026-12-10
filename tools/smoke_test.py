@@ -1548,8 +1548,8 @@ def main() -> int:
                   '"知行MACD"' in _tt, "")
             check("知行MACD 取 DIFF/DEA/MACD 三条线",
                   all(('"%s"' % x) in _tt for x in ("DIFF", "DEA", "MACD")), "")
-            check("知行MACD 也取信号 OUTPUT4/OUTPUT7",
-                  '"OUTPUT4"' in _tt and '"OUTPUT7"' in _tt, "")
+            check("知行MACD 取全部 4 条 STICKLINE 信号（OUTPUT4~7）",
+                  all(('"%s"' % x) in _tt for x in ("OUTPUT4", "OUTPUT5", "OUTPUT6", "OUTPUT7")), "")
 
             # --- 复权口径（对齐的关键，错了整条线错位）---
             _gi = _body2(_tt, "get_custom_indicator")
@@ -1585,10 +1585,21 @@ def main() -> int:
                   "function pickMacd(" in _dt, "")
             check("pickMacd 拿不到时回落 calcMACD",
                   "calcMACD(closes, 12, 26, 9)" in _jsbody(_dt, "pickMacd"), "")
-            check("信号柱用不同色相（金黄/天蓝）区分于红绿",
-                  "MACD_SIGNAL_UP_COLOR" in _dt and "MACD_SIGNAL_DOWN_COLOR" in _dt, "")
-            check("MACD 柱按信号改色",
-                  "macdSignalAt(macd.signals" in _dt, "")
+            check("信号柱用不同色相（蓝=零轴上穿 / 亮绿=零轴下穿，照搬源码）",
+                  "MACD_SIGNAL_UP_COLOR" in _dt and "MACD_SIGNAL_DOWN_COLOR" in _dt
+                  and '#38bdf8' in _dt, "")
+            check("信号柱是**独立 series**（照搬 STICKLINE 的宽一档）",
+                  'name: "知行信号"' in _dt, "")
+            check("信号柱叠在 MACD 柱上（barGap -100%，不是并排）",
+                  'barGap: "-100%"' in _dt, "")
+            check("信号柱按零轴穿越方向上色",
+                  's.kind === "up" ? MACD_SIGNAL_UP_COLOR' in _dt, "")
+            check("后端把 4 条 STICKLINE 映射成 up/down 方向",
+                  '("OUTPUT4", "up"' in _st and '("OUTPUT7", "down"' in _st, "")
+            check("信号带 weak 标记（穿越方向与柱方向相反）",
+                  '"weak": weak' in _st and '"weak": s.get("weak", False)' in _st, "")
+            check("前端按信号生成 signalBars（信号位置取该根 MACD 柱值）",
+                  "macd.signalBars" in _dt, "")
             check("抽屉请求时带上 ind=macd",
                   'inds.push("macd")' in _dt, "")
             check("drawer.js 导出 pickMacd 供 select.html 复用",
@@ -1601,6 +1612,10 @@ def main() -> int:
                   "d.indicator, d.macd" in _stt, "")
             check("select.html 的信号柱也变色",
                   "macdSignalAt(macd.signals" in _stt, "")
+            check("select.html 的信号柱也是独立 series + 叠加",
+                  'name: "知行信号"' in _stt and 'barGap: "-100%"' in _stt, "")
+            check("select.html 的 signalBars 末尾也补 null",
+                  "macd.signalBars.push(null)" in _stt, "")
         except Exception as e:
             check("知行MACD 源码检查", False, str(e)[:120])
     else:
