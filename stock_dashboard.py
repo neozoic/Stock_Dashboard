@@ -542,6 +542,11 @@ def _fetch_zhixing(code, period, count, n_bars, formula_arg=None):
     try:
         res = tdx_client.get_custom_indicator(
             _ZHIXING_FORMULA, code, period=tdx_period, count=int(count),
+            # ⚠️ **不复权(0)**：必须跟图表 K 线同口径。
+            # 图表 K 线走 `get_minute_bars`（默认不复权），而公式默认是前复权
+            # ⇒ 窗口里有除权日时整条线错位（2026-12-10 实测：茅台 250 根
+            #    日线，前复权与不复权图表最大差 **44.85**，不复权只有 0.075）。
+            dividend_type=0,
             formula_arg=formula_arg)
     except Exception as e:
         logger.warning("知行趋势线计算失败 %s %s: %s", code, period, type(e).__name__)
@@ -571,6 +576,158 @@ def _zhixing_indicator_payload(code, period, count, n_bars, formula_arg=None):
         "formula": _ZHIXING_FORMULA,
         "arg": formula_arg if formula_arg is not None else _ZHIXING_DEFAULT_ARG,
         "lines": [{"name": n, "values": v} for n, v in lines.items()],
+    }
+
+
+# ============================================================
+# 「知行MACD」——通达信副图公式（2026-12-10 接替页面上的 JS 版 MACD）
+# ============================================================
+# 实测结论（tools/ + 临时探针，600519/000001/300750/002594）：
+#   · 公式名就是「知行MACD」四个字（带描述后缀会失败，规则同「知行趋势线-ZG」）
+#   · 输出 DIFF / DEA / MACD 三条线，**与标准 MACD(12,26,9) 数值完全一致**
+#     （逐根绝对差 ≤0.0002；柱 = 2×(DIFF−DEA)）
+#   · 另有 4 个未命名信号输出（OUTPUT4~7）：
+#       OUTPUT4 只出现在 MACD 柱为**正**（多头区）→ 记作 up
+#       OUTPUT7 只出现在 MACD 柱为**负**（空头区）→ 记作 down
+#       OUTPUT5 / OUTPUT6 实测恒为 0（先不接）
+#     ⚠️ 公式源码读不到，「多头区/空头区」是**实测反推**的规律，
+#        不等于公式定义 —— 前端只标位置，不宣称语义。
+#   · 日K(1d)/周K(1w)/月K(1mon) 都算得出；**5m/30m 绑定会失败**
+#     （"设置公式数据信息0个"）—— 但页面本来就没有分钟级 MACD，无影响。
+#
+# 口径：**不复权**（dividend_type=0），与图表 K 线一致，否则除权日后整条线错位。
+_MACD_FORMULA = "知行MACD"
+_MACD_LINES = ("DIFF", "DEA", "MACD")
+_MACD_SIGNAL_UP = "OUTPUT4"
+_MACD_SIGNAL_DOWN = "OUTPUT7"
+# 公式不吃参数（传 ''/12,26,9/9,12,26 结果完全一样）
+_MACD_DEFAULT_ARG = ""
+
+# TQ 调用有几百毫秒，而抽屉是「点开就看」的高频操作 ⇒ 缓存。
+# 盘中 TTL 短一点（30s），非盘中长一点（10 分钟）。
+_MACD_CACHE = {}
+_MACD_CACHE_LOCK = threading.Lock()
+_MACD_TTL_ACTIVE = 30.0
+_MACD_TTL_IDLE = 600.0
+
+
+def _macd_cache_ttl():
+    try:
+        import alert_monitor
+        if alert_monitor.is_trading_day(datetime.now(BJ_TZ)):
+            return _MACD_TTL_ACTIVE
+    except Exception:
+        pass
+    return _MACD_TTL_IDLE
+
+
+def _align_to_bars(vals, n_bars):
+    """把公式返回的序列对齐到 bars 长度（末尾对齐）。
+
+    公式返回的是绑定窗口的**最后** N 个值；bars 也是同一窗口 ⇒ 一一对应。
+    多了截尾，少了前面补 None（跟 `_fetch_zhixing` 同一套）。
+    """
+    vals = list(vals)
+    if len(vals) > n_bars:
+        vals = vals[-n_bars:]
+    elif len(vals) < n_bars:
+        vals = [None] * (n_bars - len(vals)) + vals
+    return vals
+
+
+def _fetch_zhixing_macd(code, period, count, n_bars):
+    """算「知行MACD」，返回 {lines:{线名:数值}, signals:[{i,kind}]}，拿不到返回 None。
+
+    返回 None = 这个周期不支持 / 公式不存在 / TQ 调用失败 —— 前端就回落到
+    本地算的标准 MACD（数值与知行MACD 的三线等价，视觉零差异）。
+    """
+    tdx_period = _ZHIXING_PERIOD.get(period)      # day->1d / week->1w / month->1mon
+    if not tdx_period or not TDX_OK:
+        return None
+    key = (code, tdx_period, int(count))
+    now = time.time()
+    with _MACD_CACHE_LOCK:
+        hit = _MACD_CACHE.get(key)
+        if hit and now - hit["ts"] < hit["ttl"]:
+            cached = hit["val"]
+            if cached is None:
+                return None
+            return _align_macd_payload(cached, n_bars)
+
+    try:
+        res = tdx_client.get_custom_indicator(
+            _MACD_FORMULA, code, period=tdx_period, count=int(count),
+            dividend_type=0,          # 与图表 K 线同口径（不复权）
+            formula_arg=_MACD_DEFAULT_ARG)
+    except Exception as e:
+        logger.warning("知行MACD 计算失败 %s %s: %s", code, period, type(e).__name__)
+        res = None
+    if not res:
+        with _MACD_CACHE_LOCK:
+            _MACD_CACHE[key] = {"ts": now, "ttl": _macd_cache_ttl(), "val": None}
+        return None
+
+    lines = {}
+    for name in _MACD_LINES:
+        vals = res.get(name) or []
+        if vals:
+            lines[name] = list(vals)
+    if "MACD" not in lines:
+        with _MACD_CACHE_LOCK:
+            _MACD_CACHE[key] = {"ts": now, "ttl": _macd_cache_ttl(), "val": None}
+        return None
+
+    # 信号：OUTPUT4 → up（多头区），OUTPUT7 → down（空头区）
+    signals = []
+    up = res.get(_MACD_SIGNAL_UP) or []
+    down = res.get(_MACD_SIGNAL_DOWN) or []
+    for i, v in enumerate(up):
+        if v == 1.0:
+            signals.append({"i": i, "kind": "up"})
+    for i, v in enumerate(down):
+        if v == 1.0:
+            signals.append({"i": i, "kind": "down"})
+    signals.sort(key=lambda s: s["i"])
+
+    payload = {"lines": lines, "signals": signals}
+    with _MACD_CACHE_LOCK:
+        _MACD_CACHE[key] = {"ts": now, "ttl": _macd_cache_ttl(), "val": payload}
+        if len(_MACD_CACHE) > 64:
+            oldest = min(_MACD_CACHE.items(), key=lambda kv: kv[1]["ts"])[0]
+            _MACD_CACHE.pop(oldest, None)
+    return _align_macd_payload(payload, n_bars)
+
+
+def _align_macd_payload(payload, n_bars):
+    """把缓存里的原始 payload 对齐到 bars 长度。
+
+    ⚠️ 缓存里存的是**未对齐**的原始值 —— 对齐要按 n_bars 裁/补，
+    而 n_bars 每次可能不同（bars 的实际根数）。
+    """
+    lines = {}
+    for name, vals in payload["lines"].items():
+        lines[name] = _align_to_bars(vals, n_bars)
+    signals = []
+    for s in payload["signals"]:
+        i = s["i"]
+        # 原始索引 → 对齐后索引：截尾时整体左移
+        shift = max(0, len(payload["lines"]["MACD"]) - n_bars)
+        j = i - shift
+        if 0 <= j < n_bars:
+            signals.append({"i": j, "kind": s["kind"]})
+    return {"lines": lines, "signals": signals}
+
+
+def _macd_indicator_payload(code, period, count, n_bars):
+    """给图表接口用的 macd 字段。拿不到就是 None（前端回落本地算）。"""
+    got = _fetch_zhixing_macd(code, period, count, n_bars)
+    if not got:
+        return None
+    return {
+        "formula": _MACD_FORMULA,
+        "source": "tdx",
+        "lines": [{"name": n, "values": v} for n, v in got["lines"].items()],
+        "signals": got["signals"],
     }
 
 
@@ -3005,7 +3162,11 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(urlparse(self.path).query)
         code = (qs.get("code", [""])[0] or "").strip().upper()
         period = (qs.get("period", ["day"])[0] or "day").strip().lower()
-        want_zhixing = (qs.get("ind", [""])[0] or "").strip().lower() == "zhixing"
+        # ind 可以是逗号分隔的多个：zhixing / macd
+        _inds = set(x.strip() for x in
+                    (qs.get("ind", [""])[0] or "").split(",") if x.strip())
+        want_zhixing = "zhixing" in _inds
+        want_macd = "macd" in _inds
         # 公式参数（M1~M4），不给就用公式的缺省值 14,28,57,114
         zxt_arg = (qs.get("arg", [""])[0] or "").strip()
         if zxt_arg and not _FORMULA_ARG_PATTERN.match(zxt_arg):
@@ -3086,6 +3247,11 @@ class Handler(BaseHTTPRequestHandler):
                 code, period, _INDEX_PERIOD_SPEC[period][1], len(out),
                 formula_arg=zxt_arg or None)
                 if want_zhixing else None),
+            # 「知行MACD」（通达信副图公式）—— 年K 不支持（Python 聚合的，
+            # 通达信公式没有年周期）。指数没有复权问题，dividend_type=0 即可。
+            "macd": (_macd_indicator_payload(
+                code, period, _INDEX_PERIOD_SPEC[period][1], len(out))
+                if want_macd and period in ("day", "week", "month") else None),
         })
 
     def _serve_stock_chart(self):
@@ -3102,7 +3268,12 @@ class Handler(BaseHTTPRequestHandler):
         code = (qs.get("code", [""])[0] or "").strip().upper()
         period = (qs.get("period", ["day"])[0] or "day").strip().lower()
         raw_date = (qs.get("date", [""])[0] or "").strip()
-        want_zhixing = (qs.get("ind", [""])[0] or "").strip().lower() == "zhixing"
+        # ind 可以是逗号分隔的多个：zhixing / macd
+        #   macd = 通达信副图公式「知行MACD」（替代页面里 JS 算的标准 MACD）
+        _inds = set(x.strip() for x in
+                    (qs.get("ind", [""])[0] or "").split(",") if x.strip())
+        want_zhixing = "zhixing" in _inds
+        want_macd = "macd" in _inds
         # 公式参数（M1~M4），不给就用公式的缺省值 14,28,57,114
         zxt_arg = (qs.get("arg", [""])[0] or "").strip()
         if zxt_arg and not _FORMULA_ARG_PATTERN.match(zxt_arg):
@@ -3253,6 +3424,15 @@ class Handler(BaseHTTPRequestHandler):
                     code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars),
                     formula_arg=zxt_arg or None)
 
+        # 「知行MACD」（通达信副图公式）—— 只有日K/周K/月K 有意义，
+        # 分时不算（一个交易日的序列，MACD 没意义）。
+        # 港股/场外基金通达信没数据 ⇒ 这里给 None，前端回落到本地算的标准 MACD。
+        macd_payload = None
+        if want_macd and period in ("day", "week", "month") and not _is_hk(code) \
+                and not _is_fund_code(code):
+            macd_payload = _macd_indicator_payload(
+                code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars))
+
         self._send_json_response(200, {
             "ok": True,
             "code": code,
@@ -3263,6 +3443,7 @@ class Handler(BaseHTTPRequestHandler):
             "prev_close": prev_close,
             "source": source,
             "note": note,
+            "macd": macd_payload,
             "available_dates": avail_dates,
             "bars": bars,
             "indicator": indicator,

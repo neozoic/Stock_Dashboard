@@ -1256,6 +1256,20 @@ CUSTOM_INDICATOR_FORMULAS = {
     #   OUTPUT1 是过渡标记（=1 的根是颜色即将变化的过渡日），OUTPUT2 是"实心红"，
     #   做颜色判定用不上。
     "知砖型图短期": (("OUTPUT1", "OUTPUT2", "OUTPUT3"), ""),
+    # 「知行MACD」——通达信**副图**指标（2026-12-10 实测，公式名就这 4 个字）
+    #   三条线 DIFF / DEA / MACD **与标准 MACD(12,26,9) 数值完全一致**
+    #   （600519 日线 60 根逐根对比，最大绝对差 0.0002；柱 = 2×(DIFF−DEA)）
+    #   ⇒ 它的价值在**多出来的 4 个信号标记**上（公式里未命名的输出，
+    #      DLL 记成 OUTPUT4~7）：
+    #        OUTPUT4 —— 0/1，实测**只出现在 MACD 柱为正（多头区）**
+    #                    （4 只票 × 250 根：命中 4~6 次，无一例外）
+    #        OUTPUT7 —— 0/1，实测**只出现在 MACD 柱为负（空头区）**（3~7 次）
+    #        OUTPUT5 / OUTPUT6 —— 实测**恒为 0**（4 只票 × 250 根全 0）
+    #   ⚠️ 公式源码在客户端内部、磁盘上搜不到 ⇒ 标记的**确切触发条件未知**。
+    #      「多头区/空头区」是实测反推出来的规律，**不等于公式的定义**，
+    #      前端只按位置标注，不宣称语义。
+    #   ⚠️ 该公式**不吃 formula_arg**（传 ''/12,26,9/9,12,26 结果一模一样）。
+    "知行MACD": (("DIFF", "DEA", "MACD", "OUTPUT4", "OUTPUT5", "OUTPUT6", "OUTPUT7"), ""),
 }
 
 
@@ -1273,7 +1287,7 @@ def _to_float_or_none(v):
 
 
 def get_custom_indicator(formula_name: str, stock_code: str, period: str = "1d",
-                         count: int = 250, dividend_type: int = 1,
+                         count: int = 250, dividend_type: int = 0,
                          formula_arg: str = None, xsflag: int = 2,
                          timeout: float = 30.0) -> Optional[Dict]:
     """计算客户端里的自定义指标公式。
@@ -1284,7 +1298,16 @@ def get_custom_indicator(formula_name: str, stock_code: str, period: str = "1d",
         period:         通达信周期（1d / 1w / 1mon ...）
         count:          绑定的K线根数 —— **决定指标序列的长度**：
                         公式返回的是绑定窗口的**最后** N 根，与图上的K线末尾对齐
-        dividend_type:  复权方式（1=前复权），必须跟图表口径一致，否则除权日会错位
+        dividend_type:  复权方式（**0=不复权 / 1=前复权 / 2=后复权**）。
+                        ⚠️ **必须跟图表口径一致，否则除权日之后整条线错位**：
+                        2026-12-10 实测（600519 日线 250 根，窗口内有除权日）——
+                          不复权(0) 与图表 K 线（不复权）逐根最大差 **0.0003** ✅
+                          前复权(1) / 后复权(2) 与图表 **最大差 7.79** ❌
+                        图表 K 线走的是 `get_minute_bars`（默认不复权）⇒
+                        **画图类调用一律用 0**。
+                        ⚠️ 但**信号判定类**调用（如「5点检查」的「收盘价升」）
+                        要用 **1=前复权** —— 不复权在除权日会出现假跳空，
+                        把「收盘价升」误判成跌。remind_engine 里显式传 1。
         formula_arg:    公式参数（如 '14,28,57,114'）；None = 用白名单里的缺省值。
                         **不传参数公式可能整条输出空**（见 CUSTOM_INDICATOR_FORMULAS 注释）
         xsflag:         **输出小数位数**（0/1/2/3，-1=客户端默认）。

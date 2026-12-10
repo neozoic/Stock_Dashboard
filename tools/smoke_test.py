@@ -1386,7 +1386,11 @@ def main() -> int:
                 check("cde 末点在收盘时刻（>= 14:59，不能是盘中早退的半截数据）",
                       str(cde.get("last_time_text") or "") >= "14:59:00",
                       f"末点={cde.get('last_time_text')}")
-                tc = oamv_push.resolve_today_close()
+                # ⚠️ **显式传 today_int** —— 这个断言测的是「优先用 cde」的**优先级**，
+                # 不是「今天的数据到了没」。不传的话，北京时间过了 00:00 而当天
+                # 收盘数据还没出来时（cde 还是昨天的），会误报失败
+                # （2026-12-11 00:58 实测踩到：cde=20261210 而 today=20261211）。
+                tc = oamv_push.resolve_today_close(today_int=int(cde["date"]))
                 check("resolve_today_close 优先用 cde",
                       isinstance(tc, dict) and tc.get("source") == "cde",
                       f"source={tc.get('source') if tc else None}")
@@ -1508,6 +1512,99 @@ def main() -> int:
             check("0AMV 重测校准源码检查", False, str(e)[:120])
     else:
         check("0AMV 重测校准脚本存在", False, _c0b)
+
+    # ---------- 19. 「知行MACD」（通达信副图公式替代页面 MACD） ----------
+    _f_tdx = os.path.join(PROJECT_DIR, "tdx_client.py")
+    _f_sd = os.path.join(PROJECT_DIR, "stock_dashboard.py")
+    _f_dr = os.path.join(PROJECT_DIR, "drawer.js")
+    _f_sel = os.path.join(PROJECT_DIR, "select.html")
+    _f_re = os.path.join(PROJECT_DIR, "remind_engine.py")
+    if all(os.path.exists(f) for f in (_f_tdx, _f_sd, _f_dr, _f_sel, _f_re)):
+        try:
+            _tt = _rd(_f_tdx)
+            _st = _rd(_f_sd)
+            _dt = _rd(_f_dr)
+            _stt = _rd(_f_sel)
+            _rt = _rd(_f_re)
+
+            def _body2(src, name):
+                """取某个函数的源码片段（到下一个 def 为止）"""
+                i = src.find("def %s(" % name)
+                if i < 0:
+                    return ""
+                j = src.find("\ndef ", i + 1)
+                return src[i:j] if j > 0 else src[i:]
+
+            def _jsbody(src, name):
+                """取 JS 函数的源码片段（到下一个顶层 function 为止）"""
+                i = src.find("function %s(" % name)
+                if i < 0:
+                    return ""
+                j = src.find("\n  function ", i + 1)
+                return src[i:j] if j > 0 else src[i:]
+
+            # --- 后端：白名单与公式 ---
+            check("知行MACD 在自定义公式白名单里",
+                  '"知行MACD"' in _tt, "")
+            check("知行MACD 取 DIFF/DEA/MACD 三条线",
+                  all(('"%s"' % x) in _tt for x in ("DIFF", "DEA", "MACD")), "")
+            check("知行MACD 也取信号 OUTPUT4/OUTPUT7",
+                  '"OUTPUT4"' in _tt and '"OUTPUT7"' in _tt, "")
+
+            # --- 复权口径（对齐的关键，错了整条线错位）---
+            _gi = _body2(_tt, "get_custom_indicator")
+            check("get_custom_indicator 默认不复权(0)——与图表 K 线同口径",
+                  "dividend_type: int = 0" in _gi, "")
+            check("知行趋势线也改成不复权（修除权日错位）",
+                  "dividend_type=0" in _body2(_st, "_fetch_zhixing"), "")
+            check("提醒类调用显式用前复权(1)（除权日不能假跳空）",
+                  _rt.count("dividend_type=1") >= 2, "")
+
+            # --- 后端：取数与接口 ---
+            check("有 _fetch_zhixing_macd 取数函数",
+                  "def _fetch_zhixing_macd(" in _st, "")
+            check("知行MACD 按不复权取数",
+                  "dividend_type=0" in _body2(_st, "_fetch_zhixing_macd"), "")
+            check("知行MACD 有缓存（避免每次开抽屉都打一次 TQ）",
+                  "_MACD_CACHE" in _st, "")
+            check("信号索引按 n_bars 对齐（截尾后不错位）",
+                  "def _align_macd_payload(" in _st, "")
+            check("个股图接口支持 ind=macd",
+                  '"macd" in _inds' in _st, "")
+            check("个股图接口支持逗号分隔的多个指标",
+                  'split(",")' in _st, "")
+            check("指数图接口也支持 ind=macd",
+                  _st.count('"macd" in _inds') >= 2, "")
+            check("知行MACD 只在日K/周K/月K 上算（年K是Python聚合的）",
+                  'period in ("day", "week", "month")' in _st, "")
+            check("港股/场外基金不走通达信公式（前端回落本地算）",
+                  "not _is_hk(code)" in _st and "not _is_fund_code(code)" in _st, "")
+
+            # --- 前端 ---
+            check("drawer.js 有 pickMacd（知行MACD 优先、本地兜底）",
+                  "function pickMacd(" in _dt, "")
+            check("pickMacd 拿不到时回落 calcMACD",
+                  "calcMACD(closes, 12, 26, 9)" in _jsbody(_dt, "pickMacd"), "")
+            check("信号柱用不同色相（金黄/天蓝）区分于红绿",
+                  "MACD_SIGNAL_UP_COLOR" in _dt and "MACD_SIGNAL_DOWN_COLOR" in _dt, "")
+            check("MACD 柱按信号改色",
+                  "macdSignalAt(macd.signals" in _dt, "")
+            check("抽屉请求时带上 ind=macd",
+                  'inds.push("macd")' in _dt, "")
+            check("drawer.js 导出 pickMacd 供 select.html 复用",
+                  "pickMacd: pickMacd" in _dt, "")
+            check("select.html 用后端的知行MACD",
+                  "pickMacd(macdPayload, closes)" in _stt, "")
+            check("select.html 请求时带上 ind=macd",
+                  'inds.push("macd")' in _stt, "")
+            check("select.html 把 d.macd 传给 render",
+                  "d.indicator, d.macd" in _stt, "")
+            check("select.html 的信号柱也变色",
+                  "macdSignalAt(macd.signals" in _stt, "")
+        except Exception as e:
+            check("知行MACD 源码检查", False, str(e)[:120])
+    else:
+        check("知行MACD 相关文件存在", False, "")
 
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)

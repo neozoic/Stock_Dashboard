@@ -254,6 +254,10 @@
   var esc = U.esc, fmtDate = U.fmtDate, nextDateStr = U.nextDateStr;
   var emaWithNull = U.emaWithNull, r2 = U.r2;
   var calcMACD = U.calcMACD, calcKDJ = U.calcKDJ;
+  // 「知行MACD」（通达信副图公式）—— 与抽屉共用同一套逻辑
+  var pickMacd = U.pickMacd, macdSignalAt = U.macdSignalAt;
+  var MACD_SIGNAL_UP_COLOR = U.MACD_SIGNAL_UP_COLOR;
+  var MACD_SIGNAL_DOWN_COLOR = U.MACD_SIGNAL_DOWN_COLOR;
   var periodOffset = U.periodOffset, toDateNums = U.toDateNums;
   var lowerBound = U.lowerBound, upperBound = U.upperBound, bandRange = U.bandRange;
   var buildLookups = U.buildLookups;
@@ -340,7 +344,7 @@
   //   所以短区间（如只到周三）在周K 上直接用 bar 日期比较会整个丢掉，
   //   必须按"周期有重叠就算"来判定。
 
-  function render(bars, name, period, indicator) {
+  function render(bars, name, period, indicator, macdPayload) {
     var realDates = bars.map(function (b) { return b.date; });
     // 区间色带要用**真实日期**算（末尾补的空位会让 last 变成空串）
     var areas = buildMarkArea(realDates, period || cur.period);
@@ -356,8 +360,10 @@
     var vdata = bars.map(function (b) { return b.volume; }).concat([null]);
 
     // MACD / KDJ：用真实 bars 算，末尾同样补 null 对齐空位
+    // MACD 优先用后端给的「知行MACD」（通达信副图公式），拿不到回落本地算 ——
+    // 两者三线数值等价（实测逐根差 ≤0.0002），差别只在知行信号柱。
     var closes = bars.map(function (b) { return b.close; });
-    var macd = calcMACD(closes);
+    var macd = pickMacd(macdPayload, closes);
     var kdj = calcKDJ(bars);
     macd.dif.push(null); macd.dea.push(null); macd.hist.push(null);
     kdj.K.push(null); kdj.D.push(null); kdj.J.push(null);
@@ -562,7 +568,12 @@
             color: function (prm) {
               // 正红负绿，与 K 线配色一致（A 股红涨绿跌）
               var v = prm.value;
-              return (v === null || v === undefined || v >= 0) ? COLOR_UP : COLOR_DOWN;
+              var base = (v === null || v === undefined || v >= 0) ? COLOR_UP : COLOR_DOWN;
+              // 知行信号柱换成金黄/天蓝（红绿已经表示多空，不换色认不出来）
+              var s = macdSignalAt(macd.signals, prm.dataIndex);
+              if (s === "up") return MACD_SIGNAL_UP_COLOR;
+              if (s === "down") return MACD_SIGNAL_DOWN_COLOR;
+              return base;
             }
           }
         },
@@ -724,7 +735,11 @@
               "&period=" + encodeURIComponent(cur.period);
     // 知行趋势线：勾选了才让后端算（走通达信公式，多一次 TQ 调用）。
     // 年K 不支持（年线是 Python 聚合的，通达信公式没有年周期）。
-    if (ovZxtEnabled()) url += "&ind=zhixing";
+    var inds = [];
+    if (ovZxtEnabled()) inds.push("zhixing");
+    // 「知行MACD」（通达信副图公式）—— 年K 不支持，同上
+    if (cur.period !== "year") inds.push("macd");
+    if (inds.length) url += "&ind=" + inds.join(",");
     document.getElementById("ov-meta").textContent = "加载中…";
     // 请求序号闸门：快速切周期/指数时旧响应后到会盖掉新周期的图。
     // （drawer 的 loadStockChart 有 drSeq，这里原来漏了。）
@@ -739,7 +754,8 @@
         }
         klineMeta.dataDate = d.data_date || null;
         klineMeta.patched = !!d.tail_patched;
-        render(d.bars || [], d.name || cur.code, d.period || cur.period, d.indicator);
+        render(d.bars || [], d.name || cur.code, d.period || cur.period,
+               d.indicator, d.macd);
         updateMeta(d.name || cur.code, d.count || 0);
       })
       .catch(function () {

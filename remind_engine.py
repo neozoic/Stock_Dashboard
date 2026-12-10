@@ -248,13 +248,18 @@ def _fetch_custom_indicators(codes, stop_event=None):
             rec = {}
             try:
                 five = tdx_client.get_custom_indicator(
-                    "5点检查", c, period="1d", count=CUSTOM_IND_COUNT)
+                    "5点检查", c, period="1d", count=CUSTOM_IND_COUNT,
+                    # ⚠️ **前复权(1)**：信号判定要看「收盘价升」这类**跨日比较**，
+                    # 不复权在除权日会假跳空 → 把涨误判成跌。
+                    # （画图类调用反过来要用 0，见 tdx_client.get_custom_indicator）
+                    dividend_type=1)
                 rec["s1"] = (five or {}).get("OUTPUT3")
             except Exception as e:
                 logger.debug("[remind] %s 5点检查失败: %s", c, type(e).__name__)
             try:
                 brick = tdx_client.get_custom_indicator(
-                    "知砖型图短期", c, period="1d", count=CUSTOM_IND_COUNT)
+                    "知砖型图短期", c, period="1d", count=CUSTOM_IND_COUNT,
+                    dividend_type=1)   # 同上：信号判定用前复权
                 rec["brick"] = (brick or {}).get("OUTPUT3")
             except Exception as e:
                 logger.debug("[remind] %s 知砖型图短期失败: %s", c, type(e).__name__)

@@ -126,6 +126,52 @@
     return { dif: dif, dea: dea, hist: hist };
   }
 
+  // 「知行MACD」（通达信副图公式）——优先用后端算的，拿不到就回落到本地算的标准 MACD。
+  //
+  // 为什么可以回落：实测「知行MACD」的 DIFF/DEA/MACD 三条线与标准 MACD(12,26,9)
+  // **数值完全一致**（逐根绝对差 ≤0.0002，柱 = 2×(DIFF−DEA)）——
+  // 两者唯一的差别是知行MACD 多了 4 个信号标记（OUTPUT4/7）。
+  // 所以回落之后视觉零差异，只是没有信号柱。
+  //
+  // 信号语义（实测反推，**不是公式定义**）：
+  //   OUTPUT4 只出现在 MACD 柱为正（多头区）→ kind "up"
+  //   OUTPUT7 只出现在 MACD 柱为负（空头区）→ kind "down"
+  function pickMacd(payload, closes) {
+    if (payload && payload.lines && payload.lines.length) {
+      var m = { dif: null, dea: null, hist: null };
+      payload.lines.forEach(function (ln) {
+        var v = ln.values || [];
+        if (ln.name === "DIFF") m.dif = v;
+        else if (ln.name === "DEA") m.dea = v;
+        else if (ln.name === "MACD") m.hist = v;
+      });
+      if (m.dif && m.dea && m.hist) {
+        m.signals = payload.signals || [];
+        m.source = "知行MACD";
+        return m;
+      }
+    }
+    var loc = calcMACD(closes, 12, 26, 9);
+    loc.signals = [];
+    loc.source = "本地 MACD";
+    return loc;
+  }
+
+  // 信号柱用**金黄 / 天蓝**（而不是红绿）——
+  // 红绿已经表示多空了（沿用 A 股红涨绿跌），信号柱若也用红绿就跟普通柱
+  // 一模一样，根本认不出来。换两个不相干的色相才能一眼定位。
+  var MACD_SIGNAL_UP_COLOR = "#ffc233";
+  var MACD_SIGNAL_DOWN_COLOR = "#38bdf8";
+
+  // dataIndex → 信号类型（没有就是 null）
+  function macdSignalAt(signals, idx) {
+    if (!signals) return null;
+    for (var i = 0; i < signals.length; i++) {
+      if (signals[i].i === idx) return signals[i].kind;
+    }
+    return null;
+  }
+
   // KDJ(9,3,3)：RSV=(C-Ln)/(Hn-Ln)*100，K=SMA(RSV,3,1)，D=SMA(K,3,1)，J=3K-2D
   function calcKDJ(bars, n, m1, m2) {
     n = n || 9; m1 = m1 || 3; m2 = m2 || 3;
@@ -1097,7 +1143,13 @@
     if (dr.period === "minute" && dr.date) url += "&date=" + encodeURIComponent(dr.date);
     // 知行趋势线：勾选了才让后端算（走通达信公式，多一次 TQ 调用）。
     // 分时不支持 —— 分时是新浪分钟线，通达信公式算的是通达信自己的数据。
-    if (drZxtEnabled()) url += "&ind=zhixing";
+    var inds = [];
+    if (drZxtEnabled()) inds.push("zhixing");
+    // 「知行MACD」：MACD 面板开着就要（分时除外 —— 单日序列算 MACD 没意义）
+    if (dr.period !== "minute" &&
+        document.getElementById("dr-i-macd") &&
+        document.getElementById("dr-i-macd").checked) inds.push("macd");
+    if (inds.length) url += "&ind=" + inds.join(",");
     document.getElementById("dr-note").textContent = "加载中…";
     fetch(url, { cache: "no-store" })
       .then(function (r) { return r.json(); })
@@ -1247,7 +1299,15 @@
     // ---- 指标 ----
     var macd = null, kdj = null;
     if (!isMin) {
-      if (panels.indexOf("macd") >= 0) macd = calcMACD(closes, 12, 26, 9);
+      // MACD：后端给的「知行MACD」（通达信公式）优先，拿不到回落本地算
+      if (panels.indexOf("macd") >= 0) {
+        macd = pickMacd(dr.last && dr.last.macd, closes);
+        var nsig = (macd.signals || []).length;
+        note.push("MACD：" + macd.source +
+                  (nsig ? "（知行信号 " + nsig + " 个：金黄=多头区 / 天蓝=空头区）"
+                        : ""));
+        document.getElementById("dr-note").textContent = note.join(" · ");
+      }
       if (panels.indexOf("kdj") >= 0) kdj = calcKDJ(bars, 9, 3, 3);
     }
 
@@ -1469,7 +1529,12 @@
           itemStyle: {
             color: function (prm) {
               var v = prm.value;
-              return (v === null || v === undefined || v >= 0) ? COLOR_UP : COLOR_DOWN;
+              var base = (v === null || v === undefined || v >= 0) ? COLOR_UP : COLOR_DOWN;
+              // 知行信号柱：换成金黄/天蓝，跟红绿涨跌区分开
+              var s = macdSignalAt(macd.signals, prm.dataIndex);
+              if (s === "up") return MACD_SIGNAL_UP_COLOR;
+              if (s === "down") return MACD_SIGNAL_DOWN_COLOR;
+              return base;
             }
           }
         });
@@ -1597,6 +1662,10 @@
     util: {
       esc: esc, fmtDate: fmtDate, nextDateStr: nextDateStr,
       emaWithNull: emaWithNull, r2: r2, calcMACD: calcMACD, calcKDJ: calcKDJ,
+      // 「知行MACD」相关（select.html 复用）
+      pickMacd: pickMacd, macdSignalAt: macdSignalAt,
+      MACD_SIGNAL_UP_COLOR: MACD_SIGNAL_UP_COLOR,
+      MACD_SIGNAL_DOWN_COLOR: MACD_SIGNAL_DOWN_COLOR,
       periodOffset: periodOffset, toDateNums: toDateNums,
       lowerBound: lowerBound, upperBound: upperBound, bandRange: bandRange,
       buildLookups: buildLookups, zxtStyle: zxtStyle,
