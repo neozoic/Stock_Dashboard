@@ -273,6 +273,10 @@
     font-size: var(--t-10); color: var(--ink-3); font-weight: normal;
     letter-spacing: 0; text-align: right;
   }
+  /* 分钟数据降级到陈旧数据时的警告标（2026-12-10 外部源兜底链用）
+     —— 用 --warn 琥珀色，不用 --up 红色：国内红色代表「涨」，
+     在行情界面里当警告色会跟涨跌混在一起。 */
+  .card h2 .meta.stale { color: var(--warn); font-weight: 600; }
 
   /* ============ 表格（通用基座） ============ */
   .scroll { overflow: auto; }

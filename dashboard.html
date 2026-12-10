@@ -324,7 +324,7 @@
 
 <div class="sec-title">工具</div>
 <div class="card chart minute">
-  <h2>分钟线 / K 线 <span class="meta" id="minute-meta">通达信本地数据 · 盘后未下载时为空</span></h2>
+  <h2>分钟线 / K 线 <span class="meta" id="minute-meta">日内周期 外部API · 日K及以上 通达信</span></h2>
   <div class="minute-controls">
     <input id="minute-code" value="000001.SH" placeholder="600519.SH / 881151.SH"
            title="个股或板块代码,形如 600519.SH / 000001.SZ / 881151.SH" maxlength="14">
@@ -1412,6 +1412,18 @@ function setMinuteMsg(text, isErr) {
   el.style.color = isErr ? COLOR_UP : "";
 }
 
+// 数据源徽标（2026-12-10 外部源改造）
+// 后端在日内周期会返回 source / stale / stale_until / note：
+//   sina|tencent → 正常，显示「数据源 新浪 · 末根 …」
+//   tdx-stale    → 外部源全挂，降级到通达信本地陈旧数据 —— **必须醒目标注**，
+//                  否则用户会把 7 个月前的曲线当成今天的行情看
+function setMinuteMeta(text, isStale) {
+  const el = document.getElementById("minute-meta");
+  if (!el) return;
+  el.textContent = text || "";
+  el.classList.toggle("stale", !!isStale);
+}
+
 function minutePlaceholder(text, sub) {
   // 注意：这里把坐标轴藏了，而后续 renderMinuteChart 走的是 **merge** 模式 ——
   // merge 不会删除"上一版有、这一版没写"的键，所以 yAxis[0].show=false 会
@@ -1484,8 +1496,17 @@ function renderMinuteChart(payload) {
       { name: "成交量", type: "bar", data: vdata, xAxisIndex: 1, yAxisIndex: 1 },
     ],
   });
-  const meta = document.getElementById("minute-meta");
-  if (meta) meta.textContent = `${payload.stock} · ${payload.period} · ${payload.count} 条`;
+  // 数据源徽标（2026-12-10 外部源改造）。
+  // ⚠️ 之前这段直接写 meta.textContent，而 fetchMinute 里新加的 setMinuteMeta
+  //    在 renderMinuteChart **之前**执行 → 徽标被这里覆盖掉，外部源信息看不到。
+  //    所以徽标统一收口到本函数（这里拿得到完整 payload）。
+  // stale（外部源全挂 → 降级到通达信陈旧数据）必须醒目标注 ——
+  // 否则用户会把 7 个月前的曲线当成今天的行情看。
+  const stale = payload.stale === true;
+  const base = `${payload.stock} · ${payload.period} · ${payload.count} 条`;
+  const srcNote = payload.note || "";
+  setMinuteMeta(stale ? ("⚠ " + base + (srcNote ? " · " + srcNote : ""))
+                      : (base + (srcNote ? " · " + srcNote : "")), stale);
 }
 
 async function fetchMinute() {
@@ -1509,13 +1530,16 @@ async function fetchMinute() {
     if (!r.ok) {
       setMinuteMsg(d.message || `请求失败 (${r.status})`, true);
       minutePlaceholder(d.message || `数据不可用 (${r.status})`);
+      setMinuteMeta("分钟数据不可用", true);
       return;
     }
     setMinuteMsg("");
+    // 徽标由 renderMinuteChart 统一写（那里拿得到完整 payload）
     renderMinuteChart(d);
   } catch (e) {
     if (seq !== minuteReqSeq) return;  // 旧请求的网络错误不打断新查询
     setMinuteMsg("网络错误", true);
+    setMinuteMeta("分钟数据不可用", true);
   }
 }
 

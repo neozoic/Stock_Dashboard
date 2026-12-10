@@ -204,6 +204,17 @@ except Exception as e:
     logger.warning("alert_monitor 加载失败: %s", e)
     ALERT_OK = False
 
+# === 分钟数据外部源（新浪 / 腾讯）===
+# 2026-12-10：通达信客户端的分钟数据下载停更（lc1 停在 2026-04-28、fzline 停在
+# 2026-03-27），而 TQ 的分钟数据完全由本地文件支撑（实测：lc1 改名 → 立刻返回
+# count=0，没有服务器兜底）⇒ 日内周期改走外部 API，日K及以上仍走通达信。
+try:
+    import minute_source
+    MINUTE_SRC_OK = True
+except Exception as e:
+    logger.warning("minute_source 加载失败: %s", e)
+    MINUTE_SRC_OK = False
+
 # 2026-12-07：异动监控**总开关**。设 ALERT_MONITOR_ENABLED=0 时整个监控不启动
 # —— 不订阅、不扫描、不推飞书告警卡、不回推通达信策略信号窗口。
 # 恢复只需把 .env 里那行改成 1（或删掉），不用动代码。
@@ -429,6 +440,10 @@ INDUSTRY_PREFIXES = ("881",)
 
 # /api/minute 与 /api/indicator 的参数白名单/校验
 MINUTE_PERIODS = ("1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mon")
+# 日内周期走外部 API（新浪/腾讯），日K及以上仍走通达信 —— 2026-12-10 改造。
+# 依据：通达信客户端的分钟数据下载停更（lc1 停在 2026-04-28、fzline 停在 2026-03-27），
+# 且 TQ 的分钟数据完全由本地文件支撑（lc1 改名 → /api/minute 立刻 count=0，无服务器兜底）。
+MINUTE_EXTERNAL_PERIODS = ("1m", "5m", "15m", "30m", "1h")
 INDICATOR_FORMULAS = ("MA", "KDJ", "MACD", "BOLL", "VOL", "RSI", "WR", "DMA", "ASI")
 # 代码格式：A 股/ETF 6 位 + SH/SZ/BJ；港股 **5 位** + .HK；
 #             场外基金 **6 位纯数字**（2026-12-07 新增，如 005561 创金红利低波A）
@@ -2869,9 +2884,18 @@ class Handler(BaseHTTPRequestHandler):
     def _serve_minute(self):
         """GET /api/minute?code=600519.SH&period=1m&count=240 — 单股/板块 K线/分时数据。
 
-        数据源是通达信本地已下载数据（tq.get_market_data）：
-        - 盘后/未下载时返回 200 + 空 data.timestamps（属正常情况）
-        - TDX 不可用/超时返回 503（不会 hang，tdx_client 内部已包超时）
+        数据源（2026-12-10 改造）：
+        - **日内周期（1m/5m/15m/30m/1h）→ 外部 API**（新浪 → 腾讯 → 通达信陈旧兜底）
+          原因：通达信客户端的分钟数据下载停更了（lc1 停在 2026-04-28、fzline 停在
+          2026-03-27），且 TQ 的分钟数据**完全由本地文件支撑** —— 实测把 lc1 改名后
+          立刻返回 count=0，客户端也不重建文件，没有服务器兜底。
+        - **日K及以上（1d/1w/1mon）→ 通达信**（TDX 只保留日K及以上，那正是它的活）
+
+        响应新增 source / stale / stale_until / note 四个字段（不破坏原有字段）：
+          source       sina | tencent | tdx-stale | tdx
+          stale        是不是降级来的陈旧数据
+          stale_until  陈旧数据的最后更新日期
+          note         人类可读说明（前端显示）
         """
         from urllib.parse import urlparse, parse_qs
         qs = parse_qs(urlparse(self.path).query)
@@ -2894,6 +2918,53 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json_response(400, {"ok": False, "code": 400, "error": "invalid_count",
                                                "message": "count 需为正整数"})
                 return
+
+        # ---------- 日内周期：外部 API ----------
+        if period in MINUTE_EXTERNAL_PERIODS:
+            if not MINUTE_SRC_OK:
+                self._send_json_response(503, {"ok": False, "code": 503,
+                                               "error": "minute_source_unavailable",
+                                               "message": "分钟数据源模块不可用"})
+                return
+
+            def _tdx_fallback():
+                """外部源全挂时的兜底：通达信本地缓存（陈旧，但比空图强）。"""
+                if not TDX_OK:
+                    return None
+                try:
+                    raw = tdx_client.get_minute_bars([code], period=period, count=count)
+                except Exception as e:
+                    logger.warning("分钟降级取数异常(%s/%s): %s", code, period, type(e).__name__)
+                    return None
+                if not raw:
+                    return None
+                return raw.get(code) or None
+
+            try:
+                shape, source, stale, stale_until, note = minute_source.fetch_minute_bars(
+                    code, period, count or 240, tdx_fallback=_tdx_fallback)
+            except Exception as e:
+                logger.warning("外部分钟源异常(%s/%s): %s", code, period, type(e).__name__)
+                shape, source, stale, stale_until, note = None, "", False, None, "分钟数据获取失败"
+            if not shape:
+                self._send_json_response(503, {"ok": False, "code": 503,
+                                               "error": "minute_unavailable",
+                                               "message": note or "分钟数据源均不可用"})
+                return
+            self._send_json_response(200, {
+                "ok": True,
+                "stock": code,
+                "period": period,
+                "count": len(shape.get("timestamps") or []),
+                "data": shape,
+                "source": source,
+                "stale": bool(stale),
+                "stale_until": stale_until,
+                "note": note,
+            })
+            return
+
+        # ---------- 日K及以上：通达信 ----------
         if not TDX_OK:
             self._send_json_response(503, {"ok": False, "code": 503, "error": "tdx_unavailable",
                                            "message": "tdx_client 不可用"})
@@ -2918,6 +2989,10 @@ class Handler(BaseHTTPRequestHandler):
             "period": period,
             "count": len(data.get("timestamps", [])),
             "data": data,
+            "source": "tdx",
+            "stale": False,
+            "stale_until": None,
+            "note": "数据源 通达信",
         })
 
     def _serve_index_kline(self):

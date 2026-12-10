@@ -1235,6 +1235,137 @@ def main() -> int:
         elif not wl_existed and os.path.exists(wl_path):
             os.remove(wl_path)
 
+    # ---------- 16. 分钟数据源（外部 API） ----------
+    #
+    # 背景（2026-12-10）：通达信客户端的分钟数据下载停更了 ——
+    #   vipdoc/<market>/minline/*.lc1 停在 2026-04-28，fzline（5分钟）停在 2026-03-27，
+    #   而 lday 日线是正常的。TQ 的分钟数据**完全由本地文件支撑**（实测：把 lc1 改名，
+    #   /api/minute 立刻返回 count=0，没有服务器兜底）⇒ 分时图只能走外部 API。
+    #
+    # 策略：**日K及以上仍走通达信；日内周期（1m/5m/15m/30m/1h）走外部源**
+    #   （新浪 raw → 腾讯 raw → 通达信陈旧数据[带标注]）。
+    print("\n[16] 分钟数据源（外部 API）")
+
+    def _minute_get(code, period, count=240, timeout=30):
+        return http(f"{base}/api/minute?code={quote(code)}&period={period}&count={count}",
+                    timeout=timeout)
+
+    stm, bm, _msm, _hm = _minute_get("600519.SH", "1m")
+    if check("/api/minute 1分钟 返回 200", stm == 200, f"status={stm}"):
+        try:
+            dm = json.loads(bm.decode("utf-8", "replace"))
+            check("/api/minute 返回 ok", dm.get("ok") is True, "")
+            check("/api/minute 声明数据源（source 字段）",
+                  bool(dm.get("source")), f"source={dm.get('source')!r}")
+            check("/api/minute 声明是否陈旧（stale 字段）",
+                  isinstance(dm.get("stale"), bool), f"stale={dm.get('stale')!r}")
+
+            ddata = dm.get("data") or {}
+            ts = ddata.get("timestamps") or []
+            check("/api/minute 有数据", len(ts) > 0, f"{len(ts)} 根")
+            # 前端 renderMinuteChart 依赖这几个键，少一个就画不出来
+            check("/api/minute 数据结构符合前端契约"
+                  "（timestamps/Open/High/Low/Close/Volume）",
+                  all(k in ddata for k in ("Open", "High", "Low", "Close", "Volume")),
+                  f"keys={sorted(ddata.keys())}")
+            check("/api/minute 各序列长度一致",
+                  len({len(ddata.get(k) or []) for k in
+                       ("Open", "High", "Low", "Close", "Volume")}) == 1,
+                  str({k: len(ddata.get(k) or [])
+                       for k in ("Open", "High", "Low", "Close", "Volume")}))
+            # 时间戳必须保留到时分（x 轴显示时分；只有日期的话 240 根会糊成一根）
+            check("/api/minute 时间戳保留到秒（含时分）",
+                  bool(ts) and len(str(ts[-1])) >= 16, f"末根={ts[-1] if ts else '-'}")
+
+            last_date = str(ts[-1])[:10] if ts else ""
+            src = dm.get("source")
+            if src == "tdx-stale":
+                # 外部源当时全挂 → 降级到通达信陈旧数据，**必须标注清楚**
+                check("降级到通达信时 stale=true", dm.get("stale") is True, "")
+                check("降级到通达信时给出 stale_until（最后更新日期）",
+                      bool(dm.get("stale_until")), f"{dm.get('stale_until')!r}")
+                check("降级到通达信时给出 note 说明",
+                      bool(dm.get("note")), f"{dm.get('note')!r}")
+            else:
+                check("分钟数据不陈旧（末根在最近 5 个自然日内）",
+                      bool(last_date) and last_date >= _days_ago(5),
+                      f"末根={last_date}（source={src}）")
+        except Exception as e:
+            check("/api/minute 1分钟 可解析", False, str(e)[:120])
+    else:
+        check("/api/minute 1分钟 返回 200", False, f"status={stm}")
+
+    # 其余日内周期都要能出数（外部源各周期映射）
+    for p in ("5m", "15m", "30m", "1h"):
+        stp, bp, _msp, _hp = _minute_get("600519.SH", p)
+        try:
+            dp = json.loads(bp.decode("utf-8", "replace"))
+            tsp = (dp.get("data") or {}).get("timestamps") or []
+            check(f"/api/minute {p} 有数据", stp == 200 and len(tsp) > 0,
+                  f"status={stp} {len(tsp)} 根")
+        except Exception as e:
+            check(f"/api/minute {p} 可解析", False, str(e)[:120])
+
+    # 日K及以上仍走通达信 —— 策略边界不能串
+    std, bd, _msd, _hd = _minute_get("600519.SH", "1d")
+    try:
+        dd = json.loads(bd.decode("utf-8", "replace"))
+        tsd = (dd.get("data") or {}).get("timestamps") or []
+        check("/api/minute 1d（走通达信）仍有数据", std == 200 and len(tsd) > 0,
+              f"status={std} {len(tsd)} 根")
+        check("/api/minute 1d 的 source 不是外部分钟源",
+              (dd.get("source") or "") not in ("sina", "tencent"),
+              f"source={dd.get('source')!r}")
+    except Exception as e:
+        check("/api/minute 1d 可解析", False, str(e)[:120])
+
+    # 北交所代码外部源也要能用（新浪/腾讯都支持 bj 前缀）
+    stb, bb, _msb, _hb = _minute_get("920002.BJ", "1m")
+    try:
+        db = json.loads(bb.decode("utf-8", "replace"))
+        tsb = (db.get("data") or {}).get("timestamps") or []
+        check("/api/minute 北交所代码可用", stb == 200 and len(tsb) > 0,
+              f"status={stb} {len(tsb)} 根 source={db.get('source')!r}")
+        lastb = str(tsb[-1])[:10] if tsb else ""
+        check("/api/minute 北交所分钟数据不陈旧",
+              bool(lastb) and lastb >= _days_ago(5),
+              f"末根={lastb}")
+    except Exception as e:
+        check("/api/minute 北交所代码可解析", False, str(e)[:120])
+
+    # 非法参数要挡掉
+    stx, _bx, _mx, _hx = _minute_get("600519.SH", "xxx")
+    check("/api/minute 非法 period 被挡", stx in (400, 404), f"status={stx}")
+
+    # 前端：数据源徽标 + 陈旧标注必须存在（陈旧数据不标注 = 用户会把
+    # 7 个月前的曲线当成今天的行情看）
+    stf, bf, _msf, _hf = http(f"{base}/dashboard.html")
+    if stf == 200:
+        hf = bf.decode("utf-8", "replace")
+        check("dashboard.html 有 minute-meta 徽标元素", 'id="minute-meta"' in hf, "")
+        check("dashboard.html 有 setMinuteMeta（写数据源/陈旧标注）",
+              "function setMinuteMeta" in hf, "")
+        check("dashboard.html 读后端的 source/stale 字段",
+              "d.stale" in hf and "d.note" in hf, "")
+        check("dashboard.html 陈旧时加 ⚠ 前缀", '"⚠ "' in hf, "")
+        # ⚠️ 必须只有一处写 minute-meta —— 踩过：renderMinuteChart 里写「代码·周期·条数」，
+        #    fetchMinute 里新加的 setMinuteMeta 在它**之前**执行 → 徽标被覆盖，
+        #    外部源信息完全看不到（CDP 实测才发现）。
+        n_meta = hf.count('getElementById("minute-meta")')
+        check("minute-meta 只有一处写入（避免徽标被覆盖）", n_meta == 1, f"{n_meta} 处")
+        check("renderMinuteChart 里写徽标（用 setMinuteMeta）",
+              "setMinuteMeta(stale ?" in hf, "")
+    else:
+        check("GET /dashboard.html", False, f"status={stf}")
+
+    stc, bc, _msc, _hc = http(f"{base}/common.css")
+    if stc == 200:
+        cc = bc.decode("utf-8", "replace")
+        check("common.css 有 .meta.stale 警示样式",
+              ".card h2 .meta.stale" in cc, "")
+    else:
+        check("GET /common.css", False, f"status={stc}")
+
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
     failed = len(_results) - passed
