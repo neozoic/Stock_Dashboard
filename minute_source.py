@@ -36,9 +36,14 @@
 输出统一成前端 ``renderMinuteChart`` 要的结构：
   ``{"timestamps":[], "Open":[], "High":[], "Low":[], "Close":[], "Volume":[], "Amount":[]}``
 时间戳**保留到秒**（x 轴显示时分；只有日期的话 240 根会糊成一根）。
+
+**运维开关**：设 ``MINUTE_SOURCE_FORCE_FAIL=1`` 可让所有外部源直接失败，
+用来强制走「降级到通达信陈旧数据」那条路径 —— 既是排障手段（看降级态长什么样），
+也让这条安全网**能被定期演练**（不演练的兜底路径很快就会烂掉）。
 """
 import json
 import logging
+import os
 import threading
 import time
 import urllib.error
@@ -95,6 +100,8 @@ def _to_float(x, default=0.0):
 
 def _http_json(url, timeout=HTTP_TIMEOUT):
     """取 JSON。失败返回 None（**不抛异常** —— 调用方要能串行 failover）。"""
+    if os.environ.get("MINUTE_SOURCE_FORCE_FAIL") == "1":
+        return None
     req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                "Accept": "*/*"})
     try:
