@@ -256,6 +256,7 @@
   var calcMACD = U.calcMACD, calcKDJ = U.calcKDJ;
   // 「知行MACD」（通达信副图公式）—— 与抽屉共用同一套逻辑
   var pickMacd = U.pickMacd, macdSignalAt = U.macdSignalAt;
+  var pickBrick = U.pickBrick;
   var MACD_SIGNAL_UP_COLOR = U.MACD_SIGNAL_UP_COLOR;
   var MACD_SIGNAL_DOWN_COLOR = U.MACD_SIGNAL_DOWN_COLOR;
   var periodOffset = U.periodOffset, toDateNums = U.toDateNums;
@@ -344,7 +345,7 @@
   //   所以短区间（如只到周三）在周K 上直接用 bar 日期比较会整个丢掉，
   //   必须按"周期有重叠就算"来判定。
 
-  function render(bars, name, period, indicator, macdPayload) {
+  function render(bars, name, period, indicator, macdPayload, brickPayload) {
     var realDates = bars.map(function (b) { return b.date; });
     // 区间色带要用**真实日期**算（末尾补的空位会让 last 变成空串）
     var areas = buildMarkArea(realDates, period || cur.period);
@@ -364,6 +365,7 @@
     // 两者三线数值等价（实测逐根差 ≤0.0002），差别只在知行信号柱。
     var closes = bars.map(function (b) { return b.close; });
     var macd = pickMacd(macdPayload, closes);
+    var brick = pickBrick(brickPayload);
     var kdj = calcKDJ(bars);
     macd.dif.push(null); macd.dea.push(null); macd.hist.push(null);
     if (macd.signalBars) macd.signalBars.push(null);
@@ -474,10 +476,16 @@
       grid: [
         // right 留够空间：dataZoom 拖到最右(end=100)时最后一根 K 线贴着边缘，
         // 背景色带会被裁掉一半 —— 留 64px 让它完整显示
-        { left: 58, right: 64, top: 24, height: "34%" },     // K 线
-        { left: 58, right: 64, top: "43%", height: "10%" },  // 成交量
-        { left: 58, right: 64, top: "57%", height: "11%" },  // MACD
-        { left: 58, right: 64, top: "72%", height: "11%" }   // KDJ
+        // ⚠️ 每个副图的**轴标题**画在自己栅格的**上沿之上**（nameGap:6 + 字高 ≈ 16px）
+        //   ⇒ 相邻两格之间必须留 ≥16px，否则标题会压在上一格的坐标轴上
+        //   （2026-12-11 加砖型图时踩到：「砖型图」标题压在量轴标签上）
+        //   相邻两格之间要留 **≥21px**（下一格的轴标题在自己上沿之上 16px，
+        //   上一格的底部轴标签还往下伸 5px），否则会互相压。
+        { left: 58, right: 64, top: 24, height: "32%" },     // K 线      24..222
+        { left: 58, right: 64, top: "40%", height: "8%" },   // 成交量   248..298
+        { left: 58, right: 64, top: "53%", height: "9%" },   // 砖型图   329..385
+        { left: 58, right: 64, top: "67%", height: "9%" },   // MACD     415..471
+        { left: 58, right: 64, top: "80%", height: "9%" }    // KDJ      496..552
       ],
       xAxis: [
         { type: "category", data: dates, gridIndex: 0, boundaryGap: true,
@@ -494,8 +502,12 @@
           axisLabel: { show: false }, axisLine: { lineStyle: { color: COLOR_AXIS } },
           axisTick: { show: false }, splitLine: { show: false },
           axisPointer: { type: "line", label: { show: false } } },
-        // 日期标签放在最下面一格（KDJ）
         { type: "category", data: dates, gridIndex: 3, boundaryGap: true,
+          axisLabel: { show: false }, axisLine: { lineStyle: { color: COLOR_AXIS } },
+          axisTick: { show: false }, splitLine: { show: false },
+          axisPointer: { type: "line", label: { show: false } } },
+        // 日期标签放在最下面一格（KDJ）
+        { type: "category", data: dates, gridIndex: 4, boundaryGap: true,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           axisLine: { lineStyle: { color: COLOR_AXIS } },
           axisTick: { show: false }, splitLine: { show: false },
@@ -520,20 +532,25 @@
             }
           },
           splitLine: { show: false } },
-        { scale: true, gridIndex: 2, name: "MACD", splitNumber: 2,
+        { scale: true, gridIndex: 2, name: "砖型图", splitNumber: 2,
           nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
           nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { show: false } },
-        { scale: true, gridIndex: 3, name: "KDJ", splitNumber: 3,
+        { scale: true, gridIndex: 3, name: "MACD", splitNumber: 2,
+          nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+          nameGap: 6,
+          axisLabel: { color: COLOR_MUTED, fontSize: 10 },
+          splitLine: { show: false } },
+        { scale: true, gridIndex: 4, name: "KDJ", splitNumber: 3,
           nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
           nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { show: false } }
       ],
       dataZoom: [
-        { type: "inside", xAxisIndex: [0, 1, 2, 3], start: 60, end: 100 },
-        { type: "slider", xAxisIndex: [0, 1, 2, 3], bottom: 4, height: 16,
+        { type: "inside", xAxisIndex: [0, 1, 2, 3, 4], start: 60, end: 100 },
+        { type: "slider", xAxisIndex: [0, 1, 2, 3, 4], bottom: 4, height: 16,
           borderColor: COLOR_AXIS, backgroundColor: "transparent",
           // 默认的滑块是灰白粗条，深色底上像贴了条胶带
           fillerColor: "rgba(74,144,226,.16)",
@@ -553,6 +570,37 @@
           name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: vdata,
           itemStyle: { color: "rgba(74,144,226,.42)" }
         },
+        // ---------- 砖型图（知砖型图短期）----------
+        // 砖底（透明）：把柱子垫到 min(砖型图, REF(砖型图,1))
+        {
+          name: "砖底", type: "bar", xAxisIndex: 2, yAxisIndex: 2,
+          data: brick ? brick.base : [], stack: "brick", barMaxWidth: 8,
+          itemStyle: { color: "transparent" }, silent: true, z: 2
+        },
+        // 实心砖：红（上升）/ 绿（下降）
+        {
+          name: "砖", type: "bar", xAxisIndex: 2, yAxisIndex: 2,
+          data: brick ? brick.solid : [], stack: "brick", barMaxWidth: 8, z: 3,
+          itemStyle: {
+            color: function (prm) {
+              var k = (brick.kind || [])[prm.dataIndex];
+              return k === 3 ? COLOR_DOWN : COLOR_UP;
+            }
+          }
+        },
+        // 空心砖：红色描边（通达信 STICKLINE 的 empty=1）
+        {
+          name: "砖(空心)", type: "bar", xAxisIndex: 2, yAxisIndex: 2,
+          data: brick ? brick.hollow : [], stack: "brick", barMaxWidth: 8, z: 4,
+          itemStyle: { color: "transparent", borderColor: COLOR_UP, borderWidth: 1 }
+        },
+        // 砖型图主线（通达信里是 COLORRED 的线）
+        {
+          name: "砖型图", type: "line", emphasis: { disabled: true },
+          xAxisIndex: 2, yAxisIndex: 2, data: brick ? brick.line : [],
+          symbol: "none", showSymbol: false,
+          lineStyle: { width: 1.1, color: COLOR_UP }, itemStyle: { color: COLOR_UP }, z: 5
+        },
         {
           // 区间背景色独立成一个 series，z 压到 K 线下面（z:3）——
           // 原来 markArea 挂在 candlestick 上，总是画在 K 线**之上**，
@@ -563,7 +611,7 @@
         },
         // ---------- MACD ----------
         {
-          name: "MACD", type: "bar", xAxisIndex: 2, yAxisIndex: 2, data: macd.hist,
+          name: "MACD", type: "bar", xAxisIndex: 3, yAxisIndex: 3, data: macd.hist,
           barMaxWidth: 6,
           itemStyle: {
             color: function (prm) {
@@ -578,7 +626,7 @@
         // barGap:"-100%" 让它叠在 MACD 柱上。
         // （没有信号时整条都是 null —— ECharts 会自动不画，不用条件插入）
         {
-          name: "知行信号", type: "bar", xAxisIndex: 2, yAxisIndex: 2,
+          name: "知行信号", type: "bar", xAxisIndex: 3, yAxisIndex: 3,
           data: macd.signalBars || [], barMaxWidth: 13, barGap: "-100%", z: 3,
           itemStyle: {
             color: function (prm) {
@@ -589,13 +637,13 @@
           }
         },
         {
-          name: "DIF", type: "line", emphasis: { disabled: true }, xAxisIndex: 2, yAxisIndex: 2, data: macd.dif,
+          name: "DIF", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: macd.dif,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#b8841c" },
           itemStyle: { color: "#b8841c" },
           endLabel: { show: true, formatter: "{a}", color: "#b8841c", fontSize: 10, distance: 2 }
         },
         {
-          name: "DEA", type: "line", emphasis: { disabled: true }, xAxisIndex: 2, yAxisIndex: 2, data: macd.dea,
+          name: "DEA", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: macd.dea,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4a90e2" },
           itemStyle: { color: "#4a90e2" },
           endLabel: { show: true, formatter: "{a}", color: "#4a90e2", fontSize: 10, distance: 2 }
@@ -603,19 +651,19 @@
         // ---------- KDJ ----------
         {
           // K 用橙色 —— 和 MACD 的 DIF(黄) 区分开，否则图例上看不出差别
-          name: "K", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.K,
+          name: "K", type: "line", emphasis: { disabled: true }, xAxisIndex: 4, yAxisIndex: 4, data: kdj.K,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#2f9fb2" },
           itemStyle: { color: "#2f9fb2" },
           endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
         },
         {
-          name: "D", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.D,
+          name: "D", type: "line", emphasis: { disabled: true }, xAxisIndex: 4, yAxisIndex: 4, data: kdj.D,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#d9629f" },
           itemStyle: { color: "#d9629f" },
           endLabel: { show: true, formatter: "{a}", color: "#d9629f", fontSize: 10, distance: 2 }
         },
         {
-          name: "J", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.J,
+          name: "J", type: "line", emphasis: { disabled: true }, xAxisIndex: 4, yAxisIndex: 4, data: kdj.J,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#c96a2e" },
           itemStyle: { color: "#c96a2e" },
           endLabel: { show: true, formatter: "{a}", color: "#c96a2e", fontSize: 10, distance: 2 }
@@ -750,6 +798,8 @@
     if (ovZxtEnabled()) inds.push("zhixing");
     // 「知行MACD」（通达信副图公式）—— 年K 不支持，同上
     if (cur.period !== "year") inds.push("macd");
+    // 「知砖型图短期」（后端本地算，与通达信逐根一致）
+    if (cur.period !== "year") inds.push("brick");
     if (inds.length) url += "&ind=" + inds.join(",");
     document.getElementById("ov-meta").textContent = "加载中…";
     // 请求序号闸门：快速切周期/指数时旧响应后到会盖掉新周期的图。
@@ -766,11 +816,14 @@
         klineMeta.dataDate = d.data_date || null;
         klineMeta.patched = !!d.tail_patched;
         render(d.bars || [], d.name || cur.code, d.period || cur.period,
-               d.indicator, d.macd);
+               d.indicator, d.macd, d.brick);
         updateMeta(d.name || cur.code, d.count || 0);
       })
-      .catch(function () {
+      .catch(function (e) {
         if (seq !== ovSeq) return;
+        // ⚠️ **别把异常吞了** —— 静默 catch 会让「渲染函数抛错」和「网络失败」
+        //    表现成同一个「加载失败」，排查时完全看不出是哪一种。
+        if (window.console && console.error) console.error("[overview] 加载失败", e);
         document.getElementById("ov-meta").textContent = "加载失败";
       });
   }

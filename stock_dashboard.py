@@ -580,6 +580,79 @@ def _zhixing_indicator_payload(code, period, count, n_bars, formula_arg=None):
 
 
 # ============================================================
+# 「知砖型图短期」——通达信副图（2026-12-11 接入所有 K 线页面）
+# ============================================================
+# ⭐ **为什么必须本地算**：DLL 对这个公式**只返回 3 条 0/1 标记**
+#   （OUTPUT1/2/3 = 源码里 3 条 STICKLINE 的条件），
+#   **没有返回「砖型图」这条主线** —— 而砖的**几何**
+#   （高度、从 砖型图 画到 REF(砖型图,1)）全靠主线 ⇒ 主线只能自己算。
+#
+# 本地实现 `brick_calc.calc_brick`（通达信源码逐行翻译）已用 DLL 的
+# OUTPUT1/2/3 **逐根对拍验证**：6 只票 × 340 根 × 3 条 = **6120 处零不一致** ✅
+#
+# ⚠️ **三个标记不互斥**（实测 600519 400 根里有 35 根「空心红 + 绿」同时为 1）：
+#   通达信里 STICKLINE 按声明顺序绘制，**后画的盖住先画的** ⇒ 绿(#3) 优先。
+#
+# ⚠️ **预热**：通达信的 SMA 在**完整历史**上算（窗口第 0 根就有值），
+#   本地只有拿到的那些根 ⇒ 开头会有一段预热误差。
+#   ⇒ 多取一段历史做种子，再截尾（`_BRICK_WARMUP`）。
+_BRICK_FORMULA = "知砖型图短期"
+_BRICK_WARMUP = 60      # SMA 链最长 6，60 根预热足够
+
+
+def _brick_payload(code, period, bars):
+    """算「知砖型图短期」，对齐到 bars 长度。拿不到返回 None（前端就不画这个面板）。"""
+    if not bars or period not in ("day", "week", "month"):
+        return None
+    try:
+        import brick_calc
+    except Exception as e:
+        logger.warning("brick_calc 不可用: %s", type(e).__name__)
+        return None
+    # 预热：多取一段 TDX 历史做 SMA 种子。
+    # ⚠️ **只取早于显示区第一根的部分** —— 否则日期会重叠 → SMA 序列错乱。
+    warm = []
+    if TDX_OK and not _is_hk(code) and not _is_fund_code(code):
+        try:
+            raw = tdx_client.get_minute_bars(
+                [code], period=_STOCK_CHART_TDX_PERIOD[period],
+                count=_BRICK_WARMUP)
+            warm = _normalize_bars((raw or {}).get(code) or [])
+        except Exception as e:
+            logger.debug("砖型图预热取数失败 %s %s: %s", code, period, type(e).__name__)
+            warm = []
+    first = (bars[0].get("date") or "") if bars else ""
+    warm = [b for b in warm if (b.get("date") or "") < first]
+    full = warm + list(bars)
+    try:
+        r = brick_calc.calc_brick(full)
+    except Exception as e:
+        logger.warning("砖型图计算失败 %s %s: %s", code, period, type(e).__name__)
+        return None
+    n = len(bars)
+
+    def tail(key):
+        seq = r.get(key) or []
+        if not seq:
+            return [None] * n
+        return list(seq[-n:]) if len(seq) >= n else [None] * (n - len(seq)) + list(seq)
+
+    brick_line = tail("砖型图")
+    if not any(v is not None for v in brick_line):
+        return None        # 场外基金（O=H=L=C → 分母为 0）等退化情况
+    return {
+        "formula": _BRICK_FORMULA,
+        "source": "local",
+        "lines": [
+            {"name": "砖型图", "values": brick_line},
+            {"name": "砖型图前值", "values": tail("砖型图前值")},
+        ],
+        # 每根的砖型：0=无砖 1=实心红 2=空心红 3=绿（绿优先）
+        "kind": tail("砖型"),
+    }
+
+
+# ============================================================
 # 「知行MACD」——通达信副图公式（2026-12-10 接替页面上的 JS 版 MACD）
 # ============================================================
 # 源码（用户 2026-12-11 提供）：
@@ -3193,6 +3266,7 @@ class Handler(BaseHTTPRequestHandler):
                     (qs.get("ind", [""])[0] or "").split(",") if x.strip())
         want_zhixing = "zhixing" in _inds
         want_macd = "macd" in _inds
+        want_brick = "brick" in _inds
         # 公式参数（M1~M4），不给就用公式的缺省值 14,28,57,114
         zxt_arg = (qs.get("arg", [""])[0] or "").strip()
         if zxt_arg and not _FORMULA_ARG_PATTERN.match(zxt_arg):
@@ -3278,6 +3352,9 @@ class Handler(BaseHTTPRequestHandler):
             "macd": (_macd_indicator_payload(
                 code, period, _INDEX_PERIOD_SPEC[period][1], len(out))
                 if want_macd and period in ("day", "week", "month") else None),
+            # 「知砖型图短期」副图（本地算）
+            "brick": (_brick_payload(code, period, out)
+                      if want_brick and period in ("day", "week", "month") else None),
         })
 
     def _serve_stock_chart(self):
@@ -3300,6 +3377,7 @@ class Handler(BaseHTTPRequestHandler):
                     (qs.get("ind", [""])[0] or "").split(",") if x.strip())
         want_zhixing = "zhixing" in _inds
         want_macd = "macd" in _inds
+        want_brick = "brick" in _inds
         # 公式参数（M1~M4），不给就用公式的缺省值 14,28,57,114
         zxt_arg = (qs.get("arg", [""])[0] or "").strip()
         if zxt_arg and not _FORMULA_ARG_PATTERN.match(zxt_arg):
@@ -3459,6 +3537,11 @@ class Handler(BaseHTTPRequestHandler):
             macd_payload = _macd_indicator_payload(
                 code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars))
 
+        # 「知砖型图短期」副图（本地算，已与通达信逐根对拍验证）
+        brick_payload = None
+        if want_brick and period in ("day", "week", "month"):
+            brick_payload = _brick_payload(code, period, bars)
+
         self._send_json_response(200, {
             "ok": True,
             "code": code,
@@ -3470,6 +3553,7 @@ class Handler(BaseHTTPRequestHandler):
             "source": source,
             "note": note,
             "macd": macd_payload,
+            "brick": brick_payload,
             "available_dates": avail_dates,
             "bars": bars,
             "indicator": indicator,

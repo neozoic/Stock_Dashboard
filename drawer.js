@@ -182,6 +182,35 @@
     return null;
   }
 
+  // 「知砖型图短期」——通达信副图，**后端本地算**（DLL 只给 0/1 标记、不给主线）。
+  // 砖体几何 = 从 砖型图 画到 REF(砖型图,1)，三种：
+  //   kind 1=实心红  2=空心红  3=绿（绿优先：通达信里后画的 STICKLINE 盖住先画的）
+  // 用「透明底 + 实体」两条堆叠柱实现（ECharts 的 bar 支持 stack）。
+  function pickBrick(payload) {
+    if (!payload || !payload.lines || !payload.lines.length) return null;
+    var line = null, prev = null;
+    payload.lines.forEach(function (ln) {
+      if (ln.name === "砖型图") line = ln.values || [];
+      else if (ln.name === "砖型图前值") prev = ln.values || [];
+    });
+    if (!line || !prev) return null;
+    var kind = payload.kind || [];
+    var base = [], solid = [], hollow = [];
+    for (var i = 0; i < line.length; i++) {
+      var a = line[i], b = prev[i], k = kind[i];
+      if (a === null || a === undefined || b === null || b === undefined ||
+          k === null || k === undefined || k === 0) {
+        base.push(null); solid.push(null); hollow.push(null);
+        continue;
+      }
+      var lo = Math.min(a, b), hi = Math.max(a, b);
+      base.push(lo);
+      if (k === 2) { solid.push(null); hollow.push(hi - lo); }
+      else { solid.push(hi - lo); hollow.push(null); }
+    }
+    return { line: line, kind: kind, base: base, solid: solid, hollow: hollow };
+  }
+
   // KDJ(9,3,3)：RSV=(C-Ln)/(Hn-Ln)*100，K=SMA(RSV,3,1)，D=SMA(K,3,1)，J=3K-2D
   function calcKDJ(bars, n, m1, m2) {
     n = n || 9; m1 = m1 || 3; m2 = m2 || 3;
@@ -542,6 +571,10 @@
     var isMin = (period || dr.period) === "minute";
     var isFund = drLastSource === "akshare-nav";
     var p = [];
+    // 「知砖型图短期」副图：**常驻**（紧挨主 K 线下面），分时与场外基金除外
+    //   —— 分时只有一个交易日的序列，砖型图（4 根窗口的 HHV/LLV）没意义；
+    //   场外基金只有净值、没有开高低收（O=H=L=C）⇒ 分母为 0，算不出来。
+    if (!isMin && !isFund) p.push("brick");
     if (!isFund && document.getElementById("dr-i-vol").checked) p.push("vol");
     if (!isMin && document.getElementById("dr-i-macd").checked) p.push("macd");
     if (!isMin && document.getElementById("dr-i-kdj").checked) p.push("kdj");
@@ -578,7 +611,11 @@
   }
 
   function drGrids(n) {
-    var indH = 13, gap = 3, top = 5;
+    // ⚠️ **gap 不能太小**：每个副图的轴标题画在自己栅格**上沿之上**（nameGap:6
+    //   + 字高 ≈ 16px），而上一格底部的轴标签还往下伸 ≈5px ⇒ 两格之间至少
+    //   要留 21px（图表高 ~800px 时 ≈ 2.6%）。原来 gap=3（约 24px）勉强够，
+    //   但加了砖型图这一格后主图被压矮，标题直接压到了主图的坐标轴上。
+    var indH = 12.5, gap = 4.5, top = 5;
     var mainH = 90 - n * (indH + gap);
     var g = [{ left: 58, right: 64, top: top + "%", height: mainH + "%" }];
     for (var i = 0; i < n; i++) {
@@ -1159,6 +1196,8 @@
     if (dr.period !== "minute" &&
         document.getElementById("dr-i-macd") &&
         document.getElementById("dr-i-macd").checked) inds.push("macd");
+    // 「知砖型图短期」（本地算，不用通达信公式 → 不占 TQ 调用）
+    if (dr.period !== "minute") inds.push("brick");
     if (inds.length) url += "&ind=" + inds.join(",");
     document.getElementById("dr-note").textContent = "加载中…";
     fetch(url, { cache: "no-store" })
@@ -1195,7 +1234,9 @@
         }
         renderStockChart(d);
       })
-      .catch(function () {
+      .catch(function (e) {
+        // ⚠️ 别把异常吞了（详见 select.html 同处注释）
+        if (window.console && console.error) console.error("[drawer] 加载失败", e);
         document.getElementById("dr-note").textContent = "加载失败";
       });
   }
@@ -1307,8 +1348,12 @@
     }
 
     // ---- 指标 ----
-    var macd = null, kdj = null;
+    var macd = null, kdj = null, brick = null;
     if (!isMin) {
+      // 「知砖型图短期」（后端本地算，与通达信逐根一致）
+      if (panels.indexOf("brick") >= 0) {
+        brick = pickBrick(dr.last && dr.last.brick);
+      }
       // MACD：后端给的「知行MACD」（通达信公式）优先，拿不到回落本地算
       if (panels.indexOf("macd") >= 0) {
         macd = pickMacd(dr.last && dr.last.macd, closes);
@@ -1525,6 +1570,46 @@
           name: "成交量", type: "bar", xAxisIndex: gi, yAxisIndex: gi, data: vdata,
           itemStyle: { color: "rgba(74,144,226,.42)" }
         });
+      } else if (p === "brick") {
+        yAxis.push({
+          scale: true, gridIndex: gi, name: "砖型图", splitNumber: 2,
+          nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
+          nameGap: 6,
+          axisLabel: { color: COLOR_MUTED, fontSize: 10 },
+          splitLine: { show: false }
+        });
+        if (brick) {
+          // 砖底（透明）：把柱子垫到 min(砖型图, 前值)
+          series.push({
+            name: "砖底", type: "bar", xAxisIndex: gi, yAxisIndex: gi,
+            data: brick.base, stack: "brick", barMaxWidth: 8,
+            itemStyle: { color: "transparent" }, silent: true, z: 2
+          });
+          // 实心砖：红（上升）/ 绿（下降）
+          series.push({
+            name: "砖", type: "bar", xAxisIndex: gi, yAxisIndex: gi,
+            data: brick.solid, stack: "brick", barMaxWidth: 8, z: 3,
+            itemStyle: {
+              color: function (prm) {
+                var k = (brick.kind || [])[prm.dataIndex];
+                return k === 3 ? COLOR_DOWN : COLOR_UP;
+              }
+            }
+          });
+          // 空心砖：红色描边（通达信 STICKLINE 的 empty=1）
+          series.push({
+            name: "砖(空心)", type: "bar", xAxisIndex: gi, yAxisIndex: gi,
+            data: brick.hollow, stack: "brick", barMaxWidth: 8, z: 4,
+            itemStyle: { color: "transparent", borderColor: COLOR_UP, borderWidth: 1 }
+          });
+          // 砖型图主线（通达信里是 COLORRED 的线）
+          series.push({
+            name: "砖型图", type: "line", xAxisIndex: gi, yAxisIndex: gi,
+            data: brick.line, symbol: "none", showSymbol: false,
+            lineStyle: { width: 1.1, color: COLOR_UP },
+            itemStyle: { color: COLOR_UP }, z: 5
+          });
+        }
       } else if (p === "macd") {
         yAxis.push({
           scale: true, gridIndex: gi, name: "MACD", splitNumber: 2,
@@ -1686,6 +1771,7 @@
       emaWithNull: emaWithNull, r2: r2, calcMACD: calcMACD, calcKDJ: calcKDJ,
       // 「知行MACD」相关（select.html 复用）
       pickMacd: pickMacd, macdSignalAt: macdSignalAt,
+      pickBrick: pickBrick,
       MACD_SIGNAL_UP_COLOR: MACD_SIGNAL_UP_COLOR,
       MACD_SIGNAL_DOWN_COLOR: MACD_SIGNAL_DOWN_COLOR,
       periodOffset: periodOffset, toDateNums: toDateNums,

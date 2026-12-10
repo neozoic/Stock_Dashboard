@@ -1621,6 +1621,87 @@ def main() -> int:
     else:
         check("知行MACD 相关文件存在", False, "")
 
+    # ---------- 20. 「知砖型图短期」副图 ----------
+    _f_bc = os.path.join(PROJECT_DIR, "brick_calc.py")
+    if os.path.exists(_f_bc) and os.path.exists(_f_sd):
+        try:
+            _bc = _rd(_f_bc)
+            _st = _rd(_f_sd)
+            _dt = _rd(_f_dr)
+            _stt = _rd(_f_sel)
+
+            def _body2(src, name):
+                i = src.find("def %s(" % name)
+                if i < 0:
+                    return ""
+                j = src.find(chr(10) + "def ", i + 1)
+                return src[i:j] if j > 0 else src[i:]
+
+            def _jsbody(src, name):
+                i = src.find("function %s(" % name)
+                if i < 0:
+                    return ""
+                j = src.find(chr(10) + "  function ", i + 1)
+                return src[i:j] if j > 0 else src[i:]
+
+            check("brick_calc.py 存在（本地实现）", True, "")
+            check("本地实现按通达信语义算 SMA(X,N,M)",
+                  "def _sma(" in _bc and "(m * x + (n - m) * prev)" in _bc, "")
+            check("本地实现有 HHV/LLV 的 N 根窗口",
+                  "def _hhv(" in _bc and "def _llv(" in _bc, "")
+            check("本地实现有 REF(X,N)",
+                  "def _ref(" in _bc, "")
+            check("砖型图主线 = IF(VAR6A>4, VAR6A-4, 0)",
+                  "(v - 4.0 if v > 4.0 else 0.0)" in _bc, "")
+            check("三块 STICKLINE 的条件都实现了",
+                  _bc.count("s1 = 1") == 1 and "s2 = 1" in _bc and "s3 = 1 if dn else 0" in _bc, "")
+            check("**绿优先**（通达信里后画的 STICKLINE 盖住先画的）",
+                  "if s3:" in _bc and "brick_kind.append(3)" in _bc, "")
+            check("后端有 _brick_payload",
+                  "def _brick_payload(" in _st, "")
+            check("_brick_payload 有预热取历史（通达信在完整历史上算）",
+                  "_BRICK_WARMUP" in _st, "")
+            check("预热只取早于显示区第一根的部分（否则日期重叠）",
+                  '(b.get("date") or "") < first' in _st, "")
+            check("两个图接口都支持 ind=brick",
+                  _st.count('want_brick = "brick" in _inds') == 2, "")
+            check("响应里有 brick 字段",
+                  _st.count('"brick": brick_payload') == 1
+                  and '"brick": (_brick_payload' in _st, "")
+            check("分时不画砖型图（单日序列没意义）",
+                  'want_brick and period in ("day", "week", "month")' in _st, "")
+            check("前端有 pickBrick",
+                  "function pickBrick(" in _dt, "")
+            _pb = _jsbody(_dt, "pickBrick")
+            check("pickBrick 生成 底/实心/空心 三组数据",
+                  "base: base" in _pb and "solid: solid" in _pb and "hollow: hollow" in _pb, "")
+            check("侧栏请求时带 ind=brick",
+                  'inds.push("brick")' in _dt, "")
+            check("侧栏的砖型图面板常驻（分时/基金除外）",
+                  'p.push("brick")' in _dt, "")
+            check("砖体用 stack 叠在 MACD 柱之外（底+实体两条）",
+                  'stack: "brick"' in _dt, "")
+            check("空心砖是描边（通达信 STICKLINE empty=1）",
+                  "borderColor: COLOR_UP" in _dt, "")
+            check("drawer.js 导出 pickBrick 供 select.html 复用",
+                  "pickBrick: pickBrick" in _dt, "")
+            check("select.html 用后端的砖型图",
+                  "pickBrick(brickPayload)" in _stt, "")
+            check("select.html 请求时带 ind=brick",
+                  'inds.push("brick")' in _stt, "")
+            check("select.html 的栅格是 5 格（多出砖型图）",
+                  "top: \"53%\", height: \"9%\"" in _stt, "")
+            check("select.html 的 xAxis/yAxis/grid 都到 4",
+                  _stt.count("gridIndex: 4") >= 2, "")
+            check("dataZoom 带上第 5 格",
+                  "xAxisIndex: [0, 1, 2, 3, 4]" in _stt, "")
+            check("请求失败不再静默吞异常（要能看到真因）",
+                  "console.error" in _stt and "console.error" in _dt, "")
+        except Exception as e:
+            check("知砖型图源码检查", False, str(e)[:120])
+    else:
+        check("知砖型图相关文件存在", False, "")
+
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
     failed = len(_results) - passed

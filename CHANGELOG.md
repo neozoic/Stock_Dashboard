@@ -2,6 +2,75 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.9.0] - 2026-12-11
+
+### 新增：「知砖型图短期」副图（所有 K 线页面）
+
+用户要求把通达信的「知砖型图短期」副图加到 web 上**所有 K 线页面**的下面。
+覆盖：**个股侧栏**（`drawer.js`，被 select.html / watch.html 共用）+
+**综合选股页概览**（`select.html`，指数 K 线）。分时与场外基金除外。
+
+源码（用户提供）：
+```
+VAR1A:=(HHV(HIGH,4)-CLOSE)/(HHV(HIGH,4)-LLV(LOW,4))*100-90;
+VAR2A:=SMA(VAR1A,4,1)+100;
+VAR3A:=(CLOSE-LLV(LOW,4))/(HHV(HIGH,4)-LLV(LOW,4))*100;
+VAR4A:=SMA(VAR3A,6,1);
+VAR5A:=SMA(VAR4A,6,1)+100;
+VAR6A:=VAR5A-VAR2A;
+砖型图:=IF(VAR6A>4,VAR6A-4,0),COLORRED;
+
+STICKLINE(REF(砖型图,1)<砖型图 AND REF(砖型图,1)<=3*砖型图-2*REF(砖型图,2)
+          AND REF(砖型图,1)<REF(砖型图,2),砖型图,REF(砖型图,1),3,0),COLORRED;
+STICKLINE(REF(砖型图,1)<砖型图 AND REF(砖型图,1)>3*砖型图-2*REF(砖型图,2)
+          OR REF(砖型图,1)>REF(砖型图,2),砖型图,REF(砖型图,1),3,1),COLORRED;
+STICKLINE(REF(砖型图,1)>砖型图,砖型图,REF(砖型图,1),3,0),COLOR00FF00;
+```
+
+⭐ **为什么必须本地算**：DLL 对这个公式**只返回 3 条 0/1 标记**
+（OUTPUT1/2/3 = 3 条 STICKLINE 的条件），**没有返回「砖型图」这条主线** ——
+而砖的**几何**（高度、从 砖型图 画到 REF(砖型图,1)）全靠主线 ⇒ 主线只能自己算。
+
+- 新增 `brick_calc.py`：通达信源码逐行翻译的**纯 Python 实现**
+  （`SMA(X,N,M)` 中国式平滑、`HHV/LLV` 的 N 根窗口、`REF(X,N)`）
+- **已用 DLL 的 OUTPUT1/2/3 逐根对拍验证**：
+  6 只票 × 340 根 × 3 条 = **6120 处比对，零不一致** ✅
+- 后端 `_brick_payload()`：算完**按日期对齐**到图上的 K 线；
+  **预热**多取 60 根历史（通达信的 SMA 在完整历史上算、没有预热期，
+  本地算开头会有误差），且**只取早于显示区第一根的部分**（否则日期重叠 → 序列错乱）
+- 前端 `pickBrick()`：把砖型图拆成**底（透明）/ 实心 / 空心**三组柱，
+  用 `stack` 叠加 —— 实心红 / 空心红（描边）/ 绿，与通达信一致
+
+**三个标记不互斥**（实测 600519 400 根里有 35 根「空心红 + 绿」同时为 1）：
+通达信里 STICKLINE 按声明顺序绘制、**后画的盖住先画的** ⇒ **绿优先**。
+与用户 2026-12-10 的确认一致（「OUTPUT3=1 → 绿砖；OUTPUT3=0 → 红砖，包括空心红」）。
+
+**颜色**：砖体红/绿沿用看板的涨跌色（`COLOR_UP`/`COLOR_DOWN`），
+主线 砖型图 用红色（源码 `COLORRED`）。
+
+### 修复：请求失败被静默 catch 吞掉真因
+
+`select.html` / `drawer.js` 的 `.catch(function(){ ... "加载失败" })` **不打印异常** ——
+「渲染函数抛错」和「网络失败」表现成同一个「加载失败」，完全看不出是哪一种
+（2026-12-11 加砖型图时踩到：ECharts 报
+`Cannot read properties of undefined (reading 'type')`，但页面上只显示「加载失败」）。
+⇒ 改成 `console.error("[overview] 加载失败", e)`。
+
+### 修复：select.html 的 ECharts xAxis 重复 gridIndex
+
+加第 5 个栅格时插重复了一条 `gridIndex: 2` 的 xAxis ⇒ ECharts `reset` 直接抛
+`Cannot read properties of undefined (reading 'type')`（**整个概览图白屏**）。
+已删掉重复那条，并补冒烟断言（xAxis/yAxis/grid 的 gridIndex 都要到 4）。
+
+### 修复：栅格间距不够，轴标题压在上一格的坐标轴上
+
+ECharts 的轴标题（`nameGap:6` + 字高）画在**自己栅格的上沿之上 ≈16px**，
+而上一格底部的 y 轴标签还往下伸 ≈5px ⇒ 相邻两格之间至少要留 **21px**。
+原来 gap=3%（约 24px）勉强够，加了砖型图这一格后主图被压矮 ⇒
+「砖型图」标题直接压在主图的「1,150」上。
+⇒ `select.html` 的 5 格栅格重排（21px+ 间距）、`drawer.js` 的 `drGrids`
+把 `indH` 13→12.5、`gap` 3→4.5。
+
 ## [0.8.0] - 2026-12-11
 
 ### 变更：页面上的 MACD 改用通达信副图公式「知行MACD」
