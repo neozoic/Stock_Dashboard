@@ -1407,6 +1407,7 @@ def main() -> int:
         _c0 = oamv_push.COMPASS_0AMV_DIR
     _p_intraday = os.path.join(_c0, "intraday_0amv.py")
     _p_refresh = os.path.join(_c0, "refresh_0amv.py")
+    _p_adjust = os.path.join(_c0, "adjust_daily_time.py")
     if os.path.exists(_p_intraday) and os.path.exists(_p_refresh):
         try:
             with open(_p_intraday, encoding="utf-8") as f:
@@ -1426,6 +1427,19 @@ def main() -> int:
             check("intraday_0amv.py 会强制刷新视图（fde 不会自动更新）",
                   "_force_refresh_view" in _src_i
                   and "refresh_interval" in _src_i, "")
+            if os.path.exists(_p_adjust):
+                with open(_p_adjust, encoding="utf-8") as f:
+                    _src_a = f.read()
+                # ⚠️ `schtasks /change` 会**交互式索要账户密码** —— 在计划任务这种
+                #    非交互环境里无人应答，直接失败退出码 1（2026-12-10 16:35 实测：
+                #    调时任务失败，任务时间压根没改）。交互式 shell 里跑却能成功 ——
+                #    更坑，因为本地试是好的。主路径必须是 Set-ScheduledTask。
+                check("调时主路径用 Set-ScheduledTask（schtasks /change 会索要密码）",
+                      "Set-ScheduledTask" in _src_a, "")
+                check("调时有 schtasks /change 兜底",
+                      "schtasks" in _src_a and "/change" in _src_a, "")
+            else:
+                check("adjust_daily_time.py 存在", False, _p_adjust)
         except Exception as e:
             check("0AMV 脚本源码检查", False, str(e)[:120])
     else:
