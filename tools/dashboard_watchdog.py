@@ -769,6 +769,22 @@ def wait_for_tdx_ready(timeout: int = TDX_READY_TIMEOUT) -> bool:
     return False
 
 
+def _dashboard_python() -> str:
+    """拉看板用哪个解释器。
+
+    优先 pythonw.exe（无控制台窗口）。计划任务下的 watchdog 自己就是 pythonw，
+    sys.executable 已经是它；**人工用 python.exe 跑 --restart 时**，若直接用
+    sys.executable 会拉起一个带黑框的看板实例，和 keepalive 拉起的那种不一致
+    （而且 restart_dashboard.ps1 原来按 python.exe 找进程，恰恰因此找不到
+    keepalive 拉起的实例）。找不到 pythonw 就退回 sys.executable。
+    """
+    exe = sys.executable or "python"
+    if os.path.basename(exe).lower() == "pythonw.exe":
+        return exe
+    cand = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    return cand if os.path.exists(cand) else exe
+
+
 def start_dashboard() -> None:
     """detach 模式拉起看板 - Windows 必须用 DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP
     否则父进程退出子进程跟着死。env 对齐 start_dashboard.bat。"""
@@ -785,7 +801,7 @@ def start_dashboard() -> None:
     out_fh = open(LOG_DIR / "dashboard.stdout.log", "ab", buffering=0)
     err_fh = open(LOG_DIR / "dashboard.stderr.log", "ab", buffering=0)
     subprocess.Popen(
-        [sys.executable, str(DASHBOARD_SCRIPT)],
+        [_dashboard_python(), str(DASHBOARD_SCRIPT)],
         cwd=str(PROJECT_DIR),
         env=env,
         stdout=out_fh, stderr=err_fh, stdin=subprocess.DEVNULL,
@@ -831,6 +847,61 @@ def start_dashboard_and_wait(st: dict = None, timeout: int = 90) -> bool:
         st.pop("dashboard_starting_at", None)
         save_state(st)
     return ok
+
+
+def manual_restart(health_wait: int = 150) -> int:
+    """人工重启看板（改完代码后用），走和自愈完全相同的 stop/start 路径。
+
+    为什么要做成 watchdog 的一个开关，而不是让外部脚本自己关停+启动：
+      1. **锁**：__main__ 已经拿了 msvcrt 文件锁，5 分钟一次的 keepalive 落进来
+         会直接 [SKIP]，不会和人工重启抢；
+      2. **"启动中"标记**：start_dashboard_and_wait 会写 dashboard_starting_at，
+         锁释放后 keepalive 落进启动窗口也不会误判"看板死了"去强杀刚拉起的实例
+         （那会烧掉一个 TQ 槽位）；
+      3. **停得干净**：stop_dashboard 先 POST /api/shutdown 走 tdx_client.close()
+         归还 TQ 槽位，等端口释放，等不到才强杀；
+      4. **启动方式一致**：pythonw + watchdog 的 env，和 keepalive 拉起的实例
+         完全一样（restart_dashboard.ps1 原来用 start_dashboard.bat，是 python.exe）。
+
+    与自愈的两点差别：
+      - **不占重启限流预算**：人工操作不是崩溃循环，记进去会让自愈提前停手；
+      - **不碰通达信客户端**：客户端掉了只告警，不顺手拉起/重登。
+    """
+    st = load_state()
+    log("[ACTION] 人工重启看板（--restart，不计入重启限流预算）")
+
+    killed = stop_dashboard()
+    if killed:
+        log(f"[WARN] 有 {killed} 个残留实例是强杀的，可能漏了 TQ 槽位"
+            f"（恢复用: python tools/reset_tq_slot.py）")
+        time.sleep(2)
+
+    # 清掉上一轮遗留的"启动中"标记和失败计数，避免把人工重启误读成自愈上下文
+    st.pop("dashboard_starting_at", None)
+    st["tdx_fail_count"] = 0
+    st.pop("needs_tdx_restart", None)
+    save_state(st)
+
+    if not tdx_alive():
+        log("[WARN] 通达信进程不存在 —— 看板起来后只能走 akshare 兜底")
+
+    if not start_dashboard_and_wait(st, timeout=90):
+        log("[FAIL] 看板拉起后端口未就绪（查 logs/dashboard.stdout.log）")
+        return 1
+
+    # 端口起来 ≠ TQ 可用：进程起来到首轮拉数完成、tdx_health 变 ok 要 ~70s
+    deadline = time.time() + health_wait
+    while time.time() < deadline:
+        state = dashboard_health().get("tdx_health")
+        if state == "ok":
+            log("[OK] 人工重启完成，tdx_health=ok")
+            return 0
+        if state == "fail":
+            log(f"[FAIL] 看板已起但 tdx_health={state}（通达信未登录或 TQ 未就绪）")
+            return 1
+        time.sleep(3)
+    log(f"[WARN] 端口已就绪，但 {health_wait}s 内 tdx_health 仍未到 ok")
+    return 1
 
 
 # ============================================================
@@ -1096,6 +1167,12 @@ if __name__ == "__main__":
     # 注意：必须**先拿锁再改状态**（巡检 P2-19/P3）—— 原来在拿锁之前写，
     # 会和正在运行的实例互相覆盖 state。
     if not acquire_lock():
+        # 人工 --restart 时锁被占（keepalive 正在跑）必须让调用方知道 ——
+        # 否则 restart_dashboard.ps1 会把"什么都没做"当成重启成功。
+        if "--restart" in sys.argv:
+            sys.stderr.write("[SKIP] 另一个 watchdog 实例正在运行（keepalive 正在跑），"
+                             "本次人工重启未执行，稍后重试\n")
+            sys.exit(3)
         sys.exit(0)
     try:
         if "--reset-budget" in sys.argv:
@@ -1114,6 +1191,10 @@ if __name__ == "__main__":
             save_state(st)
             log("[ACTION] 重启限流计数已清空"
                 + ("（含损坏状态标记 _state_broken）" if was_broken else ""))
+        if "--restart" in sys.argv:
+            # 人工重启：走自愈同款 stop/start，但锁 + 启动中标记都在手里，
+            # 且不占重启预算、不碰通达信客户端（详见 manual_restart）。
+            sys.exit(manual_restart())
         sys.exit(main())
     finally:
         # watchdog 是一次性进程 —— 不 flush 的话，队列里的飞书通知

@@ -1,91 +1,67 @@
-﻿# 重启看板的稳妥流程
-#   1. POST /api/shutdown（优雅，让 TQ 槽位归还）
-#   2. **等旧进程从进程表消失**（不只等端口释放 —— 旧实例的 HTTP server
-#      还在监听时新实例 bind 失败，会自己走 finally 关停）
-#   3. 启动
-#   4. 等 /api/health 的 tdx_health=ok（不是只等端口监听）
-#   5. 失败重试（keepalive 每 5 分钟判一次"未响应"并请求优雅退出，
-#      撞上就再试一次）
+﻿# 重启看板 —— 委托 tools/dashboard_watchdog.py --restart
+#
+# 为什么不再自己"关停 + 启动"（2026-12-09 深挖，原实现三个缺陷）：
+#  1. 进程过滤写死 Name='python.exe'，但 keepalive 拉起的看板是 pythonw.exe
+#     → Get-DashProcs 永远为空 → Wait-NoProc 立刻返回"旧进程已退出"
+#     → 不等旧实例退出就启新的 → 两个实例抢 8765，输的那个 bind 失败自己关停
+#     （log 里表现为 "[stop] background_loop 未能在 25s 内退出，强制离开"）
+#  2. 完全不碰 keepalive 的文件锁和"启动中"标记 → 关停到拉起之间的空窗里，
+#     5 分钟一次的 keepalive 会判定"看板死了"并自己拉起 → 同样抢端口
+#  3. 用 start_dashboard.bat 启动（python.exe + bat 里 set 的 env），
+#     与 keepalive 的启动方式（pythonw + watchdog env）不一致
+#
+# watchdog --restart 复用自愈路径：优雅退出（归还 TQ 槽位）→ 写"启动中"标记
+# → pythonw 拉起 → 等 tdx_health=ok。它**不占**重启限流预算，也不碰通达信客户端。
+#
+# 用法：powershell -ExecutionPolicy Bypass -File tools\restart_dashboard.ps1
 param(
-    [int]$MaxTry = 3,
-    [int]$HealthWaitSec = 150
+    [int]$MaxTry = 3
 )
 
 $ErrorActionPreference = "Continue"
-$dir = "C:\Mac\Home\Desktop\win_WorkSpace_ClaudeCode\Stock_Dashboard"
-$base = "http://127.0.0.1:8765"
+$dir      = "C:\Mac\Home\Desktop\win_WorkSpace_ClaudeCode\Stock_Dashboard"
+$watchdog = Join-Path $dir "tools\dashboard_watchdog.py"
 
-function Get-DashProcs {
-    Get-CimInstance Win32_Process -Filter "Name='python.exe'" |
-        Where-Object { $_.CommandLine -like '*stock_dashboard*' }
+# 用 python.exe 而不是 pythonw.exe：watchdog 的 log() 会往 stdout 打，
+# pythonw 没有控制台，输出会丢。**看板子进程**仍由 watchdog 统一用 pythonw 拉起。
+function Get-Python {
+    $p = Get-Command python.exe -ErrorAction SilentlyContinue
+    if ($p) { return $p.Source }
+    $w = Get-Command pythonw.exe -ErrorAction SilentlyContinue
+    if ($w) { return $w.Source }
+    return $null
 }
 
-function Get-Health {
-    try {
-        $r = Invoke-RestMethod -Uri "$base/api/health" -TimeoutSec 8
-        return $r.tdx_health
-    } catch { return $null }
-}
-
-function Wait-NoProc([int]$sec) {
-    for ($i = 0; $i -lt $sec; $i++) {
-        if (-not (Get-DashProcs)) { return $true }
-        Start-Sleep -Seconds 1
-    }
-    return (-not (Get-DashProcs))
+$py = Get-Python
+if (-not $py) {
+    Write-Host "[FAIL] 找不到 python.exe / pythonw.exe"
+    exit 2
 }
 
 for ($try = 1; $try -le $MaxTry; $try++) {
-    Write-Host "=== 第 $try/$MaxTry 次 ==="
+    Write-Host "=== 第 $try/$MaxTry 次（委托 watchdog --restart）==="
 
-    # ① 优雅关停
-    try {
-        Invoke-RestMethod -Uri "$base/api/shutdown" -Method Post -TimeoutSec 15 | Out-Null
-        Write-Host "  已请求优雅退出"
-    } catch { Write-Host "  关停请求失败（可能没在跑）: $($_.Exception.Message)" }
+    & $py $watchdog --restart
+    $code = $LASTEXITCODE
 
-    # ② 等旧进程**彻底消失**
-    # ⚠️ **等 90 秒**（原 60）：关停流程要 drain 在途 TQ 调用（最多 30 秒）
-    #    + join 后台线程（最多 25 秒）+ close 线程（最多 40 秒）。
-    #    等不够就**强杀 → TQ mode 槽位永久泄漏**（进程被强杀时 close() 跑不到，
-    #    槽位不归还；漏光 4 个后 TQ 再也起不来 —— 2026-12-09 实测的故障）。
-    if (-not (Wait-NoProc 90)) {
-        Write-Host "  [WARN] 旧进程 90s 内没退出，强制结束"
-        Write-Host "         ⚠️ 强杀会漏一个 TQ 槽位。恢复用:"
-        Write-Host "            python tools/reset_tq_slot.py"
-        Get-DashProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-        Wait-NoProc 15 | Out-Null
-    }
-    Write-Host "  旧进程已退出"
-
-    # ③ 启动
-    Start-Process -FilePath "$dir\start_dashboard.bat" -WorkingDirectory $dir -WindowStyle Hidden | Out-Null
-
-    # ④ 等健康（tdx_health=ok，不是只等端口）
-    $ok = $false
-    for ($i = 0; $i -lt [int]($HealthWaitSec / 3); $i++) {
-        Start-Sleep -Seconds 3
-        if ((Get-Health) -eq "ok") { $ok = $true; break }
-    }
-    if ($ok) {
+    if ($code -eq 0) {
         Write-Host "  [OK] 看板就绪（tdx_health=ok）"
         exit 0
     }
-    Write-Host "  [FAIL] 没就绪"
-    # 失败清理，避免残留实例占端口。
-    # ⚠️ 这里用**优雅退出**而不是强杀 —— 强杀会漏 TQ 槽位。
-    #    实在退不掉才强杀，并提示用 reset_tq_slot.py 恢复。
-    try {
-        Invoke-RestMethod -Uri "$base/api/shutdown" -Method Post -TimeoutSec 15 | Out-Null
-    } catch {}
-    if (-not (Wait-NoProc 90)) {
-        Write-Host "  [WARN] 残留实例强杀（可能漏 TQ 槽位，用 reset_tq_slot.py 恢复）"
-        Get-DashProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-        Wait-NoProc 15 | Out-Null
+
+    if ($code -eq 3) {
+        # 锁被 keepalive 占着（它正在跑一轮自愈，完整恢复实测 ~70s）
+        Write-Host "  [SKIP] keepalive 正在跑，本次未执行 —— 30 秒后重试"
+        Start-Sleep -Seconds 30
+        continue
     }
+
+    Write-Host "  [FAIL] watchdog --restart 退出码 $code"
+    # 失败清理由 watchdog 自己负责（它走优雅退出，不强杀 → 不漏 TQ 槽位）
     Start-Sleep -Seconds 5
 }
 
 Write-Host "[FAIL] 重启 $MaxTry 次都没成功"
-Write-Host "  试试: python tools/reset_tq_slot.py   （重置 TQ 槽位 + 恢复看板）"
+Write-Host "  查 logs\dashboard.stdout.log 与 logs\keepalive.log"
+Write-Host "  TQ 槽位被烧时: python tools/reset_tq_slot.py"
 exit 1
