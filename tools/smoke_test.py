@@ -1366,6 +1366,80 @@ def main() -> int:
     else:
         check("GET /common.css", False, f"status={stc}")
 
+    # ---------- 17. 0AMV 收盘口径（cde 精确收盘）----------
+    #
+    # 2026-12-10 用户报的问题：15:15 推送的活跃市值 +1.18%，指南针收盘是 +1.19%。
+    # 根因两层：
+    #   ① `Temp\Z_SK0AMV__.cde` 的**末点就是精确收盘价**（与 day.vdat 日线收盘
+    #      位位相同），但 cde **只在客户端退出时写入** —— 取数脚本用 `taskkill /F`
+    #      强杀，写不出来 ⇒ cde 一直停在 2026-08-27
+    #   ② 收盘推送只能退到 fde，而指南针**不会自动刷新**已打开视图的分时
+    #      （实测 14:38 打开视图后 fde 冻在 14:37:59）⇒ 推的是 40 分钟前的值
+    print("\n[17] 0AMV 收盘口径（cde 精确收盘）")
+    if oamv_push is not None:
+        try:
+            cde = oamv_push._close_from_cde()
+            check("能读出 0AMV 的 cde（客户端退出时写的完整分时）",
+                  isinstance(cde, dict) and bool(cde.get("value")),
+                  f"{cde}")
+            if cde:
+                check("cde 末点在收盘时刻（>= 14:59，不能是盘中早退的半截数据）",
+                      str(cde.get("last_time_text") or "") >= "14:59:00",
+                      f"末点={cde.get('last_time_text')}")
+                tc = oamv_push.resolve_today_close()
+                check("resolve_today_close 优先用 cde",
+                      isinstance(tc, dict) and tc.get("source") == "cde",
+                      f"source={tc.get('source') if tc else None}")
+                prev = oamv_push.resolve_prev_close()
+                if tc and prev:
+                    chg = oamv_push.compute_change_pct(tc["value"], prev["value"])
+                    check("收盘涨跌幅能算出来", chg is not None,
+                          "{:+.4f}%".format(chg) if chg is not None else "None")
+        except Exception as e:
+            check("0AMV cde 读取检查", False, str(e)[:120])
+    else:
+        check("oamv_push 可导入", False, "模块不可用")
+
+    # 取数脚本必须**优雅退出**（强杀写不出 cde），且收盘推送必须晚于取数结束
+    _c0 = os.path.join("C:\\Users\\openclaw\\Desktop\\win_WorkSpace_ClaudeCode",
+                       "compass_0amv")
+    if oamv_push is not None:
+        _c0 = oamv_push.COMPASS_0AMV_DIR
+    _p_intraday = os.path.join(_c0, "intraday_0amv.py")
+    _p_refresh = os.path.join(_c0, "refresh_0amv.py")
+    if os.path.exists(_p_intraday) and os.path.exists(_p_refresh):
+        try:
+            with open(_p_intraday, encoding="utf-8") as f:
+                _src_i = f.read()
+            with open(_p_refresh, encoding="utf-8") as f:
+                _src_r = f.read()
+            check("intraday_0amv.py 用优雅退出（不是 taskkill 强杀）",
+                  "stop_compass_graceful()" in _src_i
+                  and "R.stop_compass()" not in _src_i,
+                  "")
+            check("refresh_0amv.py 有 stop_compass_graceful",
+                  "def stop_compass_graceful" in _src_r, "")
+            # ⚠️ 点「退出」按钮必须用 PostMessage —— SendMessage 实测卡住 60 秒不退出
+            check("优雅退出用 PostMessage(BM_CLICK)（SendMessage 实测无效）",
+                  "PostMessageW(btn, BM_CLICK_MSG" in _src_r
+                  and "SendMessageW(btn" not in _src_r, "")
+            check("intraday_0amv.py 会强制刷新视图（fde 不会自动更新）",
+                  "_force_refresh_view" in _src_i
+                  and "refresh_interval" in _src_i, "")
+        except Exception as e:
+            check("0AMV 脚本源码检查", False, str(e)[:120])
+    else:
+        check("compass_0amv 脚本存在", False, _c0)
+
+    if oamv_push is not None:
+        try:
+            _cfg = oamv_push._cfg()
+            check("取数结束时间早于收盘推送时间（cde 要来得及写出来）",
+                  _cfg["fetch_end_at"] < _cfg["close_at"],
+                  "fetch_end=%s close=%s" % (_cfg["fetch_end_at"], _cfg["close_at"]))
+        except Exception as e:
+            check("取数/推送时间配置检查", False, str(e)[:120])
+
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
     failed = len(_results) - passed

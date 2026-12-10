@@ -87,7 +87,11 @@ DAILY_CSV = os.path.join(COMPASS_0AMV_DIR, "%s_%s.csv" % (OAMV_CODE, OAMV_CN_NAM
 DEFAULT_FETCH_START_AT = "14:38"
 DEFAULT_INTRADAY_AT = "14:45"
 DEFAULT_CLOSE_AT = "15:15"
-DEFAULT_FETCH_END_AT = "15:20"
+# 取数脚本的结束时间（它退出时会**优雅退出指南针** → 客户端写出 `.cde`，
+# 而 cde 的末点就是当天的精确收盘价）。
+# ⚠️ **必须早于 15:15 的收盘推送** —— 原来定 15:20，导致推送时 cde 还没写出来，
+# 只能退到 fde（止于 14:58:59，差 0.01pp；更糟的是 fde 还冻在 14:37:59）。
+DEFAULT_FETCH_END_AT = "15:08"
 
 
 # ============================================================
@@ -284,16 +288,79 @@ def resolve_prev_close(today_int=None):
     return best
 
 
-def resolve_today_close(today_int=None):
-    """取**今天**的收盘价（日线源）。今天还没数据返回 None。
+def _close_from_cde():
+    """指南针 `.cde` 里的**精确收盘价**（末点 = 15:00:00 那根）。
 
-    与 `resolve_prev_close()` 同源同顺序，区别只在筛选条件：这里要
-    `date == today`，那里要 `date < today`。
+    为什么这个源最准（2026-12-10 实测，是收盘值对不上的根因）：
+      `Temp\\Z_SK0AMV__.cde` 的末点就是**当天真实收盘**，与 day.vdat 的日线收盘
+      **位位相同**：
+        - 2026-08-27：cde 末点 191409.0 == day.vdat 20260827 收盘 191409.0
+        - 2026-12-10：cde 末点(time=150000) 146196.2031 → 涨跌幅 **+1.19%**，
+          与指南针界面显示完全一致
+      而 fde 的分时**只到 14:58:59**（比真实收盘差 0.01pp），且指南针**不会
+      自动刷新已打开视图的分时** —— 实测 14:38 打开视图后 fde 一直冻在
+      14:37:59，直到 42 分钟后的收尾都没动过 ⇒ 收盘推送当时推的是 40 分钟前的值。
+
+    ⚠️ 两个前提：
+      ① cde **只在指南针客户端退出时写入** —— 取数脚本必须**优雅退出**
+         （`refresh_0amv.stop_compass_graceful()`），`taskkill /F` 强杀写不出来。
+         这也是 2026-12-10 之前 cde 一直停在 2026-08-27 的原因。
+      ② 末点时间必须够晚（>= 14:59）—— 客户端若在盘中早退，cde 里的末点
+         是当时的分时值，不是收盘值（而头部日期却是今天，很容易误认）。
+
+    返回 {"value", "date", "source", "last_time_text"} 或 None。
+    """
+    mod = _load_compass_dds()
+    if mod is None:
+        return None
+    try:
+        info = mod.CompassDDS().intraday_cde(OAMV_CODE)
+    except Exception as e:
+        logger.warning("读 0AMV cde 失败: %s", e)
+        return None
+    if not info:
+        return None
+    pts = info.get("points") or []
+    if not pts:
+        return None
+    last = pts[-1]
+    try:
+        value = float(last.get("value"))
+        date = int(info.get("date"))
+        t = int(last.get("t"))
+    except (TypeError, ValueError):
+        return None
+    if not value or not date:
+        return None
+    # 末点必须够晚（>= 14:59），否则是盘中早退留下的半截数据
+    if t < 145900:
+        logger.warning("cde 末点时间过早(%s)，不当作收盘价", last.get("time"))
+        return None
+    return {"value": value, "date": date, "source": "cde",
+            "last_time_text": last.get("time")}
+
+
+def resolve_today_close(today_int=None):
+    """取**今天**的收盘价。取不到返回 None。
+
+    候选源（按准确度排序）：
+      1. **cde** —— 客户端退出时写的完整分时，末点就是精确收盘价
+         （与 day.vdat 日线收盘位位相同；15:15 时 day.vdat 还没有今天那根）
+      2. day.vdat —— 日线里的今天那根
+      3. snapshot —— 每日任务落的日线快照
+      4. csv —— 每日任务导出的 CSV
+
+    与 `resolve_prev_close()` 的区别：这里要 `date == today`，那里要 `date < today`。
 
     ⚠️ 调用方必须自己保证"现在已收盘"（见 `_after_close()`）——
     day.vdat 里的今天那根在**盘中是实时值**，盘中拿它当"收盘价"是错的。
     """
     today_int = int(today_int or _today_int())
+
+    cde = _close_from_cde()
+    if cde and int(cde["date"]) == today_int:
+        return cde
+
     for name, recs in (
         ("day.vdat", _records_from_daily_series()),
         ("snapshot", _records_from_snapshot()),
@@ -459,10 +526,16 @@ def _gather_for_close():
         today = resolve_today_close()
         if today:
             snap = {"last_value": today["value"],
-                    "last_time_text": "收盘",
+                    "last_time_text": today.get("last_time_text") or "收盘",
                     "date": today["date"]}
-            return (True, snap, prev, "",
-                    "指南针 0AMV 日线（%s）" % today["source"])
+            src = today["source"]
+            label = {
+                "cde": "指南针 0AMV cde（客户端退出时写出，末点即精确收盘）",
+                "day.vdat": "指南针 0AMV 日线（day.vdat）",
+                "snapshot": "指南针 0AMV 日线快照",
+                "csv": "指南针 0AMV CSV",
+            }.get(src, src)
+            return (True, snap, prev, "", label)
 
     ok, snap, _prev2, reason = _gather_for_push("close")
     if ok:
