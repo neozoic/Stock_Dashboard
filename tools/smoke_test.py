@@ -1454,6 +1454,61 @@ def main() -> int:
         except Exception as e:
             check("取数/推送时间配置检查", False, str(e)[:120])
 
+    # ---------- 18. 0AMV 每日重测并校准 ----------
+    #
+    # 2026-12-10 用户拍板：不再「一次测量、钉死任务时间」，而是**每天重测并校准**。
+    # 三个脚本的状态机都要配合：
+    #   probe_day_update.py   first_hit 按天记录 + 留历史；只在「今天已测到」时跳过
+    #   adjust_daily_time.py  按当天的测量校准任务时间；**不再**自注销；不再一次性早退
+    #   ensure_probe_daily.py **不再**自注销；每天重新拉起探测
+    print("\n[18] 0AMV 每日重测并校准")
+    _c0b = os.path.join("C:\\Users\\openclaw\\Desktop\\win_WorkSpace_ClaudeCode",
+                        "compass_0amv")
+    if oamv_push is not None:
+        _c0b = oamv_push.COMPASS_0AMV_DIR
+    _f_probe = os.path.join(_c0b, "probe_day_update.py")
+    _f_adjust = os.path.join(_c0b, "adjust_daily_time.py")
+    _f_ensure = os.path.join(_c0b, "ensure_probe_daily.py")
+    if all(os.path.exists(p) for p in (_f_probe, _f_adjust, _f_ensure)):
+        try:
+            def _rd(p):
+                with open(p, encoding="utf-8") as f:
+                    return f.read()
+
+            def _body(src, name):
+                """取某个函数的源码片段（到下一个 def 为止）"""
+                i = src.find("def %s(" % name)
+                if i < 0:
+                    return ""
+                j = src.find("\ndef ", i + 1)
+                return src[i:j] if j > 0 else src[i:]
+            _sp, _sa, _se = _rd(_f_probe), _rd(_f_adjust), _rd(_f_ensure)
+            check("探测按天记录 first_hit（first_hit_date）",
+                  "first_hit_date" in _sp, "")
+            check("探测留历史（看服务端出数时间的漂移）",
+                  "history" in _sp, "")
+            check("探测只在「今天已测到」时跳过（不是只要有 first_hit 就停）",
+                  "first_hit_date\" ) == today" in _sp
+                  or "hit_date == today" in _sp, "")
+            # ⚠️ 判据要看**代码**不是全文 —— 注释里提到 /delete 是正常的
+            check("调时不再一次性早退（去掉「标记存在就跳过」）",
+                  "已调整过" not in _sa
+                  and "applied_first_hit_bj" in _sa, "")
+            check("调时要求「今天的测量」才应用",
+                  "hit_date != today_int" in _sa, "")
+            check("调时不自注销（每天都要校准）",
+                  '"/delete", "/tn", TASK_SELF' not in _sa, "")
+            check("调时有钳位：目标时间已过则改到 now+2 分钟",
+                  "clamped" in _sa, "")
+            check("自愈脚本的 self_check 不自注销（每天重新拉起探测）",
+                  "/delete" not in _body(_se, "self_check"), "")
+            check("自愈脚本按天判断（今天测到就不重跑探测）",
+                  "first_hit_date" in _se, "")
+        except Exception as e:
+            check("0AMV 重测校准源码检查", False, str(e)[:120])
+    else:
+        check("0AMV 重测校准脚本存在", False, _c0b)
+
     # ---------- 汇总 ----------
     passed = sum(1 for _, ok, _ in _results if ok)
     failed = len(_results) - passed
