@@ -98,17 +98,49 @@ def _to_float(x, default=0.0):
     return f
 
 
+_direct_opener = None
+_proxy_opener = None
+
+
+def _opener(direct):
+    """打开器。``direct=True`` ⇒ **强制不走代理**；否则用系统默认（可能带代理）。"""
+    global _direct_opener, _proxy_opener
+    if direct:
+        if _direct_opener is None:
+            _direct_opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({}))
+        return _direct_opener
+    if _proxy_opener is None:
+        _proxy_opener = urllib.request.build_opener()
+    return _proxy_opener
+
+
 def _http_json(url, timeout=HTTP_TIMEOUT):
-    """取 JSON。失败返回 None（**不抛异常** —— 调用方要能串行 failover）。"""
+    """取 JSON。失败返回 None（**不抛异常** —— 调用方要能串行 failover）。
+
+    ⚠️ **直连优先**（2026-12-10 补）：urllib 在 Windows 上**会读注册表的系统代理**
+    （``HKCU\\...\\Internet Settings`` 的 ``ProxyEnable``/``ProxyServer``）。
+    本机当前是 ``ProxyEnable=0``（关着），但 ``ProxyServer=127.0.0.1:7890``
+    还留着 —— 一旦有人打开 Clash，取数就会全走那个代理；
+    代理进程没起来 ⇒ 连接被拒 ⇒ 分分钟数据全断 ⇒ 悄悄回落成
+    2026-04-28 的通达信陈旧数据（看板上还标着「外部 API」，很难排查）。
+    ⇒ 与升级脚本同一条纪律：**显式直连优先**，代理只在直连失败时兜底。
+    """
     if os.environ.get("MINUTE_SOURCE_FORCE_FAIL") == "1":
         return None
     req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                "Accept": "*/*"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            raw = r.read()
-    except Exception as e:
-        logger.warning("外部分钟源请求失败 %s: %s", url.split("?")[0], type(e).__name__)
+    raw = None
+    for direct in (True, False):
+        try:
+            with _opener(direct).open(req, timeout=timeout) as r:
+                raw = r.read()
+            break
+        except Exception as e:
+            logger.warning("外部分钟源请求失败（%s%s）%s: %s",
+                           url.split("?")[0], "，直连" if direct else "，代理",
+                           type(e).__name__, e)
+    if raw is None:
         return None
     try:
         return json.loads(raw.decode("utf-8", "replace"))
