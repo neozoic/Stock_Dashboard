@@ -474,31 +474,31 @@
         itemWidth: 10, itemHeight: 8, itemGap: 10,
         textStyle: { color: COLOR_MUTED, fontSize: 11 }
       },
-      grid: [
+      // ⚠️ 栅格用**像素**排（原来用百分比占满 620px 容器）。K 线主图高度 ×2
+      //   （用户 2026-12-10 要求）后总高会超过原来的 100%，所以改成按像素算，
+      //   容器 `.chart-box` 同步从 620px 加高到 830px；副图高度/间距不变。
+      //   K 线 24..420 / 成交量 451..501 / MACD 532..588 / KDJ 619..675 / 砖型图 706..762
+      //   ⚠️ 这里返回的就是**数组本身**，外面不能再套一层 `[ ]`
+      //   （套了会变成"数组里的数组"，ECharts 报 coordinateSystem of undefined、整张图空白）
+      grid: (function () {
         // right 留够空间：dataZoom 拖到最右(end=100)时最后一根 K 线贴着边缘，
         // 背景色带会被裁掉一半 —— 留 64px 让它完整显示
         // ⚠️ 每个副图的**轴标题**画在自己栅格的**上沿之上**（nameGap:6 + 字高 ≈ 16px）
         //   ⇒ 相邻两格之间必须留 ≥16px，否则标题会压在上一格的坐标轴上
         //   （2026-12-11 加砖型图时踩到：「砖型图」标题压在量轴标签上）
         //   相邻两格之间要留 **≥21px**（下一格的轴标题在自己上沿之上 16px，
-        //   上一格的底部轴标签还往下伸 5px），否则会互相压。
-        // 栅格用**像素**排（原来用百分比占满 620px 容器）。K 线主图高度 ×2
-        // （用户 2026-12-10 要求）后总高会超过原来的 100%，所以改成按像素算，
-        // 容器 `.chart-box` 同步从 620px 加高到 830px；副图高度/间距不变。
-        //   K 线 24..420 / 成交量 451..501 / MACD 532..588 / KDJ 619..675 / 砖型图 706..762
-        (function () {
-          var T0 = 24, K_H = 396, VOL_H = 50, SUB_H = 56, GAP = 31;
-          var y1 = T0 + K_H + GAP, y2 = y1 + VOL_H + GAP,
-              y3 = y2 + SUB_H + GAP, y4 = y3 + SUB_H + GAP;
-          return [
-            { left: 58, right: 64, top: T0, height: K_H },       // K 线
-            { left: 58, right: 64, top: y1, height: VOL_H },     // 成交量
-            { left: 58, right: 64, top: y2, height: SUB_H },     // MACD
-            { left: 58, right: 64, top: y3, height: SUB_H },     // KDJ
-            { left: 58, right: 64, top: y4, height: SUB_H }      // 砖型图
-          ];
-        })()
-      ],
+        //   上一格的底部轴标签还往下伸 5px），否则会互相压。GAP=31 满足。
+        var T0 = 24, K_H = 396, VOL_H = 50, SUB_H = 56, GAP = 31;
+        var y1 = T0 + K_H + GAP, y2 = y1 + VOL_H + GAP,
+            y3 = y2 + SUB_H + GAP, y4 = y3 + SUB_H + GAP;
+        return [
+          { left: 58, right: 64, top: T0, height: K_H },       // K 线
+          { left: 58, right: 64, top: y1, height: VOL_H },     // 成交量
+          { left: 58, right: 64, top: y2, height: SUB_H },     // MACD
+          { left: 58, right: 64, top: y3, height: SUB_H },     // KDJ
+          { left: 58, right: 64, top: y4, height: SUB_H }      // 砖型图
+        ];
+      })(),
       xAxis: [
         { type: "category", data: dates, gridIndex: 0, boundaryGap: true,
           axisLabel: { show: false }, axisLine: { lineStyle: { color: COLOR_AXIS } },
