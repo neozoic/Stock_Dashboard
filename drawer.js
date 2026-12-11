@@ -1052,7 +1052,15 @@
       if (e.key === "Escape") closeDrawer();
     });
     window.addEventListener("resize", function () {
-      if (drChart) drChart.resize({ silent: true });
+      if (!drChart) return;
+      // 窗口高度变了 → 基准高度要**重新量**：先撤掉固定高度回到 flex:1，
+      // 量完再由 drGrids 重新定（否则主图倍数会按旧基准算）
+      var box = document.getElementById("dr-chart");
+      if (box) { box.style.height = ""; box.style.flex = ""; }
+      drBaseH = 0;
+      var drw = document.getElementById("drawer");
+      if (dr.last && drw && drw.classList.contains("open")) renderStockChart(dr.last);
+      else drChart.resize({ silent: true });
     });
 
     // ---- 登记操作条 ----

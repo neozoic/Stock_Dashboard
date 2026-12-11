@@ -47,6 +47,9 @@
   transition: transform .24s cubic-bezier(.4, 0, .2, 1);
   display: flex; flex-direction: column;
   padding: 14px 18px 12px;
+  /* K 线主图高度 ×2 后图表会高过面板（见 drawer.js 的 KLINE_H_SCALE）——
+     面板必须能上下滚，否则底部的备注/登记操作条被挤出屏幕点不到。 */
+  overflow-y: auto;
 }
 .drawer.open .drawer-panel { transform: translateX(0); }
 .drawer-head {
