@@ -1697,7 +1697,10 @@ def main() -> int:
             check("select.html 请求时带 ind=brick",
                   'inds.push("brick")' in _stt, "")
             check("select.html 的栅格是 5 格（多出砖型图）",
-                  "top: \"53%\", height: \"9%\"" in _stt, "")
+                  _stt.count("left: 58, right: 64, top:") == 5, "")
+            check("K 线主图高度 ×2（侧栏 KLINE_H_SCALE + 概览 K_H/容器 830px）",
+                  "KLINE_H_SCALE = 2" in _dt and "var K_H = 396" in _stt
+                  and "height: 830px" in _stt, "")
             check("select.html 的 xAxis/yAxis/grid 都到 4",
                   _stt.count("gridIndex: 4") >= 2, "")
             check("dataZoom 带上第 5 格",
