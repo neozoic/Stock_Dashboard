@@ -319,7 +319,9 @@ def _fetch(kind, path, params, accept=None):
         except (urllib.error.URLError, OSError, ValueError, EmFlowError) as e:
             last = "%s: %s" % (host, type(e).__name__)
             _mark(kind, host, False)
-            logger.warning("东财取数失败 %s %s", kind, last)
+            # 单台主机失败是**常态**（push2 随机断连、push2his 并发下掉线），
+            # 降级链会接着试下一台 —— 只记 debug，全部失败才由上层记 warning。
+            logger.debug("东财取数失败 %s %s", kind, last)
     raise EmFlowError("东方财富接口不可达（%s）" % (last or kind))
 
 
@@ -408,7 +410,7 @@ def _batch(fn, secids):
             try:
                 res[s] = f.result()
             except Exception as e:      # 单只失败可容忍，整体够六成就行
-                logger.warning("批量取数单只失败 %s: %s", s, type(e).__name__)
+                logger.debug("批量取数单只失败 %s: %s", s, type(e).__name__)
                 res[s] = None
     return res
 

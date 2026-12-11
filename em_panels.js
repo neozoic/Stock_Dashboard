@@ -265,7 +265,12 @@
             textStyle: { color: "#e8ecf3", fontSize: 11 },
             axisPointer: { type: "shadow" },
             formatter: function (ps) {
-              var it = items[ps && ps[0] ? ps[0].dataIndex : -1];
+              // 20 条单柱 series：这一格只有一条有值，取有值的那条（没有就退回第一根）
+              var hit = null;
+              (ps || []).forEach(function (p) {
+                if (!hit && p.value !== null && p.value !== undefined) hit = p;
+              });
+              var it = items[(hit || (ps && ps[0]) || {}).dataIndex];
               if (!it) return "";
               var low = it.days < n / 2;
               return esc(it.name) + " " + esc(it.code) +
@@ -286,16 +291,20 @@
             axisLabel: { color: MUTED, fontSize: 9, formatter: function (v) { return v.toFixed(0) + "亿"; } },
             splitLine: { lineStyle: { color: GRID } }
           },
-          series: [{
-            name: "累计主力净流入", type: "bar", barMaxWidth: 14,
-            data: items.map(function (it, i) {
-              return {
-                value: (it.net || 0) / 1e8,
-                // 覆盖不足一半的（如新股只有 1~3 天）画淡：柱高与标签不符时以覆盖天数为准
-                itemStyle: { color: colors[i], opacity: it.days < n / 2 ? 0.5 : 1 }
-              };
-            })
-          }]
+          // 每只股票一条**单柱 series**（只在自己那一格有值）——
+          // 这样图例的色块与柱子同色，点图例能单独关掉某一只。
+          // barGap -100%：20 条 series 叠在同一格上，不会并排把柱子挤窄。
+          series: items.map(function (it, i) {
+            var data = items.map(function (_x, j) {
+              return j === i ? (it.net || 0) / 1e8 : null;
+            });
+            return {
+              name: names[i], type: "bar", barMaxWidth: 14, barGap: "-100%",
+              data: data,
+              // 覆盖不足一半的（如新股只有 1~3 天）画淡：柱高与标签不符时以覆盖天数为准
+              itemStyle: { color: colors[i], opacity: it.days < n / 2 ? 0.5 : 1 }
+            };
+          })
         }, true);
       });
     });
