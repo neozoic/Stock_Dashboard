@@ -80,16 +80,532 @@ def http(url, timeout=20, headers=None, method="GET", data=None):
         return None, f"{type(e).__name__}: {e}".encode(), (time.time() - t0) * 1000, {}
 
 
+def _finish() -> int:
+    """打印汇总并返回退出码（全量跑与 --only-crypto 共用）。"""
+    passed = sum(1 for _, ok, _ in _results if ok)
+    failed = len(_results) - passed
+    print("\n" + "=" * 62)
+    print(f"  结果: {passed} 通过 / {failed} 失败 / 共 {len(_results)}")
+    print("=" * 62)
+    if failed:
+        for name, ok, detail in _results:
+            if not ok:
+                print(f"  FAIL: {name}  {detail}")
+    return 0 if failed == 0 else 1
+
+
+# ============================================================
+# [17] 加密货币（BTCUSDT）—— 2026-12-11 新增
+# ============================================================
+# 实时源：币安行情镜像 data-api.binance.vision（本机直连可用；币安主站 /
+# OKX / Coinbase 在本网络全部超时，新浪/腾讯的 BTC 代码返回空串，
+# akshare 的 crypto_js_spot 是 2023-10-02 的静态快照 —— 都不是实时）。
+#
+# ⚠️ 硬约束同全文：不 import stock_dashboard / tdx_client。
+#    `crypto_source` / `watchlist_store` / `watchlist_search` / `remind_engine`
+#    顶层都不碰通达信，可以直接 import。
+
+def _crypto_wpost(base, path, payload):
+    data = json.dumps(payload).encode()
+    return http(f"{base}{path}", timeout=30, method="POST", data=data,
+                headers={"Content-Type": "application/json"})
+
+
+def crypto_group(base):
+    print("\n[17] 加密货币（BTCUSDT 自选）")
+    if PROJECT_DIR not in sys.path:
+        sys.path.insert(0, PROJECT_DIR)
+
+    # ---------- A. crypto_source 纯逻辑 ----------
+    try:
+        import crypto_source as cs
+        check("crypto_source 可导入（无通达信副作用）", True)
+    except Exception as e:
+        check("crypto_source 可导入（无通达信副作用）", False,
+              f"{type(e).__name__}: {e}")
+        cs = None
+
+    if cs is not None:
+        check("is_crypto 只认 BTCUSDT",
+              bool(cs.is_crypto("BTCUSDT")) and bool(cs.is_crypto("btcusdt"))
+              and not cs.is_crypto("ETHUSDT") and not cs.is_crypto("600519.SH")
+              and not cs.is_crypto("00700.HK") and not cs.is_crypto("005561.OT")
+              and not cs.is_crypto(""), "")
+        try:
+            check("name_of(BTCUSDT) = 比特币",
+                  cs.name_of("BTCUSDT") == "比特币", cs.name_of("BTCUSDT"))
+        except Exception as e:
+            check("name_of(BTCUSDT) = 比特币", False, f"{type(e).__name__}: {e}")
+
+        # 真实响应样本（2026-12-11 17:24 UTC 录的）
+        _tk = {"symbol": "BTCUSDT", "priceChange": "-963.75000000",
+               "priceChangePercent": "-2.036", "prevClosePrice": "47677.86000000",
+               "lastPrice": "46714.11000000", "openPrice": "47677.86000000",
+               "highPrice": "47730.80000000", "lowPrice": "45649.23000000",
+               "volume": "29875.68", "quoteVolume": "1400073959.87",
+               "openTime": 1794422400000, "closeTime": 1794509078007}
+        try:
+            q = cs.parse_ticker(_tk)
+            check("parse_ticker 解析现价/昨收/涨跌幅",
+                  q["price"] == 46714.11 and q["pre_close"] == 47677.86
+                  and abs(q["change_pct"] + 2.036) < 1e-9, str(q))
+        except Exception as e:
+            check("parse_ticker 解析现价/昨收/涨跌幅", False,
+                  f"{type(e).__name__}: {e}")
+        try:
+            check("parse_ticker 遇到坏数据返回 None（不当 0）",
+                  cs.parse_ticker({"symbol": "BTCUSDT"}) is None
+                  and cs.parse_ticker(None) is None, "")
+        except Exception as e:
+            check("parse_ticker 遇到坏数据返回 None（不当 0）", False,
+                  f"{type(e).__name__}: {e}")
+
+        _kl = [
+            [1794182400000, "47328.09000000", "51100.24000000", "46830.64000000",
+             "50433.05000000", "41122.07147000", 1794268799999, "2018000000.00",
+             1234567, "20000.0", "1000.0", "0"],
+            [1794268800000, "50431.94000000", "50434.99000000", "46693.00000000",
+             "46920.25000000", "32143.04305000", 1794355199999, "1500000000.00",
+             1000000, "18000.0", "900.0", "0"],
+            [1794355200000, "46921.02000000", "47441.16000000", "45649.23000000",
+             "46714.21000000", "22708.73565000", 1794441599999, "1000000000.00",
+             900000, "15000.0", "700.0", "0"],
+        ]
+        try:
+            bars = cs.parse_klines(_kl)
+            check("parse_klines → 升序 bars，日期是 UTC 日期",
+                  [b["date"] for b in bars]
+                  == ["2026-12-09", "2026-12-10", "2026-12-11"],
+                  str([b.get("date") for b in bars]))
+            check("parse_klines 的 OHLCV 是数字",
+                  bars[0]["open"] == 47328.09 and bars[0]["high"] == 51100.24
+                  and bars[0]["low"] == 46830.64 and bars[0]["close"] == 50433.05
+                  and abs(bars[0]["volume"] - 41122.07147) < 1e-6, str(bars[0]))
+            check("parse_klines with_time=True 带时分（分时用）",
+                  cs.parse_klines(_kl[:1], with_time=True)[0]["date"]
+                  == "2026-12-09 00:00", "")
+            check("parse_klines 对空/坏输入返回空列表",
+                  cs.parse_klines(None) == [] and cs.parse_klines([]) == [], "")
+        except Exception as e:
+            check("parse_klines 解析", False, f"{type(e).__name__}: {e}")
+
+        # ---------- B. crypto_source 实时源 ----------
+        try:
+            q = cs.quote("BTCUSDT")
+            check("实时现价可用（price / pre_close / change_pct 都是数字）",
+                  q is not None and q["price"] > 0 and q["pre_close"] > 0
+                  and isinstance(q["change_pct"], float), str(q))
+        except Exception as e:
+            check("实时现价可用（price / pre_close / change_pct 都是数字）", False,
+                  f"{type(e).__name__}: {e}")
+        try:
+            d = cs.daily_bars("BTCUSDT", 30)
+            _ok = (len(d) == 30 and all(d[i]["date"] < d[i + 1]["date"]
+                                        for i in range(len(d) - 1))
+                   and all(b["low"] <= b["open"] <= b["high"]
+                           and b["low"] <= b["close"] <= b["high"] for b in d))
+            check("日线 30 根升序且 low ≤ open/close ≤ high", _ok,
+                  f"{len(d)} 根，末根 {d[-1]['date'] if d else '-'}")
+            from datetime import datetime, timezone
+            _utc_today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            check("日线末根是今天（UTC，7×24 没有休市）",
+                  bool(d) and d[-1]["date"] == _utc_today,
+                  f"末根={d[-1]['date'] if d else '-'} UTC今天={_utc_today}")
+        except Exception as e:
+            check("日线 30 根升序且 low ≤ open/close ≤ high", False,
+                  f"{type(e).__name__}: {e}")
+        try:
+            w = cs.weekly_bars("BTCUSDT", 10)
+            from datetime import date as _date
+            _gaps = [(_date(*map(int, w[i]["date"].split("-"))) -
+                      _date(*map(int, w[i - 1]["date"].split("-")))).days
+                     for i in range(1, len(w))]
+            check("周线 10 根、相邻间隔 7 天（币安原生 1w）",
+                  len(w) == 10 and all(g == 7 for g in _gaps), f"间隔={_gaps}")
+        except Exception as e:
+            check("周线 10 根、相邻间隔 7 天（币安原生 1w）", False,
+                  f"{type(e).__name__}: {e}")
+        try:
+            m = cs.monthly_bars("BTCUSDT", 6)
+            check("月线 6 根", len(m) == 6 and m[0]["date"] < m[-1]["date"],
+                  f"{len(m)} 根")
+        except Exception as e:
+            check("月线 6 根", False, f"{type(e).__name__}: {e}")
+        try:
+            mn = cs.minute_bars("BTCUSDT", 120)
+            check("分时 120 根、日期带时分",
+                  len(mn) == 120 and len(mn[-1]["date"]) == 16, str(mn[-1]["date"]))
+        except Exception as e:
+            check("分时 120 根、日期带时分", False, f"{type(e).__name__}: {e}")
+        try:
+            check("不支持的币种返回空/None（只做 BTC）",
+                  cs.quote("ETHUSDT") is None and cs.daily_bars("ETHUSDT", 5) == [],
+                  "")
+        except Exception as e:
+            check("不支持的币种返回空/None（只做 BTC）", False,
+                  f"{type(e).__name__}: {e}")
+
+    # ---------- C. watchlist_store ----------
+    try:
+        import watchlist_store as ws
+        check("watchlist_store 可导入", True)
+    except Exception as e:
+        check("watchlist_store 可导入", False, f"{type(e).__name__}: {e}")
+        ws = None
+
+    if ws is not None:
+        try:
+            check("validate_code 接受 BTCUSDT（去空格 + 大写归一）",
+                  ws.validate_code(" btcusdt ") == "BTCUSDT",
+                  ws.validate_code(" btcusdt "))
+        except Exception as e:
+            check("validate_code 接受 BTCUSDT（去空格 + 大写归一）", False,
+                  f"{type(e).__name__}: {e}")
+        _bad = None
+        try:
+            ws.validate_code("ETHUSDT")
+        except ws.WatchlistError as e:
+            _bad = e.error
+        check("validate_code 拒绝 ETHUSDT（只支持 BTC）", _bad == "invalid_code",
+              str(_bad))
+        try:
+            check("guess_kind(BTCUSDT) = crypto",
+                  ws.guess_kind("BTCUSDT") == "crypto", ws.guess_kind("BTCUSDT"))
+        except Exception as e:
+            check("guess_kind(BTCUSDT) = crypto", False, f"{type(e).__name__}: {e}")
+
+        def _err(fn, *a, **kw):
+            """跑一个应当抛 WatchlistError 的调用，返回 error slug。
+
+            其它异常（函数签名还没加参数等）也吞掉并返回类型名 ——
+            让断言**失败**而不是把整组测试撞崩。
+            """
+            try:
+                fn(*a, **kw)
+            except ws.WatchlistError as e:
+                return e.error
+            except Exception as e:
+                return type(e).__name__
+            return None
+
+        check("股票 qty=1.5 仍是 invalid_qty（不放宽）",
+              _err(ws.validate_op, "2026-12-01", "buy", 1.5, 10.0) == "invalid_qty")
+        try:
+            _d, _s, _q, _p, _n = ws.validate_op("2026-12-01", "buy", 0.05, 40000.0,
+                                                fractional=True)
+            check("加密货币 qty=0.05 通过（fractional=True）",
+                  _q == 0.05 and _p == 40000.0, f"qty={_q} price={_p}")
+        except Exception as e:
+            check("加密货币 qty=0.05 通过（fractional=True）", False,
+                  f"{type(e).__name__}: {e}")
+        check("加密货币 qty 超过 8 位小数 -> invalid_qty",
+              _err(ws.validate_op, "2026-12-01", "buy", 0.123456789, 1.0,
+                   fractional=True) == "invalid_qty")
+        check("加密货币 qty=0 / 负数 / 布尔 -> invalid_qty",
+              _err(ws.validate_op, "2026-12-01", "buy", 0, 1.0, fractional=True)
+              == "invalid_qty"
+              and _err(ws.validate_op, "2026-12-01", "buy", -0.5, 1.0,
+                       fractional=True) == "invalid_qty"
+              and _err(ws.validate_op, "2026-12-01", "buy", True, 1.0,
+                       fractional=True) == "invalid_qty")
+        try:
+            _qty, _cost = ws.recompute([
+                {"date": "2026-12-01", "seq": 1, "created_at": "", "side": "buy",
+                 "qty": 0.5, "price": 40000.0},
+                {"date": "2026-12-02", "seq": 2, "created_at": "", "side": "buy",
+                 "qty": 0.25, "price": 44000.0},
+                {"date": "2026-12-03", "seq": 3, "created_at": "", "side": "sell",
+                 "qty": 0.1, "price": 50000.0},
+            ])
+            check("recompute 支持小数数量（0.5+0.25-0.1=0.65，卖出不改成本价）",
+                  abs(_qty - 0.65) < 1e-9 and _cost == 41333.3333,
+                  f"qty={_qty} cost={_cost}")
+        except Exception as e:
+            check("recompute 支持小数数量（0.5+0.25-0.1=0.65，卖出不改成本价）",
+                  False, f"{type(e).__name__}: {e}")
+        try:
+            check("make_op 对 BTCUSDT 保留小数数量",
+                  ws.make_op("BTCUSDT", "2026-12-01", "buy", 0.05, 40000.0)["qty"]
+                  == 0.05, "")
+            check("make_op 对股票仍取整",
+                  ws.make_op("600519.SH", "2026-12-01", "buy", 100, 10.0)["qty"]
+                  == 100, "")
+        except Exception as e:
+            check("make_op 按代码决定是否小数", False, f"{type(e).__name__}: {e}")
+
+    # ---------- D. remind_engine 纯逻辑 ----------
+    try:
+        import remind_engine as re_
+        from datetime import time as _t, datetime as _dt
+        check("remind_engine 可导入", True)
+    except Exception as e:
+        check("remind_engine 可导入", False, f"{type(e).__name__}: {e}")
+        re_ = None
+
+    if re_ is not None:
+        try:
+            check("_is_crypto 只认 BTCUSDT",
+                  bool(re_._is_crypto("BTCUSDT"))
+                  and not re_._is_crypto("600519.SH")
+                  and not re_._is_crypto("ETHUSDT"), "")
+            check("夜间静默窗口 = 北京时间 23:00–08:00",
+                  bool(re_._in_quiet_hours(_t(23, 0)))
+                  and bool(re_._in_quiet_hours(_t(2, 30)))
+                  and bool(re_._in_quiet_hours(_t(7, 59)))
+                  and not re_._in_quiet_hours(_t(8, 0))
+                  and not re_._in_quiet_hours(_t(22, 59))
+                  and not re_._in_quiet_hours(_t(12, 0)), "")
+            _night, _noon = _dt(2026, 12, 12, 3, 0), _dt(2026, 12, 12, 12, 0)
+            check("静默时段：加密货币不推飞书，股票照常推；白天都推",
+                  re_._should_push_feishu("BTCUSDT", _night) is False
+                  and re_._should_push_feishu("600519.SH", _night) is True
+                  and re_._should_push_feishu("BTCUSDT", _noon) is True, "")
+            # 2026-12-12 是周六：股票不跑，加密货币照跑
+            check("7×24：周六凌晨 3 点股票不跑、加密货币照跑",
+                  re_._should_run(_night, has_fund=False, has_crypto=False) is False
+                  and re_._should_run(_night, has_fund=False, has_crypto=True) is True,
+                  "")
+            import remind_calc as _rc
+            _all = list(_rc.REMIND_TYPE_IDS)
+            _sup = re_._supported_types("BTCUSDT", _all)
+            check("加密货币支持六类提醒、排除 S1（通达信公式拿不到）",
+                  set(_sup) == set(_all) - {"s1"}, str(_sup))
+            check("股票的提醒类型不受影响",
+                  re_._supported_types("600519.SH", _all) == _all, "")
+
+            _day = [{"date": "2026-12-09", "close": 100.0},
+                    {"date": "2026-12-10", "close": 110.0},
+                    {"date": "2026-12-11", "close": 121.0}]
+            _ok, _detail = re_._det_gain_sum({"day": _day, "price": 999.0,
+                                              "live_bar": True})
+            check("加密货币涨幅按 UTC 日线算（不按北京日期补实时根）",
+                  _ok is True and _detail == "今日 +10.00% / 昨日 +10.00%",
+                  f"{_ok} {_detail}")
+            _ok2, _detail2 = re_._det_gain_sum({"day": _day, "price": 999.0})
+            check("不带 live_bar 时仍按北京日期补根（股票行为不变）",
+                  _detail2 != _detail, f"{_detail2}")
+        except Exception as e:
+            check("remind_engine 加密货币逻辑", False, f"{type(e).__name__}: {e}")
+
+        try:
+            ctx = re_._fetch_crypto("BTCUSDT")
+            check("_fetch_crypto 返回 quote/day/week/brick_o3/live_bar",
+                  ctx["live_bar"] is True
+                  and ctx["quote"]["price"] > 0
+                  and len(ctx["day"]) >= 30 and len(ctx["week"]) >= 30
+                  and len(ctx["brick_o3"]) == re_.CUSTOM_IND_COUNT
+                  and all(v in (0, 1, None) for v in ctx["brick_o3"])
+                  and "s1_o3" not in ctx,
+                  f"day={len(ctx['day'])} week={len(ctx['week'])} "
+                  f"brick={len(ctx['brick_o3'])}")
+        except Exception as e:
+            check("_fetch_crypto 返回 quote/day/week/brick_o3/live_bar", False,
+                  f"{type(e).__name__}: {e}")
+
+    # ---------- E. watchlist_search ----------
+    try:
+        import watchlist_search as wsr
+        check("watchlist_search 可导入", True)
+    except Exception as e:
+        check("watchlist_search 可导入", False, f"{type(e).__name__}: {e}")
+        wsr = None
+
+    if wsr is not None:
+        try:
+            _it, _hk, _fd = wsr.search("BTC")
+            check("搜索 BTC → BTCUSDT 排第一、kind=crypto",
+                  bool(_it) and _it[0]["code"] == "BTCUSDT"
+                  and _it[0]["kind"] == "crypto" and _it[0]["name"] == "比特币",
+                  str(_it[:2]))
+            _it2, _, _ = wsr.search("比特币")
+            check("搜索「比特币」命中 BTCUSDT",
+                  any(x["code"] == "BTCUSDT" for x in _it2), str(_it2[:2]))
+            _it3, _, _ = wsr.search("btcusdt")
+            check("搜索 btcusdt（小写全称）命中 BTCUSDT",
+                  any(x["code"] == "BTCUSDT" for x in _it3), str(_it3[:2]))
+        except Exception as e:
+            check("watchlist_search 搜索加密货币", False, f"{type(e).__name__}: {e}")
+        try:
+            _q = wsr.quotes(["BTCUSDT"])
+            check("quotes(BTCUSDT) 有现价与昨收",
+                  _q["BTCUSDT"]["price"] > 0 and _q["BTCUSDT"]["pre_close"] > 0,
+                  str(_q))
+        except Exception as e:
+            check("quotes(BTCUSDT) 有现价与昨收", False, f"{type(e).__name__}: {e}")
+        # ⚠️ 加密货币绝不能落到 A 股兜底链路 —— 那会 import tdx_client、
+        #    init+close 一个通达信 TQ 槽位（烧光就起不来）。
+        check("取加密货币现价不碰通达信（不占 TQ 槽位）",
+              "tdx_client" not in sys.modules, "tdx_client 被 import 了")
+        try:
+            _d = wsr.daily_bars("BTCUSDT", 20)
+            _w = wsr.weekly_bars("BTCUSDT", 20)
+            check("daily_bars / weekly_bars 走币安",
+                  len(_d) == 20 and len(_w) == 20
+                  and _d[-1]["date"] > _d[0]["date"], f"{len(_d)}/{len(_w)}")
+        except Exception as e:
+            check("daily_bars / weekly_bars 走币安", False, f"{type(e).__name__}: {e}")
+
+    # ---------- F. HTTP 端到端（需要看板重启到含新代码的版本）----------
+    wl_path = os.path.join(PROJECT_DIR, "logs", "watchlist.json")
+    wl_existed = os.path.exists(wl_path)
+    wl_bak = None
+    if wl_existed:
+        wl_bak = os.path.join(tempfile.gettempdir(), "_wl_smoke_bak_crypto.json")
+        shutil.copy2(wl_path, wl_bak)
+    try:
+        for _qstr, _label in (("BTCUSDT", "BTCUSDT"), ("BTC", "BTC"),
+                              ("比特币", "比特币")):
+            st, b, _m, _h = http(f"{base}/api/watchlist/search?q=" + quote(_qstr),
+                                 timeout=40)
+            _codes = [x.get("code") for x in
+                      (json.loads(b.decode("utf-8", "replace")).get("items") or [])
+                      ] if st == 200 else []
+            check(f"HTTP 搜索 {_label} 命中 BTCUSDT", "BTCUSDT" in _codes,
+                  f"status={st} {str(_codes[:3])}")
+
+        s, b, _m, _h = _crypto_wpost(base, "/api/watchlist/add",
+                                     {"code": "ETHUSDT", "name": "以太坊"})
+        check("add ETHUSDT -> 400 invalid_code",
+              s == 400 and json.loads(b.decode()).get("error") == "invalid_code",
+              f"status={s}")
+        s, b, _m, _h = _crypto_wpost(base, "/api/watchlist/add",
+                                     {"code": "BTCUSDT", "name": "比特币"})
+        _item = json.loads(b.decode()).get("item", {}) if s == 200 else {}
+        check("add BTCUSDT -> 200 且 kind=crypto",
+              s == 200 and _item.get("kind") == "crypto", f"status={s}")
+
+        s, b, _m, _h = _crypto_wpost(base, "/api/watchlist/ops",
+                                     {"code": "BTCUSDT", "date": "2026-12-01",
+                                      "side": "buy", "qty": 0.5, "price": 40000.0})
+        _it = json.loads(b.decode()).get("item", {}) if s == 200 else {}
+        check("买 0.5@40000 -> qty=0.5 cost=40000",
+              _it.get("qty") == 0.5 and _it.get("cost") == 40000.0,
+              f"status={s} qty={_it.get('qty')} cost={_it.get('cost')}")
+        s, b, _m, _h = _crypto_wpost(base, "/api/watchlist/ops",
+                                     {"code": "BTCUSDT", "date": "2026-12-02",
+                                      "side": "sell", "qty": 0.2, "price": 50000.0})
+        _it = json.loads(b.decode()).get("item", {}) if s == 200 else {}
+        check("卖 0.2 -> qty=0.3 且成本价仍 40000",
+              abs((_it.get("qty") or 0) - 0.3) < 1e-9 and _it.get("cost") == 40000.0,
+              f"status={s} qty={_it.get('qty')} cost={_it.get('cost')}")
+        s, b, _m, _h = _crypto_wpost(base, "/api/watchlist/ops",
+                                     {"code": "BTCUSDT", "date": "2026-12-03",
+                                      "side": "sell", "qty": 0.5, "price": 50000.0})
+        check("卖超过持仓 -> 400 insufficient_position",
+              s == 400 and json.loads(b.decode()).get("error")
+              == "insufficient_position", f"status={s}")
+        s, b, _m, _h = _crypto_wpost(base, "/api/watchlist/ops",
+                                     {"code": "BTCUSDT", "date": "2026-12-03",
+                                      "side": "buy", "qty": 0.123456789,
+                                      "price": 50000.0})
+        check("qty 超过 8 位小数 -> 400 invalid_qty",
+              s == 400 and json.loads(b.decode()).get("error") == "invalid_qty",
+              f"status={s}")
+
+        st, b, _m, _h = http(f"{base}/api/watchlist")
+        _btc = [x for x in (json.loads(b.decode("utf-8", "replace")).get("items") or [])
+                if x.get("code") == "BTCUSDT"] if st == 200 else []
+        _x = _btc[0] if _btc else {}
+        check("清单里 BTCUSDT 有现价/涨幅，且 change_delayed=False",
+              bool(_x) and (_x.get("price") or 0) > 0
+              and _x.get("change_pct") is not None
+              and _x.get("change_delayed") is False
+              and _x.get("kind") == "crypto" and _x.get("price_stale") is False,
+              f"price={_x.get('price')} chg={_x.get('change_pct')} "
+              f"delayed={_x.get('change_delayed')}")
+
+        st, b, _m, _h = http(f"{base}/api/stock/chart?code=BTCUSDT&period=day",
+                             timeout=40)
+        _d = json.loads(b.decode("utf-8", "replace")) if st == 200 else {}
+        _bars = _d.get("bars") or []
+        check("日K source=binance 且有数据",
+              st == 200 and _d.get("source") == "binance" and len(_bars) > 0
+              and _d.get("name") == "比特币",
+              f"status={st} source={_d.get('source')} count={_d.get('count')}")
+        st, b, _m, _h = http(f"{base}/api/stock/chart?code=BTCUSDT&period=week",
+                             timeout=40)
+        _w = json.loads(b.decode("utf-8", "replace")) if st == 200 else {}
+        check("周K source=binance 且有数据",
+              st == 200 and _w.get("source") == "binance"
+              and len(_w.get("bars") or []) > 0, f"status={st}")
+        st, b, _m, _h = http(f"{base}/api/stock/chart?code=BTCUSDT&period=month",
+                             timeout=40)
+        _mo = json.loads(b.decode("utf-8", "replace")) if st == 200 else {}
+        check("月K source=binance 且有数据",
+              st == 200 and _mo.get("source") == "binance"
+              and len(_mo.get("bars") or []) > 0, f"status={st}")
+        st, b, _m, _h = http(f"{base}/api/stock/chart?code=BTCUSDT&period=minute",
+                             timeout=40)
+        _mi = json.loads(b.decode("utf-8", "replace")) if st == 200 else {}
+        check("分时 source=binance 且有数据",
+              st == 200 and _mi.get("source") == "binance"
+              and len(_mi.get("bars") or []) > 0, f"status={st}")
+
+        st, b, _m, _h = http(
+            f"{base}/api/stock/chart?code=BTCUSDT&period=day&ind=zhixing,brick,macd",
+            timeout=60)
+        _i = json.loads(b.decode("utf-8", "replace")) if st == 200 else {}
+        _ind = _i.get("indicator") or {}
+        _lines = _ind.get("lines") or []
+        _nb = len(_i.get("bars") or [])
+        check("知行趋势线走本地算且满值",
+              _ind.get("source") == "local"
+              and [l.get("name") for l in _lines]
+              == ["知行短期趋势线", "知行多空线"]
+              and _nb > 0
+              and all(sum(1 for v in (l.get("values") or []) if v is not None) == _nb
+                      for l in _lines),
+              f"status={st} source={_ind.get('source')} bars={_nb}")
+        check("砖型图有 payload（本地算）",
+              bool(_i.get("brick")) and (_i.get("brick") or {}).get("source")
+              == "local", f"brick={bool(_i.get('brick'))}")
+        check("MACD 不走通达信（payload 为 None，前端回落本地算）",
+              _i.get("macd") is None, str(_i.get("macd"))[:80])
+
+        s, b, _m, _h = _crypto_wpost(base, "/api/watchlist/remind",
+                                     {"code": "BTCUSDT",
+                                      "remind": ["gain_sum", "kdj_j", "loss_to_profit",
+                                                 "profit_to_loss", "brick_g2r",
+                                                 "brick_r2g"]})
+        _it = json.loads(b.decode()).get("item", {}) if s == 200 else {}
+        check("set_remind 六类提醒 -> 200",
+              s == 200 and len(_it.get("remind") or []) == 6, f"status={s}")
+
+        _crypto_wpost(base, "/api/watchlist/remove", {"code": "BTCUSDT"})
+
+        # ---- 前端（静态检查，与既有断言同一手法）----
+        st, b, _m, _h = http(f"{base}/watch")
+        _wh = b.decode("utf-8", "replace") if st == 200 else ""
+        check("watch.html 有加密货币徽章与标签",
+              "is-crypto" in _wh and "crypto" in _wh and "加密货币" in _wh, "")
+        st, b, _m, _h = http(f"{base}/drawer.js")
+        _dt = b.decode("utf-8", "replace") if st == 200 else ""
+        check("drawer.js 认识 BTCUSDT 与 binance 数据源",
+              "BTCUSDT" in _dt and "binance" in _dt, f"status={st}")
+    finally:
+        if wl_existed and wl_bak and os.path.exists(wl_bak):
+            shutil.copy2(wl_bak, wl_path)
+            os.remove(wl_bak)
+        elif not wl_existed and os.path.exists(wl_path):
+            os.remove(wl_path)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=int(os.environ.get("DASHBOARD_PORT", "8765")))
     ap.add_argument("--url", default=None)
+    ap.add_argument("--only-crypto", action="store_true",
+                    help="只跑 [17] 加密货币组（开发时快速迭代用）")
     args = ap.parse_args()
     base = (args.url or f"http://127.0.0.1:{args.port}").rstrip("/")
 
     print("=" * 62)
     print(f"  Stock_Dashboard 冒烟测试   target = {base}")
     print("=" * 62)
+
+    if args.only_crypto:
+        crypto_group(base)
+        return _finish()
 
     # ---------- 1. 存活与健康 ----------
     print("\n[1] 服务存活与健康")
@@ -1174,9 +1690,10 @@ def main() -> int:
                 #   A股/ETF/港股 → 与 market_opened 相反（没开盘就是上一交易日的）
                 #   场外基金     → 按**净值日期**判断（净值收盘后才公布，
                 #                  盘中/次日开盘前都还是上一交易日的）
+                #   加密货币     → 恒为 False（7×24，没有"未开盘"这回事）
                 _nonfund = [x for x in items
                             if x.get("change_pct") is not None
-                            and x.get("kind") != "fund"]
+                            and x.get("kind") not in ("fund", "crypto")]
                 check("change_delayed 与 market_opened 相反（A股/ETF/港股）",
                       all((x.get("change_delayed") is False) == bool(d.get("market_opened"))
                           for x in _nonfund),
@@ -1699,7 +2216,7 @@ def main() -> int:
             check("select.html 的栅格是 5 格（多出砖型图）",
                   _stt.count("left: 58, right: 64, top:") == 5, "")
             check("K 线主图高度 ×2（侧栏 KLINE_H_SCALE + 概览 K_H/容器 830px）",
-                  "KLINE_H_SCALE = 2" in _dt and "var K_H = 396" in _stt
+                  "KLINE_H_SCALE = 2" in _dt and "K_H = 396" in _stt
                   and "height: 830px" in _stt, "")
             check("select.html 的 xAxis/yAxis/grid 都到 4",
                   _stt.count("gridIndex: 4") >= 2, "")
@@ -1712,17 +2229,11 @@ def main() -> int:
     else:
         check("知砖型图相关文件存在", False, "")
 
+    # ---------- 17. 加密货币（BTCUSDT） ----------
+    crypto_group(base)
+
     # ---------- 汇总 ----------
-    passed = sum(1 for _, ok, _ in _results if ok)
-    failed = len(_results) - passed
-    print("\n" + "=" * 62)
-    print(f"  结果: {passed} 通过 / {failed} 失败 / 共 {len(_results)}")
-    print("=" * 62)
-    if failed:
-        for name, ok, detail in _results:
-            if not ok:
-                print(f"  FAIL: {name}  {detail}")
-    return 0 if failed == 0 else 1
+    return _finish()
 
 
 if __name__ == "__main__":

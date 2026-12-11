@@ -17,8 +17,12 @@
 | 场内 ETF | `ak.fund_etf_category_sina('ETF基金')` | 1746 | 5.9s | 6h 内存 |
 | **场外基金** | `ak.fund_name_em()` | 30725→7921 | **12.4s** | **24h 磁盘 + 后台预热** |
 | 港股 | `ak.stock_hk_spot()` | 2807 | **49s** | **24h 磁盘 + 后台预热** |
+| 加密货币 | `crypto_source`（币安镜像） | 1（BTCUSDT） | 0.5s | 10s 现价 / 60s K 线 |
 
 ⚠️ 东财 `fund_etf_spot_em()` 在本机**连不上**（ConnectionError），别用。
+⚠️ 加密货币**绝不能落到 A 股兜底链路** —— 那会 `import tdx_client`、
+   init+close 一个通达信 TQ 槽位。`quotes()` / `daily_bars()` / `weekly_bars()`
+   都要先按 `_is_crypto()` 分流。
 """
 
 import json
@@ -27,6 +31,9 @@ import os
 import re
 import threading
 import time
+
+# 只用标准库、不碰通达信（import 无副作用）
+import crypto_source
 
 logger = logging.getLogger("watchlist_search")
 
@@ -394,8 +401,11 @@ def search(q, limit=20):
     hits_code, hits_name = [], []
     hits_fuzzy = []               # bigram 模糊命中（第二轮才启用）
 
-    pool = [{"code": it.get("Code"), "name": it.get("Name") or "", "kind": "stock"}
-            for it in _a_share_list() if it.get("Code")]
+    # 加密货币：固定条目（只有 BTCUSDT），排在最前 —— 搜 "BTC" 时它必须是第一个
+    pool = [{"code": c, "name": crypto_source.name_of(c), "kind": "crypto"}
+            for c in crypto_source.SUPPORTED]
+    pool += [{"code": it.get("Code"), "name": it.get("Name") or "", "kind": "stock"}
+             for it in _a_share_list() if it.get("Code")]
     pool += _etf_list()
     fund_items, fund_ready = fund_list()
     pool += fund_items
@@ -517,7 +527,10 @@ def daily_bars(code, count=120):
         hit = _BARS_CACHE.get(cache_key)
         if hit and now - hit["ts"] < _BARS_TTL:
             return hit["bars"]
-    if _is_fund(c):
+    if _is_crypto(c):
+        # 加密货币：币安 UTC 日线（7×24，末根永远是今天）
+        bars = crypto_source.daily_bars(c, count)
+    elif _is_fund(c):
         bars = _ak_fund_nav_bars(c, count)
     else:
         if c.endswith(".HK"):
@@ -611,7 +624,14 @@ def _ak_fund_nav_bars(code, count):
 
 
 def weekly_bars(code, count=120):
-    """周线（由日线聚合）。返回 bars 列表。"""
+    """周线（由日线聚合）。返回 bars 列表。
+
+    ⚠️ 加密货币走**币安原生 `1w`**（周一 00:00 UTC 切周），不由日线聚合 ——
+    币安日线单次最多 1000 根（约 2.7 年），聚不出 120 周。
+    """
+    c = (code or "").strip().upper()
+    if _is_crypto(c):
+        return crypto_source.weekly_bars(c, count)
     days = daily_bars(code, max(count * 6, 200))
     if not days:
         return []
@@ -902,7 +922,12 @@ def quotes(codes):
         return out
     fund_codes = [c for c in codes if _is_fund(c)]
     hk_codes = [c for c in codes if c.upper().endswith(".HK")]
-    a_codes = [c for c in codes if c not in hk_codes and c not in fund_codes]
+    crypto_codes = [c for c in codes if _is_crypto(c)]
+    # ⚠️ 加密货币必须在这里就被分流出去 —— 落到 a_codes 会走腾讯/新浪
+    #    （都不认这个代码）→ 通达信快照兜底 → **import tdx_client 烧 TQ 槽位**。
+    a_codes = [c for c in codes
+               if c not in hk_codes and c not in fund_codes
+               and c not in crypto_codes]
 
     # ⚠️ **多路必须并行** —— 串行时总耗时 = 各路之和。
     #    实测（2026-12-07）：新浪港股接口偶尔 RemoteDisconnected，
@@ -999,8 +1024,23 @@ def quotes(codes):
             logger.warning("场外基金行情失败: %s", type(e).__name__)
             return {}
 
-    with ThreadPoolExecutor(max_workers=2) as ex:
-        futs = [ex.submit(_market_quotes), ex.submit(_f_quotes)]
+    def _c_quotes():
+        """加密货币现价（币安镜像，不占 TQ）。`pre_close` = 上一根 UTC 日线收盘。"""
+        if not crypto_codes:
+            return {}
+        res = {}
+        try:
+            for c in crypto_codes:
+                q = crypto_source.quote(c)
+                if q:
+                    res[c] = {"price": q["price"], "pre_close": q["pre_close"]}
+        except Exception as e:
+            logger.warning("加密货币行情失败: %s", type(e).__name__)
+        return res
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        futs = [ex.submit(_market_quotes), ex.submit(_f_quotes),
+                ex.submit(_c_quotes)]
         for fut in futs:
             try:
                 for c, v in fut.result().items():
@@ -1022,6 +1062,11 @@ def _is_fund(code):
     if c.endswith(".OT"):
         c = c[:-3]
     return len(c) == 6 and c.isdigit()
+
+
+def _is_crypto(code):
+    """是不是加密货币（目前只有 `BTCUSDT`）。"""
+    return crypto_source.is_crypto(code)
 
 
 def _fund_bare(code):

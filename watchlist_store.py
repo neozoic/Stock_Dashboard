@@ -44,6 +44,10 @@ from datetime import datetime, timezone, timedelta
 from remind_calc import REMIND_TYPE_IDS
 import remind_calc
 
+# 加密货币（只 BTCUSDT）：支持列表的单一真相源在 crypto_source。
+# 它只用标准库、不碰通达信，import 无副作用。
+import crypto_source
+
 __all__ = [
     "WatchlistError", "WatchlistCorrupted",
     "recompute", "pnl_of", "validate_op", "make_op",
@@ -72,11 +76,15 @@ _LOCK = threading.RLock()
 #    而裸代码 `005561` 在 `get_market_data` 里直接不认（返回 None）。
 #    所以**存 .OT 形式**，将来本地下载了数据就能直接喂 TQ。
 #    搜索时用户输裸代码 005561 也要能命中（`bare` 匹配已覆盖）。
+#   加密货币  BTCUSDT（币安交易对原样，**无后缀**；只认这一个 —— 2026-12-11 新增）
+# ⚠️ 加密货币的数量是**小数**（0.05 个 BTC），股票的整数校验对它们不适用 ——
+#    见 `validate_op(fractional=...)` / `recompute`。
 _CODE_RE = re.compile(
-    r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK|\d{6}(\.OT)?)$")
+    r"^([0-9A-Za-z]{4,10}\.(SH|SZ|BJ)|\d{5}\.HK|\d{6}(\.OT)?|BTCUSDT)$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _VALID_SIDES = ("buy", "sell")
-_VALID_KINDS = ("stock", "etf", "hk", "fund")
+_VALID_KINDS = ("stock", "etf", "hk", "fund", "crypto")
+_QTY_DECIMALS = 8          # 加密货币数量最多 8 位小数（聪）
 
 # ETF 代码前缀（用于 kind 缺省时猜）
 _ETF_PREFIXES = ("51", "52", "56", "58", "15", "16", "18")
@@ -102,12 +110,14 @@ def _now_str():
 
 
 def guess_kind(code):
-    """按代码猜 stock / etf / hk / fund（仅用于 UI 徽章，不参与计算）
+    """按代码猜 stock / etf / hk / fund / crypto（仅用于 UI 徽章，不参与计算）
 
     ⚠️ **纯 6 位数字或 .OT 后缀 = 场外基金**（2026-12-07）。理由见 `_CODE_RE`
     的注释：通达信里场外基金就是 6 位 + `.OT`。
     """
     c = (code or "").upper()
+    if crypto_source.is_crypto(c):
+        return "crypto"
     if c.endswith(".HK"):
         return "hk"
     if c.endswith(".OT"):
@@ -139,17 +149,34 @@ def recompute(ops):
     qty = 0
     cost = 0.0
     for op in sorted(ops or [], key=_op_sort_key):
-        q = int(op["qty"])
+        # ⚠️ **不能用 int()** —— 加密货币的数量是小数（0.05 个 BTC），
+        #    int() 会把它截成 0。股票的数量本来就是整数，float 运算在
+        #    2^53 以内精确，行为不变。
+        q = float(op["qty"])
         p = float(op["price"])
         if op["side"] == "buy":
-            new_qty = qty + q
+            new_qty = round(qty + q, _QTY_DECIMALS)
             cost = round((cost * qty + p * q) / new_qty, 4)
             qty = new_qty
         else:  # sell —— 成本价一字不改
-            qty -= q
+            qty = round(qty - q, _QTY_DECIMALS)
             if qty <= 0:
                 qty, cost = 0, 0.0     # 清仓归零
+    # 股票保持 int（JSON 里还是 1500 而不是 1500.0）；小数数量原样返回
+    if float(qty).is_integer():
+        qty = int(qty)
     return qty, cost
+
+
+def _fmt_qty(q):
+    """数量写进错误信息用：整数不带小数点，小数去掉尾随 0。"""
+    try:
+        f = float(q)
+    except (TypeError, ValueError):
+        return str(q)
+    if f.is_integer():
+        return "%d" % int(f)
+    return ("%.*f" % (_QTY_DECIMALS, f)).rstrip("0").rstrip(".")
 
 
 def pnl_of(price, cost, qty):
@@ -176,7 +203,7 @@ def validate_code(code):
     c = (code or "").strip().upper()
     if not _CODE_RE.match(c):
         raise WatchlistError(400, "invalid_code",
-                             "code 需形如 600519.SH / 510300.SH / 159915.SZ / 00700.HK / 005561")
+                             "code 需形如 600519.SH / 510300.SH / 159915.SZ / 00700.HK / 005561 / BTCUSDT")
     return c
 
 
@@ -210,8 +237,12 @@ def validate_remind(types):
     return [t for t in REMIND_TYPE_IDS if t in want]
 
 
-def validate_op(date, side, qty, price, note=None):
-    """逐项校验，抛 WatchlistError。返回规范化后的值。"""
+def validate_op(date, side, qty, price, note=None, fractional=False):
+    """逐项校验，抛 WatchlistError。返回规范化后的值。
+
+    `fractional=True`（加密货币）：数量允许小数，最多 `_QTY_DECIMALS` 位；
+    股票/ETF/港股/基金仍**必须是整数**。
+    """
     d = (date or "").strip()
     if not _DATE_RE.match(d):
         raise WatchlistError(400, "invalid_date", "date 需为 YYYY-MM-DD")
@@ -230,9 +261,17 @@ def validate_op(date, side, qty, price, note=None):
         raise WatchlistError(400, "invalid_qty", "qty 必须是数字")
     if not math.isfinite(qty) or qty <= 0:
         raise WatchlistError(400, "invalid_qty", "qty 必须大于 0")
-    if float(qty) != int(qty):
-        raise WatchlistError(400, "invalid_qty", "qty 必须是整数")
-    q = int(qty)
+    if fractional:
+        q = round(float(qty), _QTY_DECIMALS)
+        # 超过 8 位小数（如 0.123456789）→ 拒，别静默截断（少买/少卖）
+        if abs(float(qty) - q) > 1e-12:
+            raise WatchlistError(400, "invalid_qty",
+                                 "qty 最多 %d 位小数（收到 %r）"
+                                 % (_QTY_DECIMALS, qty))
+    else:
+        if float(qty) != int(qty):
+            raise WatchlistError(400, "invalid_qty", "qty 必须是整数")
+        q = int(qty)
 
     if isinstance(price, bool) or not isinstance(price, (int, float)):
         raise WatchlistError(400, "invalid_price", "price 必须是数字")
@@ -246,7 +285,9 @@ def validate_op(date, side, qty, price, note=None):
 
 
 def make_op(code, date, side, qty, price, note=None, seq=None):
-    d, s, q, p, n = validate_op(date, side, qty, price, note)
+    # 加密货币的数量是小数（0.05 个 BTC）→ 按代码放宽整数校验
+    d, s, q, p, n = validate_op(date, side, qty, price, note,
+                                fractional=crypto_source.is_crypto(code))
     ts = datetime.now(BJ_TZ)
     return {
         "id": "op-%s-%04x" % (ts.strftime("%Y%m%d%H%M%S"), (seq or 0) & 0xFFFF),
@@ -340,7 +381,7 @@ def add_item(code, name=None, kind=None):
     k = (kind or "").strip().lower()
     if k and k not in _VALID_KINDS:
         raise WatchlistError(400, "invalid_kind",
-                             "kind 仅支持 stock / etf / hk / fund")
+                             "kind 仅支持 stock / etf / hk / fund / crypto")
     with _LOCK:
         data = load()
         it = find_item(data, c)
@@ -398,20 +439,20 @@ def append_op(code, date, side, qty, price, note=None):
         if op["side"] == "sell":
             run = 0
             for o in sorted(ops + [op], key=_op_sort_key):
-                q = int(o["qty"])
+                q = float(o["qty"])      # ⚠️ 不能 int()：加密货币数量是小数
                 run = run + q if o["side"] == "buy" else run - q
-                if run < 0:
+                if run < -1e-9:
                     # 定位到出问题的那一笔
                     when = o.get("date")
                     if o is op:
                         raise WatchlistError(
                             400, "insufficient_position",
-                            "%s 当日持仓不足（按时间重放，该日之前累计 %d，欲卖 %d）"
-                            % (when, run + q, q))
+                            "%s 当日持仓不足（按时间重放，该日之前累计 %s，欲卖 %s）"
+                            % (when, _fmt_qty(run + q), _fmt_qty(q)))
                     raise WatchlistError(
                         400, "insufficient_position",
-                        "已登记的操作在 %s 卖出 %d，但按时间重放时该日持仓不足 —— "
-                        "请先撤销或修正该笔操作" % (when, q))
+                        "已登记的操作在 %s 卖出 %s，但按时间重放时该日持仓不足 —— "
+                        "请先撤销或修正该笔操作" % (when, _fmt_qty(q)))
 
         ops.append(op)
         _refresh_item(it)
