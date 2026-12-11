@@ -550,6 +550,16 @@
     return m - 60;
   }
 
+  // 成交量柱着色 —— 通达信「量」副图（VOLSTICK）口径：
+  //   收盘 ≥ 参照价（阳线 / 十字星）→ **红**；收盘 < 参照价（阴线）→ **绿**。
+  //   K 线传「开盘价」；分时传「上一根的收盘价」（第一根用昨收）——
+  //   分时没有"开高低收"的含义，看的是这一分钟比上一分钟涨了还是跌了。
+  // 参照价拿不到（null/undefined）时按红处理，不拿去做无意义的比较。
+  function drVolColor(close, ref) {
+    return (ref === null || ref === undefined || close >= ref)
+      ? COLOR_UP : COLOR_DOWN;
+  }
+
   function drVolumeFmt(v) {
     if (v === null || v === undefined) return "";
     var a = Math.abs(v);
@@ -1389,6 +1399,7 @@
     if (isCryptoMin) {
       // 加密货币分时：category 轴，x = UTC 的 HH:MM（后端给的 date 带时分）。
       // 币安 klines 不带成交额 → 均价线用「收×量」近似（与 A 股的 额/量 同一用途）。
+      var cPrev = d.prev_close;          // 量柱着色的参照：第一根用昨收
       for (var ci = 0; ci < bars.length; ci++) {
         var cb = bars[ci];
         var cv = cb.volume || 0;
@@ -1397,7 +1408,11 @@
         dates.push((cb.date || "").slice(11, 16));
         priceLine.push(cb.close);
         avgLine.push(cumVol > 0 ? cumAmt / cumVol : null);
-        vdata.push(cv);
+        vdata.push({
+          value: cv,
+          itemStyle: { color: drVolColor(cb.close, cPrev == null ? cb.open : cPrev) }
+        });
+        cPrev = cb.close;
       }
     } else if (isMin) {
       // 分时：x 用交易分钟坐标（0..270），午休压缩。
@@ -1406,6 +1421,8 @@
       var slot = new Array(271);
       var avgSlot = new Array(271);
       var volSlot = new Array(271);
+      var volColor = new Array(271);
+      var mPrev = d.prev_close;          // 量柱着色的参照：第一根用昨收
       for (var i = 0; i < bars.length; i++) {
         var idx = drTradingIndex(bars[i].date.slice(11, 16));
         if (idx === null) continue;
@@ -1415,19 +1432,29 @@
         slot[idx] = bars[i].close;
         avgSlot[idx] = cumVol > 0 ? cumAmt / cumVol : null;
         volSlot[idx] = v;
+        volColor[idx] = drVolColor(bars[i].close,
+                                   mPrev == null ? bars[i].open : mPrev);
+        mPrev = bars[i].close;
       }
       for (var k = 0; k < 271; k++) {
         dates.push(k);
         priceLine.push(slot[k] === undefined ? null : [k, slot[k]]);
         avgLine.push(avgSlot[k] === undefined ? null : [k, avgSlot[k]]);
-        vdata.push(volSlot[k] === undefined ? null : [k, volSlot[k]]);
+        vdata.push(volSlot[k] === undefined ? null : {
+          value: [k, volSlot[k]],
+          itemStyle: { color: volColor[k] }
+        });
       }
     } else {
       bars.forEach(function (b) {
         dates.push(b.date);
         kdata.push([b.open, b.close, b.low, b.high]);
         closes.push(b.close);
-        vdata.push(b.volume);
+        // 量柱按通达信口径逐根上色：阳线红 / 阴线绿
+        vdata.push({
+          value: b.volume,
+          itemStyle: { color: drVolColor(b.close, b.open) }
+        });
       });
     }
 
@@ -1656,8 +1683,9 @@
           splitLine: { show: false }
         });
         series.push({
-          name: "成交量", type: "bar", xAxisIndex: gi, yAxisIndex: gi, data: vdata,
-          itemStyle: { color: "rgba(74,144,226,.42)" }
+          name: "成交量", type: "bar", xAxisIndex: gi, yAxisIndex: gi, data: vdata
+          // ⚠️ 不设 series 级 itemStyle —— 颜色在每根数据项上（阳线红 / 阴线绿），
+          //    设了会被 ECharts 当成默认色盖住数据项自己的颜色。
         });
       } else if (p === "brick") {
         yAxis.push({
@@ -1857,6 +1885,7 @@
       // 「知行MACD」相关（select.html 复用）
       pickMacd: pickMacd, macdSignalAt: macdSignalAt,
       pickBrick: pickBrick,
+      drVolColor: drVolColor,
       MACD_SIGNAL_UP_COLOR: MACD_SIGNAL_UP_COLOR,
       MACD_SIGNAL_DOWN_COLOR: MACD_SIGNAL_DOWN_COLOR,
       periodOffset: periodOffset, toDateNums: toDateNums,

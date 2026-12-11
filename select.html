@@ -258,6 +258,7 @@
   // 「知行MACD」（通达信副图公式）—— 与抽屉共用同一套逻辑
   var pickMacd = U.pickMacd, macdSignalAt = U.macdSignalAt;
   var pickBrick = U.pickBrick;
+  var drVolColor = U.drVolColor;
   var MACD_SIGNAL_UP_COLOR = U.MACD_SIGNAL_UP_COLOR;
   var MACD_SIGNAL_DOWN_COLOR = U.MACD_SIGNAL_DOWN_COLOR;
   var periodOffset = U.periodOffset, toDateNums = U.toDateNums;
@@ -359,7 +360,10 @@
     //      补一个空位后上限变成 n+0.5，ei+0.5 就落在范围内了
     var dates = realDates.concat([""]);
     var kdata = bars.map(function (b) { return [b.open, b.close, b.low, b.high]; }).concat(["-"]);
-    var vdata = bars.map(function (b) { return b.volume; }).concat([null]);
+    // 量柱按通达信口径逐根上色：阳线（收 ≥ 开）红 / 阴线绿
+    var vdata = bars.map(function (b) {
+      return { value: b.volume, itemStyle: { color: drVolColor(b.close, b.open) } };
+    }).concat([null]);
 
     // MACD / KDJ：用真实 bars 算，末尾同样补 null 对齐空位
     // MACD 优先用后端给的「知行MACD」（通达信副图公式），拿不到回落本地算 ——
@@ -579,8 +583,8 @@
           itemStyle: { color: COLOR_UP, color0: COLOR_DOWN, borderColor: COLOR_UP, borderColor0: COLOR_DOWN }
         },
         {
-          name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: vdata,
-          itemStyle: { color: "rgba(74,144,226,.42)" }
+          name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: vdata
+          // ⚠️ 不设 series 级 itemStyle —— 颜色在每根数据项上（阳线红 / 阴线绿）
         },
         // ---------- 砖型图（知砖型图短期）—— 排在所有副图的最后一个 ----------
         // 砖底（透明）：把柱子垫到 min(砖型图, REF(砖型图,1))

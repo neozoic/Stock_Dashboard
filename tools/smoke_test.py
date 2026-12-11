@@ -599,6 +599,8 @@ def main() -> int:
     ap.add_argument("--url", default=None)
     ap.add_argument("--only-crypto", action="store_true",
                     help="只跑 [17] 加密货币组（开发时快速迭代用）")
+    ap.add_argument("--only-vol", action="store_true",
+                    help="只跑 [20] 成交量着色组（纯前端静态检查，秒级）")
     args = ap.parse_args()
     base = (args.url or f"http://127.0.0.1:{args.port}").rstrip("/")
 
@@ -608,6 +610,10 @@ def main() -> int:
 
     if args.only_crypto:
         crypto_group(base)
+        return _finish()
+
+    if args.only_vol:
+        vol_color_group()
         return _finish()
 
     # ---------- 1. 存活与健康 ----------
@@ -2141,6 +2147,7 @@ def main() -> int:
     else:
         check("知行MACD 相关文件存在", False, "")
 
+
     # ---------- 20. 「知砖型图短期」副图 ----------
     _f_bc = os.path.join(PROJECT_DIR, "brick_calc.py")
     if os.path.exists(_f_bc) and os.path.exists(_f_sd):
@@ -2232,11 +2239,75 @@ def main() -> int:
     else:
         check("知砖型图相关文件存在", False, "")
 
+    # ---------- 20. 成交量柱着色（通达信 VOLSTICK 口径） ----------
+    vol_color_group()
+
     # ---------- 17. 加密货币（BTCUSDT） ----------
     crypto_group(base)
 
     # ---------- 汇总 ----------
     return _finish()
+
+
+# ============================================================
+# [20] 成交量柱着色（通达信 VOLSTICK 口径）—— 2026-12-11
+# ============================================================
+# 通达信的「量」副图：阳线（收 ≥ 开）的量柱**红**、阴线（收 < 开）的量柱**绿**。
+# 分时图没有"开高低收"的含义 → 按「这一分钟收盘 vs 上一分钟收盘」判涨跌
+# （第一根的参照是昨收）。改之前三处全是同一种蓝色，放量是涨还是跌看不出来。
+
+def vol_color_group():
+    print("\n[20] 成交量柱着色（通达信 VOLSTICK 口径）")
+    paths = {k: os.path.join(PROJECT_DIR, k)
+             for k in ("drawer.js", "select.html", "dashboard.html")}
+    if not all(os.path.exists(p) for p in paths.values()):
+        check("成交量着色相关文件存在", False, str(sorted(paths)))
+        return
+    try:
+        def _rd(p):
+            with open(p, encoding="utf-8") as f:
+                return f.read()
+
+        def _jsbody(src, name):
+            i = src.find("function %s(" % name)
+            if i < 0:
+                return ""
+            j = src.find("\n  function ", i + 1)
+            return src[i:j] if j > 0 else src[i:]
+
+        dt = _rd(paths["drawer.js"])
+        stt = _rd(paths["select.html"])
+        dsh = _rd(paths["dashboard.html"])
+
+        # ---------- 口径函数 ----------
+        vc = _jsbody(dt, "drVolColor")
+        check("drawer.js 有 drVolColor（成交量柱着色口径）", bool(vc), "")
+        check("收 ≥ 参照价 → 红（阳线 / 十字星）",
+              "COLOR_UP" in vc and ">=" in vc, vc[:80])
+        check("收 < 参照价 → 绿（阴线）", "COLOR_DOWN" in vc, vc[:80])
+
+        # ---------- drawer.js：K 线 + 分时 + 加密货币分时 ----------
+        rs = _jsbody(dt, "renderStockChart")
+        check("drawer.js K线量柱逐根上色（收 vs 开）",
+              "drVolColor(b.close, b.open)" in rs, "")
+        check("drawer.js 分时量柱按上一根收盘上色（K线/加密货币分时都要）",
+              rs.count("drVolColor(") >= 3, f"{rs.count('drVolColor(')} 处")
+        check("drawer.js 成交量 series 不再是单一蓝色",
+              'rgba(74,144,226,.42)' not in rs, "")
+
+        # ---------- select.html（综合选股页的指数 K 线）----------
+        check("select.html 复用同一个着色口径（导出自 drawer.js）",
+              "drVolColor" in stt, "")
+        check("select.html 量柱逐根上色（收 vs 开）",
+              "drVolColor(b.close, b.open)" in stt, "")
+        check("select.html 成交量 series 不再是单一蓝色",
+              'rgba(74,144,226,.42)' not in stt, "")
+
+        # ---------- dashboard.html：本来就是这个口径，不能被改跑偏 ----------
+        check("dashboard.html 量柱口径一致（收≥开→红）",
+              "(close[i] >= open[i]) ? COLOR_UP : COLOR_DOWN" in dsh, "")
+    except Exception as e:
+        check("成交量着色源码检查", False, str(e)[:120])
 
 
 if __name__ == "__main__":
