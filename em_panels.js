@@ -122,110 +122,123 @@
   // 1) Top20 实时动态
   // ============================================================
   function renderTop20(d) {
-    var sides = [["in", d.inflow || []], ["out", d.outflow || []]];
-    var total = 0;
-    sides.forEach(function (s) {
-      var side = s[0], items = s[1];
-      var ch = getChart("em-top20-" + side);
-      if (!ch) return;
-      var colors = palette(side, items.length);
-      var names = items.map(function (it) { return it.name + " " + it.code; });
-      var series = items.map(function (it, i) {
+    var ch = getChart("em-top20-chart");
+    if (!ch) return;
+    var inflow = d.inflow || [], outflow = d.outflow || [];
+    // 流入红系 / 流出绿系各 20 色，**画在同一张图里**；右侧两个图例分列
+    var groups = [
+      { side: "in", items: inflow, colors: palette("in", inflow.length) },
+      { side: "out", items: outflow, colors: palette("out", outflow.length) }
+    ];
+    var series = [], inNames = [], outNames = [];
+    groups.forEach(function (g) {
+      g.items.forEach(function (it, i) {
+        var name = it.name + " " + it.code;
+        (g.side === "in" ? inNames : outNames).push(name);
         var arr = new Array(TICKS.length);
         for (var k = 0; k < arr.length; k++) arr[k] = null;
         (it.points || []).forEach(function (p) {
           var idx = TICK_INDEX[p[0]];
           if (idx !== undefined) arr[idx] = p[1] / 1e8;
         });
-        total += (it.points || []).length;
-        return {
-          name: names[i], type: "line", data: arr,
+        series.push({
+          name: name, type: "line", data: arr,
           showSymbol: false, symbol: "none", connectNulls: true,
-          lineStyle: { width: 1.4, color: colors[i] },
-          itemStyle: { color: colors[i] },
+          lineStyle: { width: 1.3, color: g.colors[i] },
+          itemStyle: { color: g.colors[i] },
           emphasis: { focus: "series", lineStyle: { width: 2.6 } },
-          blur: { lineStyle: { opacity: 0.12 } }
-        };
+          blur: { lineStyle: { opacity: 0.1 } }
+        });
       });
-      // 午间休市的竖线放在一条**空 series** 上：挂在某只股票身上会随它被图例关掉
-      series.push({
-        name: "__mark", type: "line", data: [], silent: true,
-        markLine: {
-          silent: true, symbol: "none",
-          lineStyle: { type: "dashed", color: MUTED, width: 1 },
-          label: { formatter: "午间休市", color: MUTED, fontSize: 10, position: "end" },
-          data: [{ xAxis: LUNCH_INDEX }]
-        }
-      });
-      ch.setOption({
-        animation: false,
-        backgroundColor: "transparent",
-        textStyle: { color: "#e8ecf3", fontSize: 11 },
-        grid: { left: 58, right: 136, top: 14, bottom: 44, containLabel: false },
-        legend: {
-          type: "plain", orient: "vertical", right: 6, top: 10, bottom: 12,
-          itemWidth: 14, itemHeight: 8, itemGap: 3,
-          textStyle: { color: MUTED, fontSize: 10 },
-          data: names
-        },
-        tooltip: {
-          trigger: "axis", confine: true,
-          backgroundColor: TOOLTIP_BG, borderColor: AXIS,
-          textStyle: { color: "#e8ecf3", fontSize: 11 },
-          axisPointer: { type: "line", lineStyle: { color: AXIS } },
-          formatter: function (ps) {
-            if (!ps || !ps.length) return "";
-            var rows = ps.filter(function (p) { return p.value !== null && p.value !== undefined; })
-              .sort(function (a, b) { return b.value - a.value; });
-            var head = '<div style="color:' + MUTED + '">' + esc(ps[0].axisValue) +
-              " · 累计主力净流入</div>";
-            var body = rows.slice(0, 12).map(function (p) {
-              return '<div><span style="display:inline-block;width:8px;height:8px;' +
-                'border-radius:50%;margin-right:6px;background:' + p.color + '"></span>' +
-                esc(p.seriesName) + '<b style="float:right;margin-left:14px">' +
-                (p.value > 0 ? "+" : "") + p.value.toFixed(2) + "亿</b></div>";
-            }).join("");
-            if (rows.length > 12) {
-              body += '<div style="color:' + MUTED + '">…其余 ' + (rows.length - 12) + " 只</div>";
-            }
-            return head + body;
-          }
-        },
-        xAxis: {
-          type: "category", data: TICKS, boundaryGap: false,
-          axisLine: { lineStyle: { color: AXIS } },
-          axisTick: { show: false }, splitLine: { show: false },
-          axisLabel: {
-            color: MUTED, fontSize: 10,
-            interval: function (i) { return i === 0 || i === LUNCH_INDEX || i === TICKS.length - 1; },
-            formatter: function (v, i) {
-              if (i === 0) return "09:30\n开盘";
-              if (i === LUNCH_INDEX) return "11:30\n午休";
-              if (i === TICKS.length - 1) return "15:00\n收盘";
-              return "";
-            }
-          }
-        },
-        yAxis: {
-          type: "value", scale: true, name: "亿元",
-          nameTextStyle: { color: MUTED, fontSize: 10, align: "left" },
-          axisLabel: { color: MUTED, fontSize: 10, formatter: function (v) { return v.toFixed(1) + "亿"; } },
-          splitLine: { lineStyle: { color: GRID } }
-        },
-        series: series
-      }, true);
     });
-    var inN = (d.inflow || []).length, outN = (d.outflow || []).length;
-    var inPts = (d.inflow || []).reduce(function (a, x) { return a + x.points.length; }, 0);
-    var outPts = (d.outflow || []).reduce(function (a, x) { return a + x.points.length; }, 0);
+    // 午间休市的竖线放在一条**空 series** 上：挂在某只股票身上会随它被图例关掉
+    series.push({
+      name: "__mark", type: "line", data: [], silent: true,
+      markLine: {
+        silent: true, symbol: "none",
+        lineStyle: { type: "dashed", color: MUTED, width: 1 },
+        label: { formatter: "午间休市", color: MUTED, fontSize: 10, position: "end" },
+        data: [{ xAxis: LUNCH_INDEX }]
+      }
+    });
+    // 右侧放两列图例（流入 / 流出），各占 ~130px。
+    ch.setOption({
+      animation: false,
+      backgroundColor: "transparent",
+      textStyle: { color: "#e8ecf3", fontSize: 11 },
+      grid: { left: 58, right: 276, top: 16, bottom: 44, containLabel: false },
+      legend: [
+        { type: "plain", orient: "vertical", right: 140, top: 30, bottom: 12,
+          itemWidth: 14, itemHeight: 8, itemGap: 3,
+          textStyle: { color: MUTED, fontSize: 10 }, data: inNames },
+        { type: "plain", orient: "vertical", right: 6, top: 30, bottom: 12,
+          itemWidth: 14, itemHeight: 8, itemGap: 3,
+          textStyle: { color: MUTED, fontSize: 10 }, data: outNames }
+      ],
+      // 两个图例的"表头"（ECharts 图例没有分组标题，用 graphic 文字补）
+      graphic: [
+        { type: "text", right: 140, top: 10,
+          style: { text: "流入 Top20（红系）", fill: UP, font: "600 11px sans-serif" } },
+        { type: "text", right: 6, top: 10,
+          style: { text: "流出 Top20（绿系）", fill: DOWN, font: "600 11px sans-serif" } }
+      ],
+      tooltip: {
+        trigger: "axis", confine: true,
+        backgroundColor: TOOLTIP_BG, borderColor: AXIS,
+        textStyle: { color: "#e8ecf3", fontSize: 11 },
+        axisPointer: { type: "line", lineStyle: { color: AXIS } },
+        formatter: function (ps) {
+          if (!ps || !ps.length) return "";
+          var rows = ps.filter(function (p) { return p.value !== null && p.value !== undefined; })
+            .sort(function (a, b) { return b.value - a.value; });
+          var head = '<div style="color:' + MUTED + '">' + esc(ps[0].axisValue) +
+            " · 累计主力净流入</div>";
+          var body = rows.slice(0, 14).map(function (p) {
+            return '<div><span style="display:inline-block;width:8px;height:8px;' +
+              'border-radius:50%;margin-right:6px;background:' + p.color + '"></span>' +
+              esc(p.seriesName) + '<b style="float:right;margin-left:14px">' +
+              (p.value > 0 ? "+" : "") + p.value.toFixed(2) + "亿</b></div>";
+          }).join("");
+          if (rows.length > 14) {
+            body += '<div style="color:' + MUTED + '">…其余 ' + (rows.length - 14) + " 只</div>";
+          }
+          return head + body;
+        }
+      },
+      xAxis: {
+        type: "category", data: TICKS, boundaryGap: false,
+        axisLine: { lineStyle: { color: AXIS } },
+        axisTick: { show: false }, splitLine: { show: false },
+        axisLabel: {
+          color: MUTED, fontSize: 10,
+          interval: function (i) { return i === 0 || i === LUNCH_INDEX || i === TICKS.length - 1; },
+          formatter: function (v, i) {
+            if (i === 0) return "09:30\n开盘";
+            if (i === LUNCH_INDEX) return "11:30\n午休";
+            if (i === TICKS.length - 1) return "15:00\n收盘";
+            return "";
+          }
+        }
+      },
+      yAxis: {
+        type: "value", scale: true, name: "亿元",
+        nameTextStyle: { color: MUTED, fontSize: 10, align: "left" },
+        axisLabel: { color: MUTED, fontSize: 10, formatter: function (v) { return v.toFixed(1) + "亿"; } },
+        splitLine: { lineStyle: { color: GRID } }
+      },
+      series: series
+    }, true);
+    var inPts = inflow.reduce(function (a, x) { return a + x.points.length; }, 0);
+    var outPts = outflow.reduce(function (a, x) { return a + x.points.length; }, 0);
     var last = "";
-    (d.inflow || []).concat(d.outflow || []).forEach(function (x) {
+    inflow.concat(outflow).forEach(function (x) {
       var p = x.points[x.points.length - 1];
       if (p && p[0] > last) last = p[0];
     });
     setMeta("em-top20-meta",
-      "流入榜 " + inN + " 只 · " + inPts + " 点　流出榜 " + outN + " 只 · " + outPts +
-      " 点　交易日 " + (d.date || "--") + "　数据至 " + (last || "--") +
+      "共 " + (inflow.length + outflow.length) + " 只 · " + (inPts + outPts) +
+      " 点（流入 " + inflow.length + " 只 / 流出 " + outflow.length + " 只）" +
+      "　交易日 " + (d.date || "--") + "　数据至 " + (last || "--") +
       " · 抓取 " + fmtClock(d.fetched_at), false);
   }
 
@@ -235,78 +248,109 @@
   function renderMulti(d) {
     [["3", d.day3], ["5", d.day5], ["10", d.day10]].forEach(function (pair) {
       var n = parseInt(pair[0], 10), per = pair[1] || {};
-      [["in", per.inflow || []], ["out", per.outflow || []]].forEach(function (s) {
-        var side = s[0], items = s[1];
-        var id = "em-m" + pair[0] + "-" + side;
-        var ch = getChart(id);
-        if (!ch) return;
-        var colors = palette(side, items.length);
-        var names = items.map(function (it) { return it.name + " " + it.code; });
-        // 图例在窄图里是**顶部横排自动换行**：按实际宽度估每行能放几个，
-        // 再把绘图区往下推 —— 否则图例会压住柱子。
-        var w = ($(id) && $(id).clientWidth) || 300;
-        var perRow = Math.max(1, Math.floor((w - 12) / 92));
-        var rows = Math.ceil(items.length / perRow);
-        var top = 26 + rows * 15;
-        ch.setOption({
-          animation: false,
-          backgroundColor: "transparent",
-          textStyle: { color: "#e8ecf3", fontSize: 10 },
-          grid: { left: 44, right: 8, top: top, bottom: 18 },
-          legend: {
-            type: "plain", top: 2, left: 4, right: 4,
-            itemWidth: 10, itemHeight: 7, itemGap: 3,
-            textStyle: { color: MUTED, fontSize: 9 },
-            data: names
-          },
-          tooltip: {
-            trigger: "axis", confine: true,
-            backgroundColor: TOOLTIP_BG, borderColor: AXIS,
-            textStyle: { color: "#e8ecf3", fontSize: 11 },
-            axisPointer: { type: "shadow" },
-            formatter: function (ps) {
-              // 20 条单柱 series：这一格只有一条有值，取有值的那条（没有就退回第一根）
-              var hit = null;
-              (ps || []).forEach(function (p) {
-                if (!hit && p.value !== null && p.value !== undefined) hit = p;
-              });
-              var it = items[(hit || (ps && ps[0]) || {}).dataIndex];
-              if (!it) return "";
-              var low = it.days < n / 2;
-              return esc(it.name) + " " + esc(it.code) +
-                "<br>近 " + n + " 日累计主力净流入：<b>" + fmtMoney(it.net) + "</b>" +
-                "<br>今日：" + fmtMoney(it.today) +
-                '<br><span style="color:' + (low ? "#f0c96a" : MUTED) + '">覆盖 ' +
-                it.days + "/" + n + " 天" + (low ? "（覆盖不足一半）" : "") + "</span>";
-            }
-          },
-          xAxis: {
-            type: "category", data: items.map(function (it) { return it.code; }),
-            axisLabel: { show: false }, axisTick: { show: false },
-            axisLine: { lineStyle: { color: AXIS } }
-          },
-          yAxis: {
-            type: "value", name: "亿元",
-            nameTextStyle: { color: MUTED, fontSize: 9, align: "left" },
-            axisLabel: { color: MUTED, fontSize: 9, formatter: function (v) { return v.toFixed(0) + "亿"; } },
-            splitLine: { lineStyle: { color: GRID } }
-          },
-          // 每只股票一条**单柱 series**（只在自己那一格有值）——
-          // 这样图例的色块与柱子同色，点图例能单独关掉某一只。
-          // barGap -100%：20 条 series 叠在同一格上，不会并排把柱子挤窄。
-          series: items.map(function (it, i) {
-            var data = items.map(function (_x, j) {
-              return j === i ? (it.net || 0) / 1e8 : null;
-            });
-            return {
-              name: names[i], type: "bar", barMaxWidth: 14, barGap: "-100%",
-              data: data,
-              // 覆盖不足一半的（如新股只有 1~3 天）画淡：柱高与标签不符时以覆盖天数为准
-              itemStyle: { color: colors[i], opacity: it.days < n / 2 ? 0.5 : 1 }
-            };
-          })
-        }, true);
+      var id = "em-m" + pair[0];
+      var ch = getChart("em-m" + pair[0]);   // 每个周期**一张**图
+      if (!ch) return;
+      // 每个周期**一张图**：左半流入 Top20（红系）、右半流出 Top20（绿系）
+      var items = (per.inflow || []).map(function (x) { return { x: x, side: "in" }; })
+        .concat((per.outflow || []).map(function (x) { return { x: x, side: "out" }; }));
+      var nIn = (per.inflow || []).length, nOut = (per.outflow || []).length;
+      var cIn = palette("in", nIn), cOut = palette("out", nOut);
+      var colors = items.map(function (it, i) {
+        return it.side === "in" ? cIn[i] : cOut[i - nIn];
       });
+      var names = items.map(function (it) { return it.x.name + " " + it.x.code; });
+      // 图例在窄图里是**顶部横排自动换行**：按实际宽度估每行能放几个，
+      // 再把绘图区往下推 —— 否则图例会压住柱子。
+      var w = ($(id) && $(id).clientWidth) || 300;
+      var perRow = Math.max(1, Math.floor((w - 12) / 92));
+      var rows = Math.ceil(items.length / perRow);
+      var top = 28 + rows * 15;
+      // 每只股票一条**单柱 series**（只在自己那一格有值）——
+      // 这样图例的色块与柱子同色，点图例能单独关掉某一只。
+      // barGap -100%：所有 series 叠在同一格上，不会并排把柱子挤窄。
+      var series = items.map(function (it, i) {
+        return {
+          name: names[i], type: "bar", barMaxWidth: 12, barGap: "-100%",
+          data: items.map(function (_y, j) {
+            return j === i ? (it.x.net || 0) / 1e8 : null;
+          }),
+          // 覆盖不足一半的（如新股只有 1~3 天）画淡：柱高与标签不符时以覆盖天数为准
+          itemStyle: { color: colors[i], opacity: it.x.days < n / 2 ? 0.5 : 1 }
+        };
+      });
+      // 分组底纹：左半流入 / 右半流出，"哪半是哪边"一眼可辨。
+      // ⚠️ 类别轴上 markArea 的右端给到最后一根的**中心**（n-0.5 再往外会被
+      //    ECharts 整个丢弃 —— 本项目 2026-11-27 踩过），左端可以从 -0.5 起。
+      var areas = [];
+      if (nIn) {
+        areas.push([{ xAxis: -0.5, name: "流入 Top20",
+                      itemStyle: { color: "rgba(246,70,93,.05)" },
+                      label: { color: UP } }, { xAxis: nIn - 0.5 }]);
+      }
+      if (nOut) {
+        areas.push([{ xAxis: nIn - 0.5, name: "流出 Top20",
+                      itemStyle: { color: "rgba(46,189,133,.05)" },
+                      label: { color: DOWN } }, { xAxis: nIn + nOut - 1 }]);
+      }
+      if (areas.length) {
+        series.push({
+          name: "__group", type: "bar", data: [], silent: true,
+          markArea: {
+            silent: true, data: areas,
+            label: { show: true, position: "insideTop", fontSize: 10,
+                     fontWeight: 600, distance: 4 }
+          }
+        });
+      }
+      ch.setOption({
+        animation: false,
+        backgroundColor: "transparent",
+        textStyle: { color: "#e8ecf3", fontSize: 10 },
+        grid: { left: 44, right: 8, top: top, bottom: 18 },
+        legend: {
+          type: "plain", top: 2, left: 4, right: 4,
+          itemWidth: 10, itemHeight: 7, itemGap: 3,
+          textStyle: { color: MUTED, fontSize: 9 },
+          data: names
+        },
+        tooltip: {
+          trigger: "axis", confine: true,
+          backgroundColor: TOOLTIP_BG, borderColor: AXIS,
+          textStyle: { color: "#e8ecf3", fontSize: 11 },
+          axisPointer: { type: "shadow" },
+          formatter: function (ps) {
+            // 40 条单柱 series：这一格只有一条有值，取有值的那条
+            var hit = null;
+            (ps || []).forEach(function (p) {
+              if (!hit && p.value !== null && p.value !== undefined) hit = p;
+            });
+            var wrap = items[(hit || (ps && ps[0]) || {}).dataIndex];
+            if (!wrap) return "";
+            var it = wrap.x;
+            var low = it.days < n / 2;
+            return esc(it.name) + " " + esc(it.code) +
+              '<span style="color:' + MUTED + '"> · ' +
+              (wrap.side === "in" ? "流入榜" : "流出榜") + "</span>" +
+              "<br>近 " + n + " 日累计主力净流入：<b>" + fmtMoney(it.net) + "</b>" +
+              "<br>今日：" + fmtMoney(it.today) +
+              '<br><span style="color:' + (low ? "#f0c96a" : MUTED) + '">覆盖 ' +
+              it.days + "/" + n + " 天" + (low ? "（覆盖不足一半）" : "") + "</span>";
+          }
+        },
+        xAxis: {
+          type: "category", data: items.map(function (it) { return it.x.code; }),
+          axisLabel: { show: false }, axisTick: { show: false },
+          axisLine: { lineStyle: { color: AXIS } }
+        },
+        yAxis: {
+          type: "value", name: "亿元",
+          nameTextStyle: { color: MUTED, fontSize: 9, align: "left" },
+          axisLabel: { color: MUTED, fontSize: 9, formatter: function (v) { return v.toFixed(0) + "亿"; } },
+          splitLine: { lineStyle: { color: GRID } }
+        },
+        series: series
+      }, true);
     });
     setMeta("em-multi-meta", "3日/5日/10日 Top20 资金流向 · 更新于 " +
       fmtClock(d.fetched_at), false);

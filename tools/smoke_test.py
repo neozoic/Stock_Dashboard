@@ -2597,6 +2597,14 @@ def em_flow_group(base):
               "")
         check("新栏目排在「总览」之前（页面最顶部）",
               0 <= dh.find('id="em-top20"') < dh.find('class="hero"'), "")
+        # 2026-12-11：流入 Top20 / 流出 Top20 **合成一张图**；多周期每个周期一张
+        check("Top20 流入/流出合成一张图（只有一个图表容器）",
+              'id="em-top20-chart"' in dh and 'id="em-top20-in"' not in dh
+              and 'id="em-top20-out"' not in dh, "")
+        check("多周期每周期一张图（3 张，流入 + 流出合在一起）",
+              dh.count('class="em-mchart"') == 3
+              and all(('id="em-m%s"' % k) in dh for k in ("3", "5", "10"))
+              and 'id="em-m3-in"' not in dh and 'id="em-m3-out"' not in dh, "")
         check("dashboard.html 引用 drawer.js（排行表行可点开 K 线）",
               'src="drawer.js"' in dh and 'href="drawer.css"' in dh, "")
     else:
@@ -2605,6 +2613,15 @@ def em_flow_group(base):
         js = _rd(_js)
         check("em_panels.js 有 Top20 / 多周期 / 排行三块渲染",
               all(x in js for x in ("renderTop20", "renderMulti", "renderRank")), "")
+        check("renderTop20 画一张图、两个图例分列流入/流出",
+              'getChart("em-top20-chart")' in js
+              and 'getChart("em-top20-in")' not in js
+              and 'getChart("em-top20-out")' not in js
+              and js.count('orient: "vertical"') >= 2, "")
+        check("renderMulti 每周期一张图，流入与流出拼成同一张",
+              'getChart("em-m" + pair[0])' in js
+              and 'getChart("em-m3-in")' not in js
+              and 'side: "in"' in js and 'side: "out"' in js, "")
         check("em_panels.js 刷新下拉带下限（排行 5s / Top20 30s / 多周期 60s）",
               "ranking: 5" in js and "top20: 30" in js and "multi: 60" in js, "")
         check("em_panels.js 有休市降频（非交易时段 ×10）", "10" in js and "isTrading" in js, "")

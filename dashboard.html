@@ -250,45 +250,29 @@
 <section class="em-wrap">
   <div class="card chart" id="em-top20">
     <h2 class="accent-up">主力资金 Top20 个股流入 / 流出明细 · 实时动态 <span class="meta" id="em-top20-meta">加载中…</span></h2>
-    <p class="hint">口径：<b>东方财富主力净流入</b>（超大单 + 大单）的<b>当日分时累计</b> —— 每只股票一条线；
+    <p class="hint">口径：<b>东方财富主力净流入</b>（超大单 + 大单）的<b>当日分时累计</b> —— 每只股票一条线，
+      <b>流入 Top20（红系）与流出 Top20（绿系）画在同一张图里</b>，右侧两个图例分列；
       横轴 09:30–15:00（11:30 与 13:00 相邻，午间休市不占宽度）。</p>
-    <div class="em-pair">
-      <div>
-        <p class="em-sub"><span class="in">流入 Top20</span> · 主力净流入（红系）</p>
-        <div class="em-chart" id="em-top20-in"></div>
-      </div>
-      <div>
-        <p class="em-sub"><span class="out">流出 Top20</span> · 主力净流入（绿系）</p>
-        <div class="em-chart" id="em-top20-out"></div>
-      </div>
-    </div>
+    <div class="em-chart" id="em-top20-chart"></div>
   </div>
 
   <div class="card chart" id="em-multi">
     <h2>多周期 Top20 资金流向（3日 / 5日 / 10日） <span class="meta" id="em-multi-meta">加载中…</span></h2>
-    <p class="hint">横轴是<b>今日</b> Top20 的股票，柱高是<b>近 N 日累计</b>主力净流入 —— 两个量互相独立，
+    <p class="hint">每个周期一张图：<b>左半是流入 Top20（红系）、右半是流出 Top20（绿系）</b>，
+      柱高是<b>近 N 日累计</b>主力净流入 —— 今日榜单与 N 日累计是两个独立的量，
       流入榜里出现零轴以下的柱子是正常的（今天大额流入、前几天净流出更多）。悬停可看该股实际有数据的天数。</p>
     <div class="em-multi">
       <div class="em-period">
-        <h3>3 日 Top20</h3>
-        <p class="em-sub"><span class="in">流入 Top20（红）</span></p>
-        <div class="em-mchart" id="em-m3-in"></div>
-        <p class="em-sub"><span class="out">流出 Top20（绿）</span></p>
-        <div class="em-mchart" id="em-m3-out"></div>
+        <h3>3 日 Top20（流入 + 流出）</h3>
+        <div class="em-mchart" id="em-m3"></div>
       </div>
       <div class="em-period">
-        <h3>5 日 Top20</h3>
-        <p class="em-sub"><span class="in">流入 Top20（红）</span></p>
-        <div class="em-mchart" id="em-m5-in"></div>
-        <p class="em-sub"><span class="out">流出 Top20（绿）</span></p>
-        <div class="em-mchart" id="em-m5-out"></div>
+        <h3>5 日 Top20（流入 + 流出）</h3>
+        <div class="em-mchart" id="em-m5"></div>
       </div>
       <div class="em-period">
-        <h3>10 日 Top20</h3>
-        <p class="em-sub"><span class="in">流入 Top20（红）</span></p>
-        <div class="em-mchart" id="em-m10-in"></div>
-        <p class="em-sub"><span class="out">流出 Top20（绿）</span></p>
-        <div class="em-mchart" id="em-m10-out"></div>
+        <h3>10 日 Top20（流入 + 流出）</h3>
+        <div class="em-mchart" id="em-m10"></div>
       </div>
     </div>
   </div>
