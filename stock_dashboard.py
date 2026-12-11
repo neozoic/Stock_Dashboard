@@ -600,8 +600,12 @@ _BRICK_FORMULA = "知砖型图短期"
 _BRICK_WARMUP = 60      # SMA 链最长 6，60 根预热足够
 
 
-def _brick_payload(code, period, bars):
-    """算「知砖型图短期」，对齐到 bars 长度。拿不到返回 None（前端就不画这个面板）。"""
+def _brick_payload(code, period, bars, warm=None):
+    """算「知砖型图短期」，对齐到 bars 长度。拿不到返回 None（前端就不画这个面板）。
+
+    `warm` = 显式给的预热历史（**加密货币**用：币安完整历史，不问通达信）。
+    给了就不再打 TQ —— 加密货币在 TDX 那边根本没有数据。
+    """
     if not bars or period not in ("day", "week", "month"):
         return None
     try:
@@ -611,16 +615,21 @@ def _brick_payload(code, period, bars):
         return None
     # 预热：多取一段 TDX 历史做 SMA 种子。
     # ⚠️ **只取早于显示区第一根的部分** —— 否则日期会重叠 → SMA 序列错乱。
-    warm = []
-    if TDX_OK and not _is_hk(code) and not _is_fund_code(code):
-        try:
-            raw = tdx_client.get_minute_bars(
-                [code], period=_STOCK_CHART_TDX_PERIOD[period],
-                count=_BRICK_WARMUP)
-            warm = _normalize_bars((raw or {}).get(code) or [])
-        except Exception as e:
-            logger.debug("砖型图预热取数失败 %s %s: %s", code, period, type(e).__name__)
-            warm = []
+    if warm is None:
+        warm = []
+        if TDX_OK and not _is_hk(code) and not _is_fund_code(code) \
+                and not _is_crypto(code):
+            try:
+                raw = tdx_client.get_minute_bars(
+                    [code], period=_STOCK_CHART_TDX_PERIOD[period],
+                    count=_BRICK_WARMUP)
+                warm = _normalize_bars((raw or {}).get(code) or [])
+            except Exception as e:
+                logger.debug("砖型图预热取数失败 %s %s: %s", code, period,
+                             type(e).__name__)
+                warm = []
+    else:
+        warm = list(warm)
     first = (bars[0].get("date") or "") if bars else ""
     warm = [b for b in warm if (b.get("date") or "") < first]
     full = warm + list(bars)
@@ -1581,6 +1590,19 @@ def _fetch_stock_daily_sina(code, count=250, adjust="qfq"):
 
 def _is_hk(code):
     return (code or "").strip().upper().endswith(".HK")
+
+
+def _is_crypto(code):
+    """是不是加密货币（目前只有 `BTCUSDT`）。
+
+    ⚠️ 走 `crypto_source`（只用标准库），**绝不能落到通达信链路** ——
+    BTCUSDT 在 TDX / 新浪 / 腾讯那边都查不到，一旦落进去就会白烧一个 TQ 槽位。
+    """
+    try:
+        import crypto_source
+        return crypto_source.is_crypto(code)
+    except Exception:
+        return False
 
 
 def _is_fund_code(code):
@@ -3382,7 +3404,7 @@ class Handler(BaseHTTPRequestHandler):
         zxt_arg = (qs.get("arg", [""])[0] or "").strip()
         if zxt_arg and not _FORMULA_ARG_PATTERN.match(zxt_arg):
             zxt_arg = ""
-        if not code or not _CODE_PATTERN.match(code):
+        if not code or (not _CODE_PATTERN.match(code) and not _is_crypto(code)):
             self._send_json_response(400, {"ok": False, "code": 400, "error": "invalid_code",
                                            "message": "code 需形如 600519.SH / 000001.SZ"})
             return
@@ -3391,14 +3413,39 @@ class Handler(BaseHTTPRequestHandler):
                                            "message": "period 仅支持 %s" % list(_STOCK_CHART_PERIODS)})
             return
 
+        is_crypto = _is_crypto(code)
         bars = []
         source = "tdx"
         note = ""
         avail_dates = []
         prev_close = None
         hk_full_bars = None      # 港股完整历史（本地算知行趋势线要用）
+        crypto_full_bars = None  # 加密货币完整历史（同上，且给砖型图做预热）
 
-        if period in ("day", "week", "month"):
+        if is_crypto:
+            # ---- 加密货币：币安行情镜像，7×24 无休市，绝不碰通达信 ----
+            import crypto_source
+            if period == "minute":
+                # 最近 1000 根 1 分钟线（≈16.7 小时）。币安没有"选某一天"的概念，
+                # 所以 available_dates 留空，前端不显示日期下拉。
+                bars = crypto_source.minute_bars(code, 1000)
+                _q = crypto_source.quote(code)
+                prev_close = _q.get("pre_close") if _q else None
+            else:
+                # 完整历史（币安单次上限 1000 根）—— 知行趋势线/砖型图都要在
+                # **完整历史**上算才有预热（通达信的 EMA/SMA 没有预热期）。
+                _fn = {"day": crypto_source.daily_bars,
+                       "week": crypto_source.weekly_bars,
+                       "month": crypto_source.monthly_bars}[period]
+                crypto_full_bars = _fn(code, crypto_source.MAX_LIMIT)
+                bars = crypto_full_bars[-_STOCK_CHART_COUNT[period]:]
+                prev_close = bars[-2]["close"] if len(bars) >= 2 else None
+            source = "binance"
+            note = ("币安行情镜像 · UTC 口径（北京时间 08:00 切日）"
+                    "· 报价单位 USDT · 7×24 无休市")
+            if not bars:
+                note = "币安行情镜像取数失败（网络不通）"
+        elif period in ("day", "week", "month"):
             count = _STOCK_CHART_COUNT[period]
             if _is_hk(code):
                 # 港股：TDX 是按需单只下载的（见 _fetch_hk_daily 的注释），
@@ -3523,7 +3570,20 @@ class Handler(BaseHTTPRequestHandler):
                         "lines": [{"name": n, "values": v} for n, v in lines.items()],
                         "source": "local",
                     }
-            if indicator is None:
+            if indicator is None and is_crypto and crypto_full_bars:
+                # 加密货币：通达信没有数据 ⇒ 本地算（公式源码已知，与 A 股对拍过）
+                lines = _zhixing_local(crypto_full_bars, bars,
+                                       formula_arg=zxt_arg or None)
+                if lines:
+                    indicator = {
+                        "formula": _ZHIXING_FORMULA,
+                        "arg": zxt_arg or _ZHIXING_DEFAULT_ARG,
+                        "lines": [{"name": n, "values": v} for n, v in lines.items()],
+                        "source": "local",
+                    }
+            if indicator is None and not is_crypto:
+                # ⚠️ 加密货币**不进这里** —— 它在通达信那边没有数据，
+                #    白打一次 TQ 还会烧槽位。
                 indicator = _zhixing_indicator_payload(
                     code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars),
                     formula_arg=zxt_arg or None)
@@ -3533,19 +3593,28 @@ class Handler(BaseHTTPRequestHandler):
         # 港股/场外基金通达信没数据 ⇒ 这里给 None，前端回落到本地算的标准 MACD。
         macd_payload = None
         if want_macd and period in ("day", "week", "month") and not _is_hk(code) \
-                and not _is_fund_code(code):
+                and not _is_fund_code(code) and not is_crypto:
             macd_payload = _macd_indicator_payload(
                 code, period, _STOCK_CHART_COUNT.get(period, 250), len(bars))
 
         # 「知砖型图短期」副图（本地算，已与通达信逐根对拍验证）
         brick_payload = None
         if want_brick and period in ("day", "week", "month"):
-            brick_payload = _brick_payload(code, period, bars)
+            # 加密货币：预热直接用币安完整历史里**早于显示区**的那段（不问通达信）
+            _warm = None
+            if is_crypto and crypto_full_bars:
+                _warm = crypto_full_bars[:-len(bars)] if len(bars) else crypto_full_bars
+            brick_payload = _brick_payload(code, period, bars, warm=_warm)
 
+        if is_crypto:
+            import crypto_source as _cs_name
+            _name = _cs_name.name_of(code)
+        else:
+            _name = _stock_name(code)
         self._send_json_response(200, {
             "ok": True,
             "code": code,
-            "name": _stock_name(code),
+            "name": _name,
             "period": period,
             "count": len(bars),
             "data_date": bars[-1]["date"][:10] if bars else None,
@@ -3898,6 +3967,10 @@ class Handler(BaseHTTPRequestHandler):
                 delayed = None
             elif quote.get("nav_date"):
                 delayed = quote["nav_date"] != bj_now_naive().strftime("%Y-%m-%d")
+            elif _is_crypto(it.get("code")):
+                # 加密货币 7×24 没有休市 —— 涨幅永远是"当前这个 UTC 日"的，
+                # 不能拿 A 股的"今天开盘了吗"去判（周末/夜里会全被标成「延」）。
+                delayed = False
             else:
                 delayed = not opened
             out.append({

@@ -95,6 +95,11 @@ DAY_COUNT = 60              # 日线根数（ZAFYesterday 缺失时算昨日涨�
 #    砖 OUTPUT3=0（不触发），用 count=30/60/120 算出 =1（**红变绿应触发**），
 #    即 count=10 会漏报。取 120 与图表口径一致，指标已收敛。
 CUSTOM_IND_COUNT = 120
+# 加密货币：夜间静默窗口（北京时间），只影响**飞书推送**，网页 toast 照常
+QUIET_START = (23, 0)
+QUIET_END = (8, 0)
+# 加密货币砖型图的预热根数（本地算，SMA 要有足够历史才收敛）
+CRYPTO_WARMUP = 300
 
 
 def _now():
@@ -103,6 +108,79 @@ def _now():
 
 def _is_hk(code):
     return (code or "").upper().endswith(".HK")
+
+
+def _is_crypto(code):
+    """是不是加密货币（目前只有 `BTCUSDT`）。"""
+    return (code or "").strip().upper() == "BTCUSDT"
+
+
+def _in_quiet_hours(t):
+    """夜间静默窗口：北京时间 23:00 → 次日 08:00（2026-12-11 用户定的）。
+
+    只影响**加密货币的飞书推送** —— 7×24 交易，凌晨也会触发提醒，
+    但不该把人吵醒。网页 toast 照常记录。
+    """
+    return (t >= dtime(*QUIET_START)) or (t < dtime(*QUIET_END))
+
+
+def _should_push_feishu(code, now):
+    """这条提醒要不要推飞书。股票/港股/基金恒为 True；加密货币在静默时段不推。"""
+    return not (_is_crypto(code) and _in_quiet_hours(now.time()))
+
+
+def _supported_types(code, types):
+    """本标的实际会评估的提醒类型。
+
+    通用规则：只保留**有判定器**的类型。
+    加密货币额外排除 **S1** —— 它依赖通达信公式「5点检查」，仓库里只有
+    输出名、没有源码，本地算不了；砖型图则用 `brick_calc` 本地算（见 `_fetch_crypto`）。
+    """
+    out = [t for t in (types or []) if t in DETECTORS]
+    if _is_crypto(code):
+        out = [t for t in out if t != "s1"]
+    return out
+
+
+def _fetch_crypto(code):
+    """加密货币的提醒上下文（币安镜像，**不占 TQ**）。
+
+    返回 `{"live_bar": True, "quote", "day", "week", "brick_o3"}`：
+      · `live_bar=True` —— 日线末根**已经是今天这根**（7×24 没有休市），
+        判定器不要再按北京日期补"实时根"（见 `_det_gain_sum`）。
+      · `brick_o3` —— 「知砖型图短期」OUTPUT3（1=绿 / 0=红），**本地算**：
+        取 300 根日线做 SMA 预热，再截尾到 `CUSTOM_IND_COUNT`。
+      · 没有 `s1_o3` —— S1 是通达信公式，本地算不了。
+    """
+    ctx = {"live_bar": True, "quote": None, "day": [], "week": [],
+           "brick_o3": []}
+    try:
+        import crypto_source
+    except Exception as e:
+        logger.warning("[remind] crypto_source 不可用: %s", type(e).__name__)
+        return ctx
+    try:
+        ctx["quote"] = crypto_source.quote(code)
+    except Exception as e:
+        logger.debug("[remind] %s 现价失败: %s", code, type(e).__name__)
+    full = []
+    try:
+        full = crypto_source.daily_bars(code, CRYPTO_WARMUP) or []
+    except Exception as e:
+        logger.debug("[remind] %s 日线失败: %s", code, type(e).__name__)
+    ctx["day"] = full[-DAY_COUNT:]
+    try:
+        ctx["week"] = crypto_source.weekly_bars(code, WEEK_COUNT) or []
+    except Exception as e:
+        logger.debug("[remind] %s 周线失败: %s", code, type(e).__name__)
+    if full:
+        try:
+            import brick_calc
+            r = brick_calc.calc_brick(full)
+            ctx["brick_o3"] = list((r.get("绿砖") or []))[-CUSTOM_IND_COUNT:]
+        except Exception as e:
+            logger.debug("[remind] %s 砖型图失败: %s", code, type(e).__name__)
+    return ctx
 
 
 def _is_fund(code):
@@ -336,7 +414,11 @@ def _det_gain_sum(ctx):
     day = list(ctx.get("day") or [])
     price = ctx.get("price")
     today = _now().strftime("%Y-%m-%d")
-    if price and (not day or day[-1].get("date") != today):
+    # ⚠️ `live_bar`（加密货币）：日线末根**已经是今天这根**（UTC 日，
+    #    7×24 没有休市），不能再按北京日期补一根 —— 00:00~08:00 北京时间
+    #    UTC 日期还是"昨天"，补了会拿实时价跟今天这根的收盘比，涨幅失真。
+    if price and not ctx.get("live_bar") \
+            and (not day or day[-1].get("date") != today):
         # 盘中：日线末根还是昨天 → 用实时价拼出「今天这根」
         prev_close = _num(day[-1].get("close")) if day else None
         if prev_close:
@@ -469,7 +551,7 @@ def _up_for(remind_type, ctx):
 # 一轮
 # ============================================================
 
-def _should_run(now, has_fund=False):
+def _should_run(now, has_fund=False, has_crypto=False):
     """该跑这一轮吗？
 
     三个窗口：
@@ -484,7 +566,13 @@ def _should_run(now, has_fund=False):
       ⇒ 有场外基金时把窗口延到次日凌晨。
 
       纯 A 股/港股的自选**不跑**晚间窗口（没有新数据，纯浪费）。
+
+    ⚠️ `has_crypto=True` → **恒为 True**（7×24 交易，没有休市）。
+      但这只说明"本轮有东西要评估"：`tick()` 里股票类仍然单独按
+      `_should_run(now, has_fund)` 的窗口走，非交易时段**不碰 TQ**。
     """
+    if has_crypto:
+        return True
     try:
         import alert_monitor
         if not alert_monitor.is_trading_day(now):
@@ -524,14 +612,17 @@ def _dispatch(fired):
     for it in fired:
         meta = remind_calc.remind_meta(it["type"]) or {}
         pushed = False
-        if feishu_push is not None:
+        # 加密货币夜间静默（北京时间 23:00–08:00）：不推飞书，事件照常写
+        _quiet = not _should_push_feishu(it["code"], _now())
+        if feishu_push is not None and not _quiet:
             try:
                 pushed = bool(feishu_push.notify_reminder(
                     it["name"], meta.get("label") or it["type"], it["detail"]))
             except Exception as e:
                 logger.warning("[remind] 飞书推送异常: %s", type(e).__name__)
         if not pushed:
-            logger.info("[remind] 提醒未入队飞书: %s %s", it["code"], it["type"])
+            logger.info("[remind] 提醒未入队飞书%s: %s %s",
+                        "（夜间静默）" if _quiet else "", it["code"], it["type"])
         events.append({
             "code": it["code"], "name": it["name"], "type": it["type"],
             "title": meta.get("label") or it["type"],
@@ -559,39 +650,48 @@ def tick(stop_event=None):
     active = []
     cost_by_code = {}
     has_fund = False
+    has_crypto = False
     for it in items:
         code = it.get("code")
         types = [t for t in (it.get("remind") or []) if t]
         if not code or not types:
             continue
-        # 只保留**有判定器**的类型 —— 待定类型直接跳过，连 edge 都不碰
-        types = [t for t in types if t in DETECTORS]
+        # 只保留**有判定器**的类型 —— 待定类型直接跳过，连 edge 都不碰。
+        # 加密货币额外排除 S1（通达信公式，本地算不了）。
+        types = _supported_types(code, types)
         if types:
             active.append((code, it.get("name") or code, types))
             # 持仓成本（移动加权平均）—— 浮盈浮亏判定要用
             cost_by_code[code] = it.get("cost")
             if _is_fund(code):
                 has_fund = True
+            if _is_crypto(code):
+                has_crypto = True
     if not active:
         return 0
 
-    # ⚠️ 必须在**读自选之后**判：晚间净值窗口依赖"有没有场外基金标的"
-    if not _should_run(now, has_fund=has_fund):
+    # ⚠️ 必须在**读自选之后**判：晚间净值窗口依赖"有没有场外基金标的"。
+    #    股票类照旧按窗口走；加密货币 7×24 —— 非交易时段也评估它
+    #    （但那时**不碰 TQ**：A 股/港股/基金整批跳过）。
+    market_active = _should_run(now, has_fund=has_fund)
+    if not market_active and not has_crypto:
         return 0
 
     # 场外基金（.OT）走净值单独一支（见下面的 ctx 组装）——
     # 它们没有盘中价格，浮盈浮亏要等**当天净值更新**后才评估。
-    a_codes = [c for c, _, _ in active if not _is_hk(c) and not _is_fund(c)]
-    need_week = any("kdj_j" in ts for _, _, ts in active
-                    if not _is_hk(_) and not _is_fund(_))
+    a_codes = [c for c, _, _ in active
+               if not _is_hk(c) and not _is_fund(c) and not _is_crypto(c)]
+    need_week = any("kdj_j" in ts for c, _, ts in active
+                    if not _is_hk(c) and not _is_fund(c) and not _is_crypto(c))
     # S1 / 砖 需要通达信自定义指标（「5点检查」/「知砖型图短期」）——走 TQ
     need_custom = any(
         t in ("s1", "brick_g2r", "brick_r2g")
-        for c, _, ts in active if not _is_hk(c) and not _is_fund(c)
+        for c, _, ts in active
+        if not _is_hk(c) and not _is_fund(c) and not _is_crypto(c)
         for t in ts)
 
     ctx = {}
-    if a_codes:
+    if a_codes and market_active:
         quotes, partial = _fetch_quotes(a_codes, stop_event)
         for c in a_codes:
             ctx.setdefault(c, {})["quote"] = quotes.get(c)
@@ -613,7 +713,12 @@ def tick(stop_event=None):
                 ctx[c]["brick_o3"] = r.get("brick")
 
     for code, name, types in active:
-        if _is_hk(code):
+        if _is_crypto(code):
+            # 加密货币：币安镜像，7×24，不占 TQ
+            ctx[code] = _fetch_crypto(code)
+        elif not market_active:
+            continue            # 非交易时段：股票类本轮不评估
+        elif _is_hk(code):
             day_bars, week_bars = _fetch_hk(code)
             ctx[code] = {"quote": _hk_quote_from_bars(day_bars),
                          "day": day_bars, "week": week_bars}
@@ -656,6 +761,8 @@ def tick(stop_event=None):
     changed = False
 
     for code, name, types in active:
+        if code not in ctx:
+            continue            # 本轮没取数（非交易时段的股票类）→ 连 edge 都不碰
         c = ctx.get(code) or {}
         for rtype in types:
             try:

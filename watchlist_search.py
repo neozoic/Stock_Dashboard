@@ -385,6 +385,12 @@ def warm_hk_list_async():
     return True
 
 
+def _crypto_items():
+    """加密货币固定条目（目前只有 BTCUSDT）。纯本地，不碰任何外部源。"""
+    return [{"code": c, "name": crypto_source.name_of(c), "kind": "crypto"}
+            for c in crypto_source.SUPPORTED]
+
+
 def search(q, limit=20):
     """模糊搜索。返回 ([{code, name, kind}], hk_ready, fund_ready)。
 
@@ -401,9 +407,21 @@ def search(q, limit=20):
     hits_code, hits_name = [], []
     hits_fuzzy = []               # bigram 模糊命中（第二轮才启用）
 
+    # ⚠️ **加密货币命中就直接返回** —— 再往下走会调 `_a_share_list()` →
+    #    `import tdx_client` → init+close 一个 TQ 槽位（槽位烧光就起不来）。
+    #    只在查询确实指向加密货币时才短路：
+    #      · 代码子串 ≥3 位（BTC / USDT / BTCUSDT）
+    #      · 名称 ≥2 字（比特币 / 比特）
+    #    单字「币」不短路 —— A 股名称里也有「币」，不能把股票结果吞掉。
+    _c_hits = _crypto_items()
+    _c_hits = [it for it in _c_hits
+               if (len(q_up) >= 3 and q_up in it["code"])
+               or (len(raw) >= 2 and raw in it["name"])]
+    if _c_hits:
+        return _c_hits[:limit], True, True
+
     # 加密货币：固定条目（只有 BTCUSDT），排在最前 —— 搜 "BTC" 时它必须是第一个
-    pool = [{"code": c, "name": crypto_source.name_of(c), "kind": "crypto"}
-            for c in crypto_source.SUPPORTED]
+    pool = _crypto_items()
     pool += [{"code": it.get("Code"), "name": it.get("Name") or "", "kind": "stock"}
              for it in _a_share_list() if it.get("Code")]
     pool += _etf_list()

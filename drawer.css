@@ -90,6 +90,11 @@
   color: var(--ink-2); background: rgba(139, 148, 167, .18);
   border-color: var(--line-2);
 }
+/* 加密货币：信息蓝（红绿保留给涨跌语义；琥珀/绿已分给 ETF/港股） */
+.dh-mkt.is-crypto {
+  color: var(--info-ink); background: var(--info-wash);
+  border-color: var(--info-line);
+}
 .drawer-close {
   background: transparent; border: 1px solid var(--line-1);
   color: var(--ink-3); border-radius: var(--r-sm);

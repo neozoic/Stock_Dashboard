@@ -65,6 +65,10 @@
   .wl-cand .c-kind.fund {
     background: rgba(139, 148, 167, .18); color: var(--ink-2);
   }
+  /* 加密货币：信息蓝（红绿保留给涨跌语义） */
+  .wl-cand .c-kind.crypto {
+    background: var(--info-wash); color: var(--info-ink);
+  }
   .wl-hint {
     font-size: var(--t-11); color: var(--ink-3);
     padding: 6px 10px;
@@ -118,6 +122,11 @@
   .wl-mkt.is-fund {
     color: var(--ink-2); background: rgba(139, 148, 167, .18);
     border-color: var(--line-2);
+  }
+  /* 加密货币：信息蓝（红绿保留给涨跌语义；琥珀/绿已分给 ETF/港股） */
+  .wl-mkt.is-crypto {
+    color: var(--info-ink); background: var(--info-wash);
+    border-color: var(--info-line);
   }
   /* ---------- 当日涨幅 + 「延」标记 ----------
      「延」= 今天还没开盘，这个涨幅其实是**上一交易日**的。
@@ -291,16 +300,19 @@
       // 市场标记挂在「标的名称」单元格的右上角 —— 与侧栏头部同一套规则/配色。
       // 优先用后端给的 kind，缺失时按代码兜底。
       var kind = it.kind;
-      if (kind !== "hk" && kind !== "etf" && kind !== "fund") {
+      if (kind !== "hk" && kind !== "etf" && kind !== "fund" && kind !== "crypto") {
         var c = (it.code || "").toUpperCase();
-        kind = c.endsWith(".HK") ? "hk"
+        kind = c === "BTCUSDT" ? "crypto"
+             : c.endsWith(".HK") ? "hk"
              : (/\.OT$/.test(c) || /^\d{6}$/.test(c) ? "fund"   // 场外基金 .OT
                 : (/^(51|52|56|58|15|16|18)/.test(c.split(".")[0]) ? "etf" : ""));
       }
+      var MKT_TITLE = { hk: "港股", fund: "场外基金", etf: "ETF",
+                        crypto: "加密货币 · 报价单位 USDT · 7×24 无休市" };
+      var MKT_CHAR = { hk: "港", fund: "基", etf: "E", crypto: "币" };
       var badge = kind
         ? '<span class="wl-mkt is-' + kind + '" title="' +
-          (kind === "hk" ? "港股" : (kind === "fund" ? "场外基金" : "ETF")) + '">' +
-          (kind === "hk" ? "港" : (kind === "fund" ? "基" : "E")) + "</span>"
+          (MKT_TITLE[kind] || kind) + '">' + (MKT_CHAR[kind] || "") + "</span>"
         : "";
       // 当日涨幅：盘中=实时、盘后=当日收盘；**未开盘/净值未公布时其实是上一交易日的**，
       // 后端给 change_delayed=true，这里在右上角标「延」区分。
@@ -474,7 +486,8 @@
   }
 
   // ============ 搜索 ============
-  var KIND_LABEL = { stock: "股票", etf: "ETF", hk: "港股", fund: "场外基金" };
+  var KIND_LABEL = { stock: "股票", etf: "ETF", hk: "港股", fund: "场外基金",
+                     crypto: "加密货币" };
 
   function renderResults(items, q, hkReady, fundReady) {
     var box = document.getElementById("wl-results");

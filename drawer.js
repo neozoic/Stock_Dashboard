@@ -604,9 +604,11 @@
     lbl.classList.toggle("dr-dim", !ok);
     lbl.title = !ok
       ? "分时不支持 —— 分时是新浪分钟线，通达信公式没有分钟数据"
-      : (isHk
-          ? "知行趋势线（港股需先在通达信客户端里打开过该股，行情下载后才有数据）"
-          : "通达信自定义指标公式「知行趋势线-ZG」的短期趋势线");
+      : (isCryptoCode(dr.code)
+          ? "知行趋势线（加密货币：通达信没有数据，按公式源码在币安完整历史上本地计算）"
+          : (isHk
+              ? "知行趋势线（港股需先在通达信客户端里打开过该股，行情下载后才有数据）"
+              : "通达信自定义指标公式「知行趋势线-ZG」的短期趋势线"));
     if (!ok && el.checked) { el.checked = false; lbl.classList.remove("on"); }
   }
 
@@ -812,12 +814,19 @@
     var pos = drPos;
     var inWl = !!(pos && pos.in_watchlist);
     var cur = (pos && pos.remind) || [];
+    // 加密货币没有 S1 —— 那是通达信选股公式，币安数据算不出来（后端同样排除）
+    var crypto = isCryptoCode(dr.code);
     Array.prototype.forEach.call(
       grid.querySelectorAll("input[data-rtype]"), function (box) {
-        box.checked = cur.indexOf(box.getAttribute("data-rtype")) >= 0;
-        box.disabled = !inWl;
+        var rt = box.getAttribute("data-rtype");
+        var noS1 = crypto && rt === "s1";
+        box.checked = !noS1 && cur.indexOf(rt) >= 0;
+        box.disabled = !inWl || noS1;
         var lbl = box.parentNode;
-        if (lbl) lbl.classList.toggle("is-disabled", !inWl);
+        if (lbl) {
+          lbl.classList.toggle("is-disabled", !inWl || noS1);
+          if (noS1) lbl.title = "S1 信号来自通达信公式，加密货币拿不到";
+        }
       });
     // ⚠️ 提示文案要**双向**清：先打开一只不在自选的（显示"加入自选后才能设置提醒"），
     //    再打开在自选的 —— 这条提示必须消失，否则会一直挂着误导用户。
@@ -1148,14 +1157,20 @@
     syncDrZxt();
   }
 
-  // 右上角市场标记：港股显示绿色「港」，ETF 显示琥珀「E」，A股不显示。
+  // 是不是加密货币（目前只有 BTCUSDT —— 与后端 crypto_source.SUPPORTED 一致）
+  function isCryptoCode(c) {
+    return (c || "").toUpperCase() === "BTCUSDT";
+  }
+
+  // 右上角市场标记：港股显示绿色「港」，ETF 显示琥珀「E」，加密货币蓝色「币」，A股不显示。
   // 判断只看代码后缀/前缀 —— 与自选清单里的 kind 徽章同一套规则。
   function syncDrMarketBadge() {
     var el = document.getElementById("dr-mkt");
     if (!el) return;
     var c = (dr.code || "").toUpperCase();
     // ⚠️ 顺序要紧：纯 6 位数字 = 场外基金（要先判，否则会被 ETF 前缀规则误判）
-    var kind = c.endsWith(".HK") ? "hk"
+    var kind = isCryptoCode(c) ? "crypto"
+             : c.endsWith(".HK") ? "hk"
              : (/\.OT$/.test(c) || /^\d{6}$/.test(c) ? "fund"
                 : (/^(51|52|56|58|15|16|18)/.test(c.split(".")[0]) ? "etf" : ""));
     if (!kind) {
@@ -1166,8 +1181,25 @@
     }
     el.hidden = false;
     el.className = "dh-mkt is-" + kind;
-    el.textContent = kind === "hk" ? "港" : (kind === "fund" ? "基" : "E");
-    el.title = kind === "hk" ? "港股" : (kind === "fund" ? "场外基金" : "ETF");
+    el.textContent = kind === "hk" ? "港"
+                   : (kind === "fund" ? "基" : (kind === "crypto" ? "币" : "E"));
+    el.title = kind === "hk" ? "港股"
+             : (kind === "fund" ? "场外基金"
+                : (kind === "crypto" ? "加密货币 · 报价单位 USDT · 7×24 无休市" : "ETF"));
+    // 登记表单：加密货币的数量是**小数**（0.05 个 BTC），价格单位是 USDT。
+    // 股票那边是 min=1/step=1 —— 不改的话浏览器会直接拦掉小数数量。
+    var q = _el("ops-qty"), p = _el("ops-price");
+    if (q) {
+      q.min = kind === "crypto" ? "0.00000001" : "1";
+      q.step = kind === "crypto" ? "any" : "1";
+      q.placeholder = kind === "crypto" ? "数量（个）" : "数量";
+      q.title = kind === "crypto" ? "操作数量（单位：个 BTC，最多 8 位小数）" : "操作数量";
+    }
+    if (p) {
+      p.step = kind === "crypto" ? "any" : "0.001";
+      p.placeholder = kind === "crypto" ? "价格(USDT)" : "价格";
+      p.title = kind === "crypto" ? "操作价格（单位：USDT）" : "操作价格";
+    }
   }
 
   function openDrawer(code, name, tags, reasons, period, date) {
@@ -1216,7 +1248,10 @@
     var seq = ++drSeq;
     var url = "/api/stock/chart?code=" + encodeURIComponent(dr.code) +
               "&period=" + encodeURIComponent(dr.period);
-    if (dr.period === "minute" && dr.date) url += "&date=" + encodeURIComponent(dr.date);
+    // 加密货币 7×24 没有"交易日"概念，分时固定给最近 1000 根 1 分钟线 → 不传 date
+    if (dr.period === "minute" && dr.date && !isCryptoCode(dr.code)) {
+      url += "&date=" + encodeURIComponent(dr.date);
+    }
     // 知行趋势线：勾选了才让后端算（走通达信公式，多一次 TQ 调用）。
     // 分时不支持 —— 分时是新浪分钟线，通达信公式算的是通达信自己的数据。
     var inds = [];
@@ -1250,7 +1285,7 @@
         }
         // 分时日期下拉：后端给出有分时数据的日期列表
         var ds = document.getElementById("dr-date");
-        if (dr.period === "minute") {
+        if (dr.period === "minute" && !isCryptoCode(dr.code)) {
           ds.style.display = "";
           var opts = (d.available_dates || []).map(function (x) {
             return '<option value="' + esc(x) + '">' + esc(x) + "</option>";
@@ -1290,6 +1325,12 @@
     // bars[i].date.slice(11,16) 得到空串 → drTradingIndex("") → NaN → 整张图空白。
     var period = d.period || dr.period;
     var isMin = period === "minute";
+    // 加密货币分时：7×24 连续，没有 A 股 09:30–15:00 那套"交易分钟坐标"
+    // （0..270、午休压缩）⇒ 走**独立坐标**：category 轴，每根 1 分钟线一格。
+    var isCrypto = drLastSource === "binance";
+    var isCryptoMin = isMin && isCrypto;
+    // value 轴（带 DR_AXIS_LABELS 的分时坐标）只有 A 股分时用
+    var valueAxis = isMin && !isCryptoMin;
     var panels = drPanels(period);
     // 分时模式下 MACD/KDJ 画不了 —— 勾选框置灰（但保留用户的选择）
     ["dr-i-macd", "dr-i-kdj"].forEach(function (id) {
@@ -1321,7 +1362,8 @@
       //    拿不到 TQ 数据（按需单只下载），标错会误导排查。
       var SRC_LABEL = { sina: "数据源：新浪", tdx: "数据源：通达信",
                         akshare: "数据源：akshare",
-                        "akshare-nav": "数据源：akshare 单位净值" };
+                        "akshare-nav": "数据源：akshare 单位净值",
+                        binance: "数据源：币安行情镜像" };
       note.push(SRC_LABEL[d.source] || ("数据源：" + d.source));
     }
     if (d.data_date) note.push("截至 " + d.data_date);
@@ -1344,7 +1386,20 @@
     var xIdx = [], priceLine = [], avgLine = [];
     var cumAmt = 0, cumVol = 0;
 
-    if (isMin) {
+    if (isCryptoMin) {
+      // 加密货币分时：category 轴，x = UTC 的 HH:MM（后端给的 date 带时分）。
+      // 币安 klines 不带成交额 → 均价线用「收×量」近似（与 A 股的 额/量 同一用途）。
+      for (var ci = 0; ci < bars.length; ci++) {
+        var cb = bars[ci];
+        var cv = cb.volume || 0;
+        cumAmt += (cb.close || 0) * cv;
+        cumVol += cv;
+        dates.push((cb.date || "").slice(11, 16));
+        priceLine.push(cb.close);
+        avgLine.push(cumVol > 0 ? cumAmt / cumVol : null);
+        vdata.push(cv);
+      }
+    } else if (isMin) {
       // 分时：x 用交易分钟坐标（0..270），午休压缩。
       // ⚠️ x 轴是 **value 类型**，series 数据必须是 [x, y] 对 —— 传纯 y 值会被当成 x=0，
       //    线全挤在左边缘（实测踩到）
@@ -1397,21 +1452,23 @@
 
     // ---- 坐标轴 ----
     var xAxis = [], yAxis = [], series = [];
-    var axisLabelFmt = isMin
+    var axisLabelFmt = valueAxis
       ? function (v) { return DR_AXIS_LABELS[v] || ""; }
       : null;
 
     xAxis.push({
-      type: isMin ? "value" : "category",
+      type: valueAxis ? "value" : "category",
       data: dates,
       gridIndex: 0,
-      min: isMin ? 0 : undefined,
-      max: isMin ? 270 : undefined,
-      interval: isMin ? 30 : undefined,
-      boundaryGap: !isMin,
-      axisLabel: isMin
+      min: valueAxis ? 0 : undefined,
+      max: valueAxis ? 270 : undefined,
+      interval: valueAxis ? 30 : undefined,
+      boundaryGap: !valueAxis,
+      axisLabel: valueAxis
         ? { color: COLOR_MUTED, fontSize: 10, formatter: axisLabelFmt }
-        : { show: false },
+        : (isCryptoMin
+            ? { color: COLOR_MUTED, fontSize: 10 }   // 1000 根自动抽稀，只显示 UTC 时分
+            : { show: false }),
       axisLine: { lineStyle: { color: COLOR_AXIS } },
       axisTick: { show: false },
       splitLine: { show: false },
@@ -1420,13 +1477,13 @@
     // 下面每个指标格一份 x 轴；日期标签放最后一格
     for (var g = 1; g < gridCount; g++) {
       xAxis.push({
-        type: isMin ? "value" : "category",
+        type: valueAxis ? "value" : "category",
         data: dates,
         gridIndex: g,
-        min: isMin ? 0 : undefined,
-        max: isMin ? 270 : undefined,
-        interval: isMin ? 30 : undefined,
-        boundaryGap: !isMin,
+        min: valueAxis ? 0 : undefined,
+        max: valueAxis ? 270 : undefined,
+        interval: valueAxis ? 30 : undefined,
+        boundaryGap: !valueAxis,
         axisLabel: (g === gridCount - 1 && !isMin)
           ? { color: COLOR_MUTED, fontSize: 10 }
           : { show: false },
@@ -1438,7 +1495,8 @@
     }
 
     yAxis.push({
-      scale: true, gridIndex: 0, name: drLastSource === "akshare-nav" ? "净值" : "价格",
+      scale: true, gridIndex: 0,
+      name: drLastSource === "akshare-nav" ? "净值" : (isCrypto ? "价格(USDT)" : "价格"),
       nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
       nameGap: 6,
       axisLabel: { color: COLOR_MUTED, fontSize: 10 },
@@ -1467,7 +1525,9 @@
         //    改用一个**全透明**的 series 顶两个点，让自动范围把昨收算进去。
         series.push({
           name: "昨收基准", type: "line", xAxisIndex: 0, yAxisIndex: 0,
-          data: [[0, d.prev_close], [270, d.prev_close]],
+          data: isCryptoMin
+            ? new Array(dates.length).fill(d.prev_close)
+            : [[0, d.prev_close], [270, d.prev_close]],
           symbol: "none", showSymbol: false, silent: true,
           lineStyle: { opacity: 0 }, itemStyle: { opacity: 0 }, z: 1
         });
@@ -1563,7 +1623,7 @@
       if (sane) {
         series.push({
           name: "成本基准", type: "line", xAxisIndex: 0, yAxisIndex: 0,
-          data: isMin ? [[0, cost], [270, cost]] : new Array(dates.length).fill(cost),
+          data: valueAxis ? [[0, cost], [270, cost]] : new Array(dates.length).fill(cost),
           symbol: "none", showSymbol: false, silent: true,
           lineStyle: { opacity: 0 }, itemStyle: { opacity: 0 }, z: 1
         });
