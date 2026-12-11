@@ -483,9 +483,9 @@
         //   上一格的底部轴标签还往下伸 5px），否则会互相压。
         { left: 58, right: 64, top: 24, height: "32%" },     // K 线      24..222
         { left: 58, right: 64, top: "40%", height: "8%" },   // 成交量   248..298
-        { left: 58, right: 64, top: "53%", height: "9%" },   // 砖型图   329..385
-        { left: 58, right: 64, top: "67%", height: "9%" },   // MACD     415..471
-        { left: 58, right: 64, top: "80%", height: "9%" }    // KDJ      496..552
+        { left: 58, right: 64, top: "53%", height: "9%" },   // MACD     329..385
+        { left: 58, right: 64, top: "67%", height: "9%" },   // KDJ      415..471
+        { left: 58, right: 64, top: "80%", height: "9%" }    // 砖型图   496..552
       ],
       xAxis: [
         { type: "category", data: dates, gridIndex: 0, boundaryGap: true,
@@ -506,7 +506,7 @@
           axisLabel: { show: false }, axisLine: { lineStyle: { color: COLOR_AXIS } },
           axisTick: { show: false }, splitLine: { show: false },
           axisPointer: { type: "line", label: { show: false } } },
-        // 日期标签放在最下面一格（KDJ）
+        // 日期标签放在最下面一格（砖型图）
         { type: "category", data: dates, gridIndex: 4, boundaryGap: true,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           axisLine: { lineStyle: { color: COLOR_AXIS } },
@@ -532,17 +532,17 @@
             }
           },
           splitLine: { show: false } },
-        { scale: true, gridIndex: 2, name: "砖型图", splitNumber: 2,
+        { scale: true, gridIndex: 2, name: "MACD", splitNumber: 2,
           nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
           nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { show: false } },
-        { scale: true, gridIndex: 3, name: "MACD", splitNumber: 2,
+        { scale: true, gridIndex: 3, name: "KDJ", splitNumber: 3,
           nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
           nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
           splitLine: { show: false } },
-        { scale: true, gridIndex: 4, name: "KDJ", splitNumber: 3,
+        { scale: true, gridIndex: 4, name: "砖型图", splitNumber: 2,
           nameTextStyle: { color: COLOR_MUTED, fontSize: 10, align: "left", verticalAlign: "bottom" },
           nameGap: 6,
           axisLabel: { color: COLOR_MUTED, fontSize: 10 },
@@ -570,16 +570,16 @@
           name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, data: vdata,
           itemStyle: { color: "rgba(74,144,226,.42)" }
         },
-        // ---------- 砖型图（知砖型图短期）----------
+        // ---------- 砖型图（知砖型图短期）—— 排在所有副图的最后一个 ----------
         // 砖底（透明）：把柱子垫到 min(砖型图, REF(砖型图,1))
         {
-          name: "砖底", type: "bar", xAxisIndex: 2, yAxisIndex: 2,
+          name: "砖底", type: "bar", xAxisIndex: 4, yAxisIndex: 4,
           data: brick ? brick.base : [], stack: "brick", barMaxWidth: 8,
           itemStyle: { color: "transparent" }, silent: true, z: 2
         },
         // 实心砖：红（上升）/ 绿（下降）
         {
-          name: "砖", type: "bar", xAxisIndex: 2, yAxisIndex: 2,
+          name: "砖", type: "bar", xAxisIndex: 4, yAxisIndex: 4,
           data: brick ? brick.solid : [], stack: "brick", barMaxWidth: 8, z: 3,
           itemStyle: {
             color: function (prm) {
@@ -590,17 +590,13 @@
         },
         // 空心砖：红色描边（通达信 STICKLINE 的 empty=1）
         {
-          name: "砖(空心)", type: "bar", xAxisIndex: 2, yAxisIndex: 2,
+          name: "砖(空心)", type: "bar", xAxisIndex: 4, yAxisIndex: 4,
           data: brick ? brick.hollow : [], stack: "brick", barMaxWidth: 8, z: 4,
           itemStyle: { color: "transparent", borderColor: COLOR_UP, borderWidth: 1 }
         },
-        // 砖型图主线（通达信里是 COLORRED 的线）
-        {
-          name: "砖型图", type: "line", emphasis: { disabled: true },
-          xAxisIndex: 2, yAxisIndex: 2, data: brick ? brick.line : [],
-          symbol: "none", showSymbol: false,
-          lineStyle: { width: 1.1, color: COLOR_UP }, itemStyle: { color: COLOR_UP }, z: 5
-        },
+        // ⚠️ **不画「砖型图」主线**：通达信源码里 `砖型图:=IF(...)` 用的是 `:=`
+        //    （赋值、不输出），副图上**只有三条 STICKLINE 的砖块**，没有线。
+        //    之前多画了一条红色折线，与通达信不一致（用户 2026-12-10 要求去掉）。
         {
           // 区间背景色独立成一个 series，z 压到 K 线下面（z:3）——
           // 原来 markArea 挂在 candlestick 上，总是画在 K 线**之上**，
@@ -611,7 +607,7 @@
         },
         // ---------- MACD ----------
         {
-          name: "MACD", type: "bar", xAxisIndex: 3, yAxisIndex: 3, data: macd.hist,
+          name: "MACD", type: "bar", xAxisIndex: 2, yAxisIndex: 2, data: macd.hist,
           barMaxWidth: 6,
           itemStyle: {
             color: function (prm) {
@@ -626,7 +622,7 @@
         // barGap:"-100%" 让它叠在 MACD 柱上。
         // （没有信号时整条都是 null —— ECharts 会自动不画，不用条件插入）
         {
-          name: "知行信号", type: "bar", xAxisIndex: 3, yAxisIndex: 3,
+          name: "知行信号", type: "bar", xAxisIndex: 2, yAxisIndex: 2,
           data: macd.signalBars || [], barMaxWidth: 13, barGap: "-100%", z: 3,
           itemStyle: {
             color: function (prm) {
@@ -637,13 +633,13 @@
           }
         },
         {
-          name: "DIF", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: macd.dif,
+          name: "DIF", type: "line", emphasis: { disabled: true }, xAxisIndex: 2, yAxisIndex: 2, data: macd.dif,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#b8841c" },
           itemStyle: { color: "#b8841c" },
           endLabel: { show: true, formatter: "{a}", color: "#b8841c", fontSize: 10, distance: 2 }
         },
         {
-          name: "DEA", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: macd.dea,
+          name: "DEA", type: "line", emphasis: { disabled: true }, xAxisIndex: 2, yAxisIndex: 2, data: macd.dea,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#4a90e2" },
           itemStyle: { color: "#4a90e2" },
           endLabel: { show: true, formatter: "{a}", color: "#4a90e2", fontSize: 10, distance: 2 }
@@ -651,19 +647,19 @@
         // ---------- KDJ ----------
         {
           // K 用橙色 —— 和 MACD 的 DIF(黄) 区分开，否则图例上看不出差别
-          name: "K", type: "line", emphasis: { disabled: true }, xAxisIndex: 4, yAxisIndex: 4, data: kdj.K,
+          name: "K", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.K,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#2f9fb2" },
           itemStyle: { color: "#2f9fb2" },
           endLabel: { show: true, formatter: "{a}", color: "#2f9fb2", fontSize: 10, distance: 2 }
         },
         {
-          name: "D", type: "line", emphasis: { disabled: true }, xAxisIndex: 4, yAxisIndex: 4, data: kdj.D,
+          name: "D", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.D,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#d9629f" },
           itemStyle: { color: "#d9629f" },
           endLabel: { show: true, formatter: "{a}", color: "#d9629f", fontSize: 10, distance: 2 }
         },
         {
-          name: "J", type: "line", emphasis: { disabled: true }, xAxisIndex: 4, yAxisIndex: 4, data: kdj.J,
+          name: "J", type: "line", emphasis: { disabled: true }, xAxisIndex: 3, yAxisIndex: 3, data: kdj.J,
           symbol: "none", showSymbol: false, lineStyle: { width: 1.2, color: "#c96a2e" },
           itemStyle: { color: "#c96a2e" },
           endLabel: { show: true, formatter: "{a}", color: "#c96a2e", fontSize: 10, distance: 2 }

@@ -571,13 +571,13 @@
     var isMin = (period || dr.period) === "minute";
     var isFund = drLastSource === "akshare-nav";
     var p = [];
-    // 「知砖型图短期」副图：**常驻**（紧挨主 K 线下面），分时与场外基金除外
-    //   —— 分时只有一个交易日的序列，砖型图（4 根窗口的 HHV/LLV）没意义；
-    //   场外基金只有净值、没有开高低收（O=H=L=C）⇒ 分母为 0，算不出来。
-    if (!isMin && !isFund) p.push("brick");
     if (!isFund && document.getElementById("dr-i-vol").checked) p.push("vol");
     if (!isMin && document.getElementById("dr-i-macd").checked) p.push("macd");
     if (!isMin && document.getElementById("dr-i-kdj").checked) p.push("kdj");
+    // 「知砖型图短期」副图：**常驻、排在所有副图的最后一个**（用户 2026-12-10 要求），
+    //   分时与场外基金除外 —— 分时只有一个交易日的序列，砖型图（4 根窗口的
+    //   HHV/LLV）没意义；场外基金只有净值、没有开高低收（O=H=L=C）⇒ 分母为 0，算不出来。
+    if (!isMin && !isFund) p.push("brick");
     return p;
   }
 
@@ -1602,13 +1602,9 @@
             data: brick.hollow, stack: "brick", barMaxWidth: 8, z: 4,
             itemStyle: { color: "transparent", borderColor: COLOR_UP, borderWidth: 1 }
           });
-          // 砖型图主线（通达信里是 COLORRED 的线）
-          series.push({
-            name: "砖型图", type: "line", xAxisIndex: gi, yAxisIndex: gi,
-            data: brick.line, symbol: "none", showSymbol: false,
-            lineStyle: { width: 1.1, color: COLOR_UP },
-            itemStyle: { color: COLOR_UP }, z: 5
-          });
+          // ⚠️ **不画「砖型图」主线**：通达信源码里 `砖型图:=IF(...)` 用的是 `:=`
+          //    （赋值、不输出），副图上**只有三条 STICKLINE 的砖块**，没有线。
+          //    之前多画了一条红色折线，与通达信不一致（用户 2026-12-10 要求去掉）。
         }
       } else if (p === "macd") {
         yAxis.push({
