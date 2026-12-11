@@ -610,18 +610,39 @@
     if (!ok && el.checked) { el.checked = false; lbl.classList.remove("on"); }
   }
 
+  // 主图（K 线）高度倍数 —— 用户 2026-12-10 要求 K 线面板高度 ×2。
+  // 副图高度/间距不变，**图表整体随之变高**（侧栏面板可上下滚动）。
+  var KLINE_H_SCALE = 2;
+  // 容器的"原始"高度（还是 flex:1 时的值），**只量一次** ——
+  // 容器改成固定高度后 clientHeight 就成了"放大后"的值，
+  // 每次重绘都拿它当基准会让主图一轮比一轮高。
+  var drBaseH = 0;
+
   function drGrids(n) {
     // ⚠️ **gap 不能太小**：每个副图的轴标题画在自己栅格**上沿之上**（nameGap:6
     //   + 字高 ≈ 16px），而上一格底部的轴标签还往下伸 ≈5px ⇒ 两格之间至少
     //   要留 21px（图表高 ~800px 时 ≈ 2.6%）。原来 gap=3（约 24px）勉强够，
     //   但加了砖型图这一格后主图被压矮，标题直接压到了主图的坐标轴上。
-    var indH = 12.5, gap = 4.5, top = 5;
-    var mainH = 90 - n * (indH + gap);
-    var g = [{ left: 58, right: 64, top: top + "%", height: mainH + "%" }];
+    //
+    // 原来全部用百分比（占容器高度）。主图 ×2 之后总高会超过 100%，
+    // 所以改成**按容器原始高度换算成像素**，再把容器撑到算出来的总高。
+    var el = document.getElementById("dr-chart");
+    if (!drBaseH && el && el.clientHeight > 200) drBaseH = el.clientHeight;
+    var H = drBaseH || 760;                 // 原始容器高度（px）
+    var indH = H * 0.125, gap = H * 0.045, top = H * 0.05;
+    var mainH = (H * 0.90 - n * (indH + gap)) * KLINE_H_SCALE;
+    // 底部留白：原布局 90% 之后那 10% —— dataZoom 滑块 + 最后一格的日期标签
+    var total = top + mainH + n * (indH + gap) + H * 0.10;
+    if (el) {
+      el.style.flex = "none";
+      el.style.height = Math.round(total) + "px";
+    }
+    if (drChart) drChart.resize({ silent: true });
+    var g = [{ left: 58, right: 64, top: top, height: mainH }];
     for (var i = 0; i < n; i++) {
       g.push({ left: 58, right: 64,
-               top: (top + mainH + gap * (i + 1) + indH * i) + "%",
-               height: indH + "%" });
+               top: top + mainH + gap * (i + 1) + indH * i,
+               height: indH });
     }
     return g;
   }
