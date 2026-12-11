@@ -1,0 +1,536 @@
+# -*- coding: utf-8 -*-
+"""
+东方财富主力资金取数 —— Top20 实时动态 / 多周期 / 全市场排行
+================================================================
+
+**主力净流入 = 超大单 + 大单**（东财口径）。看板原有的「个股资金 TOP」是
+**同花顺**的「净额」，两者不是同一个口径，数值与名次不同是正常的。
+
+## 接口（都是东方财富公开接口，参考项目 neozoic/stock_current_flow 同源）
+
+| 用途 | 路径 | 本机实测可用的主机（2026-12-11） |
+|---|---|---|
+| 全市场排行 | `/api/qt/clist/get` | `push2` / `push2delay2` / `push2delay` |
+| 当日分时资金流 | `/api/qt/stock/fflow/kline/get` | `push2delay2`（`push2` 本机**不通**） |
+| 日线资金流（多日） | `/api/qt/stock/fflow/daykline/get` | `push2his` / `push2test` |
+| 全市场搜索 | `/api/suggest/get` | `searchapi` |
+
+⚠️ **主机能力随网络/时段变化**（参考项目 README 记录过整段不可达）。
+这里给每一类接口配一条**降级链**，并记住失败主机的冷却期（20s），
+免得每轮都先白等一次不可达的主机；主机恢复后自动回到链首。
+
+## 硬约束
+
+* **只用标准库**（`urllib` + `json` + `concurrent.futures`），顶层不 import
+  任何项目模块，**更不碰 `tdx_client`** —— 冒烟测试可以直接 import 它。
+* 拿不到就抛 `EmFlowError`（上层转 502），**绝不当 0**。
+* 批量取数（Top20 的 40 只）允许**部分失败**，但成功不足六成即判整体失败 ——
+  否则会画出"只剩 1~3 根线"的残缺图（参考项目踩过）。
+"""
+
+import json
+import logging
+import math
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+
+logger = logging.getLogger("em_flow")
+
+__all__ = [
+    "EmFlowError", "UT", "FS", "HOSTS", "SORT_FIELDS", "MAX_N", "TTL",
+    "secid_of", "dash_code", "parse_ranking", "parse_minute", "parse_day",
+    "sum_last_days", "ranking", "minute_flow", "day_flow", "top20_flow",
+    "top20_multi", "search",
+]
+
+UT = "b2884a393a59ad64002292a3e90d46a5"          # 东财页面同款 token
+FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"          # 沪深 A 股：深主板/创业板/沪主板/科创板
+SEARCH_TOKEN = "D43BF722C8E33BDC906FB84D85E326E8"
+SEARCH_HOST = "searchapi.eastmoney.com"
+
+HOSTS = {
+    # 行情类（排行）：实时主机排第一，不可达时退到延迟分片（数据落后约 15 分钟）
+    "quote": ("push2.eastmoney.com", "push2delay2.eastmoney.com",
+              "push2delay.eastmoney.com"),
+    # 分时资金流：push2 本机不通（实测空响应），延迟分片排第一
+    "minute": ("push2delay2.eastmoney.com", "push2delay.eastmoney.com",
+               "push2.eastmoney.com"),
+    # 日线资金流（多日）：只有 push2his / push2test 给多日，push2delay 只给最近 1 天
+    "day": ("push2his.eastmoney.com", "push2test.eastmoney.com",
+            "push2delay.eastmoney.com"),
+}
+
+# 排序维度（clist 的 fid）
+SORT_FIELDS = {
+    "f62": "主力净流入", "f66": "超大单", "f72": "大单",
+    "f184": "主力净占比", "f6": "成交额", "f3": "涨跌幅",
+}
+MAX_N = 200            # 排行单次最多取多少只（别把上游打爆）
+TIMEOUT = 4.0          # 单次尝试超时
+DEADLINE = 8.0         # 一轮取数（跨主机）的总预算
+COOLDOWN = 20.0        # 失败主机的冷却期
+MAX_WORKERS = 8        # 上游并发上限（参考项目实测：40 个并发会被上游限流）
+TOP_N = 20
+MIN_OK_RATIO = 0.6     # Top20 批量取数：成功不足六成即判整体失败
+
+TTL = {
+    "ranking": 5.0,    # 排行（前端最快 5s 轮询）
+    "minute": 10.0,    # 单只分时
+    "day": 60.0,       # 单只日线
+    "top20": 20.0,     # Top20 分时（40 只上游抓取，前端下限 30s）
+    "multi": 60.0,     # 多周期
+}
+
+USER_AGENT = "Mozilla/5.0 (Stock_Dashboard em_flow)"
+
+_LOCK = threading.RLock()
+_CACHE = {}
+_HEALTH = {}           # (kind, host) -> 冷却截止时间戳
+
+
+class EmFlowError(Exception):
+    """上游取数失败（上层转 502）。"""
+
+
+# ============================================================
+# 代码转换
+# ============================================================
+
+def _bare(code):
+    c = (code or "").strip().upper()
+    if "." in c:
+        c = c.split(".")[0]
+    if not (len(c) == 6 and c.isdigit()):
+        raise ValueError("代码需为 6 位数字: %r" % (code,))
+    return c
+
+
+def _is_bj(c):
+    """北交所：920xxx（新号段）/ 43xxxx / 83xxxx / 87xxxx / 88xxxx。"""
+    return c.startswith("92") or c[0] in "48"
+
+
+def secid_of(code):
+    """6 位代码 → 东财 secid（`1.600519` 沪 / `0.300750` 深 / `0.920001` 北交所）。
+
+    ⚠️ 沪市只看首位 6（900xxx 沪 B 也是 1）；北交所的 920xxx 首位是 9，
+    但它的 secid 前缀是 **0**，不能按首位一刀切。
+    """
+    c = _bare(code)
+    if _is_bj(c):
+        return "0." + c
+    return ("1." if c[0] in "69" else "0.") + c
+
+
+def dash_code(code):
+    """6 位代码 → 看板侧栏用的带后缀代码（`600519.SH` / `300750.SZ` / `920001.BJ`）。"""
+    c = _bare(code)
+    if _is_bj(c):
+        return c + ".BJ"
+    if c[0] in "69":
+        return c + ".SH"
+    return c + ".SZ"
+
+
+# ============================================================
+# 解析（纯函数）
+# ============================================================
+
+def _num(v):
+    """转 float；`"-"` / 空 / 非数字 / NaN / inf → None（绝不当 0）。"""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, str):
+        v = v.strip()
+        if not v or v == "-":
+            return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+# 排行字段：东财 f 编号 → 我们的字段名
+_RANK_FIELDS = {
+    "price": "f2", "change_pct": "f3", "amount": "f6",
+    "main_net": "f62", "main_ratio": "f184",
+    "super_net": "f66", "super_ratio": "f69",
+    "large_net": "f72", "large_ratio": "f75",
+    "medium_net": "f78", "medium_ratio": "f81",
+    "small_net": "f84", "small_ratio": "f87",
+    "ts": "f124",
+}
+RANK_FIELDS = "f12,f14,f2,f3,f6,f62,f184,f66,f69,f72,f75,f78,f81,f84,f87,f124"
+MINUTE_FIELDS1 = "f1,f2,f3,f7"
+MINUTE_FIELDS2 = "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65"
+
+
+def parse_ranking(resp):
+    """`clist/get` 响应 → 列表。每项带 12 列字段 + `secid` / `dash`。
+
+    空 / 坏输入返回 `[]`；缺失值（东财给 `"-"`）是 `None`。
+    """
+    out = []
+    data = resp.get("data") if isinstance(resp, dict) else None
+    diff = data.get("diff") if isinstance(data, dict) else None
+    if not isinstance(diff, (list, tuple)):
+        return out
+    for x in diff:
+        if not isinstance(x, dict):
+            continue
+        code = str(x.get("f12") or "").strip()
+        if not (len(code) == 6 and code.isdigit()):
+            continue
+        try:
+            it = {"code": code, "name": str(x.get("f14") or "").strip(),
+                  "secid": secid_of(code), "dash": dash_code(code)}
+        except ValueError:
+            continue
+        for k, f in _RANK_FIELDS.items():
+            it[k] = _num(x.get(f))
+        out.append(it)
+    return out
+
+
+def parse_minute(resp):
+    """`fflow/kline/get` 响应 → `{code, name, date, points}`。
+
+    `points[i] = {time, main, small, medium, large, super}`，单位**元**。
+    坏行跳过（不补 0）；整体不是 dict → 全空。
+    """
+    empty = {"code": "", "name": "", "date": None, "points": []}
+    data = resp.get("data") if isinstance(resp, dict) else None
+    if not isinstance(data, dict):
+        return empty
+    pts, date = [], None
+    for row in data.get("klines") or []:
+        parts = str(row).split(",")
+        if len(parts) < 6:
+            continue
+        dt = parts[0].strip()                 # "2026-12-11 09:31"
+        if len(dt) < 16:
+            continue
+        vals = [_num(p) for p in parts[1:6]]
+        if any(v is None for v in vals):
+            continue
+        if date is None:
+            date = dt[:10]
+        pts.append({"time": dt[11:16], "main": vals[0], "small": vals[1],
+                    "medium": vals[2], "large": vals[3], "super": vals[4]})
+    return {"code": str(data.get("code") or ""), "name": str(data.get("name") or ""),
+            "date": date, "points": pts}
+
+
+def parse_day(resp):
+    """`fflow/daykline/get` 响应 → 列表（升序）。
+
+    每项 `{date, main, small, medium, large, super, main_ratio, small_ratio,
+    medium_ratio, large_ratio, super_ratio, close, change_pct}`。
+    """
+    out = []
+    data = resp.get("data") if isinstance(resp, dict) else None
+    if not isinstance(data, dict):
+        return out
+    keys = ("main", "small", "medium", "large", "super", "main_ratio",
+            "small_ratio", "medium_ratio", "large_ratio", "super_ratio",
+            "close", "change_pct")
+    for row in data.get("klines") or []:
+        parts = str(row).split(",")
+        if len(parts) < 6:
+            continue
+        d = parts[0].strip()
+        if len(d) != 10:
+            continue
+        it = {"date": d}
+        for i, k in enumerate(keys, start=1):
+            it[k] = _num(parts[i]) if i < len(parts) else None
+        out.append(it)
+    return out
+
+
+def sum_last_days(items, n):
+    """取最后 n 天（按日期升序的尾部）求主力净额之和。
+
+    返回 `(合计, 实际有数据的天数)` —— **天数如实给**，不足 n 天就是不足，
+    不拿 0 充数（上层要显示「(8/10 天)」）。
+    """
+    sel = list(items or [])[-max(1, int(n)):]
+    total = sum(x.get("main") or 0.0 for x in sel)
+    return total, len(sel)
+
+
+# ============================================================
+# HTTP（带主机降级链 + 冷却）
+# ============================================================
+
+def _get_json(host, path, params, timeout):
+    url = "https://%s%s?%s" % (host, path, urllib.parse.urlencode(params))
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+    if not raw:
+        # 「能连通但返回空壳」—— 实测 push2 的分时资金流就是这样，必须当失败
+        raise EmFlowError("空响应")
+    return json.loads(raw.decode("utf-8", "replace"))
+
+
+def _host_order(kind):
+    """健康的主机在前，冷却中的在后（都冷却时仍会兜底试一遍）。"""
+    now = time.time()
+    with _LOCK:
+        good = [h for h in HOSTS[kind] if _HEALTH.get((kind, h), 0) <= now]
+        bad = [h for h in HOSTS[kind] if _HEALTH.get((kind, h), 0) > now]
+    return good + bad, bool(bad)
+
+
+def _mark(kind, host, ok):
+    with _LOCK:
+        if ok:
+            _HEALTH.pop((kind, host), None)
+        else:
+            _HEALTH[(kind, host)] = time.time() + COOLDOWN
+
+
+def _fetch(kind, path, params, accept=None):
+    """按降级链取一次数。返回 `(resp, host)`；全部失败抛 `EmFlowError`。
+
+    `accept(resp)` 返回 False 时视为「这台主机此刻没数据」，继续试下一台
+    （实测盘中延迟分片会返回空 klines，而同一时刻另一台有数据）。
+    """
+    order, _all_bad = _host_order(kind)
+    deadline = time.time() + DEADLINE
+    last = None
+    for host in order:
+        left = deadline - time.time()
+        if left <= 0:
+            break
+        try:
+            resp = _get_json(host, path, params, min(TIMEOUT, left))
+            if accept is not None and not accept(resp):
+                raise EmFlowError("该主机此刻无数据")
+            _mark(kind, host, True)
+            return resp, host
+        except (urllib.error.URLError, OSError, ValueError, EmFlowError) as e:
+            last = "%s: %s" % (host, type(e).__name__)
+            _mark(kind, host, False)
+            logger.warning("东财取数失败 %s %s", kind, last)
+    raise EmFlowError("东方财富接口不可达（%s）" % (last or kind))
+
+
+def _cached(key, ttl, loader):
+    """带 TTL 的缓存。`loader` 抛异常时**不缓存**、原样抛出。"""
+    now = time.time()
+    with _LOCK:
+        hit = _CACHE.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+    val = loader()
+    with _LOCK:
+        _CACHE[key] = (time.time(), val)
+    return val
+
+
+# ============================================================
+# 取数
+# ============================================================
+
+def ranking(order="desc", n=50, sort="f62"):
+    """全市场主力资金排行。返回 `{items, total, ts, host}`。
+
+    `order="desc"` 流入榜、`"asc"` 流出榜；`sort` 见 `SORT_FIELDS`。
+    `n` 会被夹到 `1..MAX_N`。
+    """
+    if sort not in SORT_FIELDS:
+        raise ValueError("sort 仅支持 %s" % sorted(SORT_FIELDS))
+    n = max(1, min(int(n or 50), MAX_N))
+    po = 0 if order == "asc" else 1
+
+    def _load():
+        resp, host = _fetch(
+            "quote", "/api/qt/clist/get",
+            {"pn": 1, "pz": n, "po": po, "np": 1, "fltt": 2, "invt": 2,
+             "fid": sort, "fs": FS, "fields": RANK_FIELDS, "ut": UT},
+            accept=lambda r: bool(parse_ranking(r)))
+        items = parse_ranking(resp)
+        total = int((resp.get("data") or {}).get("total") or 0)
+        ts = max([(it.get("ts") or 0) for it in items] or [0])
+        return {"items": items, "total": total, "ts": ts, "host": host}
+
+    return _cached(("ranking", order, n, sort), TTL["ranking"], _load)
+
+
+def minute_flow(secid):
+    """单只当日分时资金流（每分钟累计）。返回 `parse_minute()` 的形状。"""
+    def _load():
+        resp, _host = _fetch(
+            "minute", "/api/qt/stock/fflow/kline/get",
+            {"lmt": 0, "klt": 1, "secid": secid, "fields1": MINUTE_FIELDS1,
+             "fields2": MINUTE_FIELDS2, "ut": UT},
+            accept=lambda r: bool(parse_minute(r)["points"]))
+        m = parse_minute(resp)
+        if not m["points"]:
+            raise EmFlowError("分时资金流为空: %s" % secid)
+        return m
+
+    return _cached(("minute", secid), TTL["minute"], _load)
+
+
+def day_flow(secid, days=10):
+    """单只近 N 日日线资金流（升序）。"""
+    n = max(1, min(int(days or 10), 120))
+
+    def _load():
+        resp, _host = _fetch(
+            "day", "/api/qt/stock/fflow/daykline/get",
+            {"lmt": n, "klt": 101, "secid": secid, "fields1": MINUTE_FIELDS1,
+             "fields2": MINUTE_FIELDS2, "ut": UT},
+            accept=lambda r: bool(parse_day(r)))
+        d = parse_day(resp)
+        if not d:
+            raise EmFlowError("日线资金流为空: %s" % secid)
+        return d
+
+    return _cached(("day", secid, n), TTL["day"], _load)
+
+
+def _batch(fn, secids):
+    """并发取一批，单只失败记 None（**不抛**）。"""
+    res = {}
+    with ThreadPoolExecutor(max_workers=MAX_WORKERS) as ex:
+        futs = {ex.submit(fn, s): s for s in secids}
+        for f, s in futs.items():
+            try:
+                res[s] = f.result()
+            except Exception as e:      # 单只失败可容忍，整体够六成就行
+                logger.warning("批量取数单只失败 %s: %s", s, type(e).__name__)
+                res[s] = None
+    return res
+
+
+def _top20_lists():
+    """今日主力净流入 Top20 / 流出 Top20（两边都按**主力净流入**排）。"""
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        fi = ex.submit(ranking, "desc", TOP_N, "f62")
+        fo = ex.submit(ranking, "asc", TOP_N, "f62")
+        return fi.result()["items"], fo.result()["items"]
+
+
+def top20_flow():
+    """Top20 流入/流出个股的**当日分时主力净流入曲线**。
+
+    返回 `{date, inflow, outflow, ok_count, expected, fetched_at}`，
+    `inflow[i] = {code, name, dash, date, net, points: [[时间, 累计主力净额], ...]}`。
+
+    ⚠️ 开盘前后各只股票的分钟数据是**陆续**滚到新交易日的：只保留
+    **覆盖股票最多**的那一天（并列取较晚），否则会出现"20 只里只画出 3 根"
+    （参考项目踩过）。
+    """
+    def _load():
+        ins, outs = _top20_lists()
+        items = ins + outs
+        res = _batch(minute_flow, [x["secid"] for x in items])
+        dates = Counter(m["date"] for m in res.values() if m and m["points"])
+        if not dates:
+            raise EmFlowError("Top20 分时全部取数失败")
+        best = max(dates, key=lambda d: (dates[d], d))
+        ok = sum(1 for m in res.values() if m and m["points"] and m["date"] == best)
+        if ok < MIN_OK_RATIO * len(items):
+            raise EmFlowError("Top20 分时取数不足六成（%d/%d）" % (ok, len(items)))
+
+        def pack(rows):
+            out = []
+            for x in rows:
+                m = res.get(x["secid"])
+                if not m or not m["points"] or m["date"] != best:
+                    continue
+                out.append({"code": x["code"], "name": x["name"], "dash": x["dash"],
+                            "date": best, "net": x["main_net"],
+                            "points": [[p["time"], p["main"]] for p in m["points"]]})
+            return out
+
+        return {"date": best, "inflow": pack(ins), "outflow": pack(outs),
+                "ok_count": ok, "expected": len(items), "fetched_at": int(time.time())}
+
+    return _cached("top20", TTL["top20"], _load)
+
+
+def top20_multi():
+    """今日 Top20 的近 3 / 5 / 10 日**累计**主力净流入。
+
+    返回 `{day3: {inflow, outflow}, day5: ..., day10: ..., fetched_at}`，
+    每只 `{code, name, dash, net, today, days}` —— `days` 是**实际有数据的天数**
+    （某天没进榜就没记录，不会被当成 0 充数）。
+    """
+    def _load():
+        ins, outs = _top20_lists()
+        items = ins + outs
+        res = _batch(lambda s: day_flow(s, 10), [x["secid"] for x in items])
+        out = {"fetched_at": int(time.time())}
+        for n, key in ((3, "day3"), (5, "day5"), (10, "day10")):
+            def pack(rows, n=n):
+                lst = []
+                for x in rows:
+                    days = res.get(x["secid"]) or []
+                    tot, cnt = sum_last_days(days, n)
+                    lst.append({"code": x["code"], "name": x["name"], "dash": x["dash"],
+                                "net": tot, "today": x["main_net"], "days": cnt})
+                return lst
+            out[key] = {"inflow": pack(ins), "outflow": pack(outs)}
+        return out
+
+    return _cached("multi", TTL["multi"], _load)
+
+
+# 搜索结果里**不**是 A 股的类型（secid 前缀 + 名称双重把关）
+_NOT_A_SHARE = ("港", "基金", "债", "指数", "期货", "期权", "B股", "回购", "权证")
+
+
+def search(q, count=10):
+    """全市场搜索（代码 / 拼音；中文名由上层用本地榜单兜底）。
+
+    返回 `[{code, name, secid, dash}]`，**只保留 A 股**。
+    """
+    q = (q or "").strip()
+    if not q:
+        return []
+
+    def _load():
+        url = "https://%s/api/suggest/get?%s" % (
+            SEARCH_HOST, urllib.parse.urlencode(
+                {"input": q, "type": 14, "token": SEARCH_TOKEN,
+                 "count": max(1, min(int(count or 10), 20))}))
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            resp = json.loads(r.read().decode("utf-8", "replace"))
+        rows = ((resp.get("QuotationCodeTable") or {}).get("Data")) or []
+        out, seen = [], set()
+        for x in rows:
+            if not isinstance(x, dict):
+                continue
+            code = str(x.get("Code") or "").strip()
+            secid = str(x.get("QuoteID") or "").strip()
+            kind = str(x.get("SecurityTypeName") or "")
+            if not (len(code) == 6 and code.isdigit()):
+                continue
+            if secid not in ("0." + code, "1." + code):
+                continue          # 港股/基金的 QuoteID 前缀不是 0/1
+            if any(t in kind for t in _NOT_A_SHARE):
+                continue
+            if code in seen:
+                continue
+            seen.add(code)
+            out.append({"code": code, "name": str(x.get("Name") or "").strip(),
+                        "secid": secid_of(code), "dash": dash_code(code)})
+        return out
+
+    try:
+        return _cached(("search", q, int(count or 10)), 30.0, _load)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        logger.warning("东财搜索失败: %s", type(e).__name__)
+        return []

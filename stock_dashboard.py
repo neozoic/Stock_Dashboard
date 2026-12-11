@@ -3121,6 +3121,11 @@ class Handler(BaseHTTPRequestHandler):
         # 提醒类型元数据（前端渲染勾选框/徽章用）—— 单一真相源是 remind_calc
         elif route == "/api/remind/types":
             self._serve_remind_types()
+        # ---- 东方财富主力资金（Top20 实时动态 / 多周期 / 全市场排行）----
+        # ⚠️ 全部走 em_flow（只用标准库），**不碰通达信、不占 TQ 槽位**。
+        elif route in ("/api/em/ranking", "/api/em/top20-flow",
+                       "/api/em/top20-multi", "/api/em/search"):
+            self._serve_em(route)
         else:
             # 兜底：仅放行显式白名单内的静态文件（前端实际需要的资源）。
             # 任何 dotfile（.env/.git/...）、源码、未列名文件一律 404，
@@ -3137,6 +3142,8 @@ class Handler(BaseHTTPRequestHandler):
                 "clock.js": "application/javascript; charset=utf-8",
                 "drawer.js": "application/javascript; charset=utf-8",
                 "drawer.css": "text/css; charset=utf-8",
+                "em_panels.js": "application/javascript; charset=utf-8",
+                "em_panels.css": "text/css; charset=utf-8",
                 "echarts.min.js": "application/javascript; charset=utf-8",
                 "mock_data.js": "application/javascript; charset=utf-8",
                 "favicon.ico": "image/x-icon",
@@ -4169,6 +4176,87 @@ class Handler(BaseHTTPRequestHandler):
             self._wl_error(e)
             return
         self._send_json_response(200, {"ok": True, "item": item})
+
+    def _serve_em(self, route):
+        """GET /api/em/ranking | /api/em/top20-flow | /api/em/top20-multi | /api/em/search
+
+        数据源是**东方财富**（主力净流入 = 超大单 + 大单），与页面上原有的
+        同花顺「个股资金 TOP」不是同一个口径 —— 两张表的数值/名次不同是正常的。
+
+        统一返回 `{"ok": True, "data": {...}}`；上游不可达 → 502（前端保留上一版
+        画面并标「刷新失败」，不清空）。参数错 → 400。
+        """
+        from urllib.parse import urlparse, parse_qs
+        qs = parse_qs(urlparse(self.path).query)
+        try:
+            import em_flow
+        except Exception as e:
+            logger.warning("em_flow 不可用: %s", type(e).__name__)
+            self._send_json_response(503, {"ok": False, "code": 503,
+                                           "error": "em_flow_unavailable"})
+            return
+        try:
+            if route == "/api/em/ranking":
+                sort = (qs.get("sort", ["f62"])[0] or "f62").strip()
+                order = (qs.get("order", ["desc"])[0] or "desc").strip()
+                if sort not in em_flow.SORT_FIELDS:
+                    self._send_json_response(400, {
+                        "ok": False, "code": 400, "error": "invalid_sort",
+                        "message": "sort 仅支持 %s" % sorted(em_flow.SORT_FIELDS)})
+                    return
+                if order not in ("desc", "asc"):
+                    self._send_json_response(400, {
+                        "ok": False, "code": 400, "error": "invalid_order",
+                        "message": "order 仅支持 desc / asc"})
+                    return
+                try:
+                    n = int(qs.get("n", ["50"])[0] or 50)
+                except ValueError:
+                    n = 50
+                data = em_flow.ranking(order, n, sort)
+            elif route == "/api/em/top20-flow":
+                data = em_flow.top20_flow()
+            elif route == "/api/em/top20-multi":
+                data = em_flow.top20_multi()
+            else:
+                q = (qs.get("q", [""])[0] or "").strip()
+                if not q:
+                    self._send_json_response(400, {
+                        "ok": False, "code": 400, "error": "empty_query",
+                        "message": "q 不能为空"})
+                    return
+                items = em_flow.search(q, 10)
+                # 中文名东财建议接口查不到（实测「兆易创新」返回 0 条，
+                # 代码/拼音能查到）→ 用看板自己的 A 股列表兜底。
+                if not items and any(ord(ch) > 127 for ch in q):
+                    try:
+                        import watchlist_search as _ws
+                        hits, _hk, _fd = _ws.search(q, 10)
+                        for h in hits:
+                            code = (h.get("code") or "").split(".")[0]
+                            if len(code) == 6 and code.isdigit():
+                                items.append({"code": code, "name": h.get("name") or "",
+                                              "secid": em_flow.secid_of(code),
+                                              "dash": h.get("code")})
+                    except Exception as e:
+                        logger.warning("本地名称搜索兜底失败: %s", type(e).__name__)
+                data = {"items": items}
+        except ValueError as e:
+            self._send_json_response(400, {"ok": False, "code": 400,
+                                           "error": "bad_request", "message": str(e)})
+            return
+        except em_flow.EmFlowError as e:
+            logger.warning("东财取数失败 %s: %s", route, e)
+            self._send_json_response(502, {"ok": False, "code": 502,
+                                           "error": "upstream_unavailable",
+                                           "message": str(e)})
+            return
+        except Exception as e:
+            logger.warning("东财接口异常 %s: %s", route, type(e).__name__)
+            self._send_json_response(500, {"ok": False, "code": 500,
+                                           "error": "internal_error"})
+            return
+        self._send_json_response(200, {"ok": True, "data": data})
 
     def _serve_remind_types(self):
         """GET /api/remind/types — 提醒类型元数据

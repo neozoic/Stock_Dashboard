@@ -209,6 +209,8 @@
   }
 </style>
 <link rel="stylesheet" href="common.css">
+<link rel="stylesheet" href="drawer.css">
+<link rel="stylesheet" href="em_panels.css">
 </head>
 <body>
 <header class="topbar">
@@ -225,11 +227,110 @@
     </nav>
     <span class="clock-groups"></span>
     <span class="next-pill">下次刷新 <b><span id="next">10s</span></b></span>
+    <!-- 主力资金三栏目的刷新节奏（只管这三块；页面原有 10s 心跳不变） -->
+    <label class="em-refresh" title="主力资金三栏目（Top20 / 多周期 / 排行）的自动刷新节奏；各面板有下限，非交易时段降频 10 倍">主力刷新
+      <select id="em-refresh">
+        <option value="0">关闭</option>
+        <option value="5">5 秒</option>
+        <option value="10" selected>10 秒</option>
+        <option value="30">30 秒</option>
+        <option value="60">60 秒</option>
+      </select>
+    </label>
+    <span class="em-status" id="em-status"></span>
   </div>
 </header>
 
 <main class="wrap">
 <div class="err" id="err"></div>
+
+<!-- ============ 主力资金（东方财富口径）============
+     主力净流入 = 超大单 + 大单。下面的「个股资金 TOP」是同花顺口径，两者不同。 -->
+<div class="sec-title">主力资金 · 东方财富</div>
+<section class="em-wrap">
+  <div class="card chart" id="em-top20">
+    <h2 class="accent-up">主力资金 Top20 个股流入 / 流出明细 · 实时动态 <span class="meta" id="em-top20-meta">加载中…</span></h2>
+    <p class="hint">口径：<b>东方财富主力净流入</b>（超大单 + 大单）的<b>当日分时累计</b> —— 每只股票一条线；
+      横轴 09:30–15:00（11:30 与 13:00 相邻，午间休市不占宽度）。</p>
+    <div class="em-pair">
+      <div>
+        <p class="em-sub"><span class="in">流入 Top20</span> · 主力净流入（红系）</p>
+        <div class="em-chart" id="em-top20-in"></div>
+      </div>
+      <div>
+        <p class="em-sub"><span class="out">流出 Top20</span> · 主力净流入（绿系）</p>
+        <div class="em-chart" id="em-top20-out"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card chart" id="em-multi">
+    <h2>多周期 Top20 资金流向（3日 / 5日 / 10日） <span class="meta" id="em-multi-meta">加载中…</span></h2>
+    <p class="hint">横轴是<b>今日</b> Top20 的股票，柱高是<b>近 N 日累计</b>主力净流入 —— 两个量互相独立，
+      流入榜里出现零轴以下的柱子是正常的（今天大额流入、前几天净流出更多）。悬停可看该股实际有数据的天数。</p>
+    <div class="em-multi">
+      <div class="em-period">
+        <h3>3 日 Top20</h3>
+        <p class="em-sub"><span class="in">流入 Top20（红）</span></p>
+        <div class="em-mchart" id="em-m3-in"></div>
+        <p class="em-sub"><span class="out">流出 Top20（绿）</span></p>
+        <div class="em-mchart" id="em-m3-out"></div>
+      </div>
+      <div class="em-period">
+        <h3>5 日 Top20</h3>
+        <p class="em-sub"><span class="in">流入 Top20（红）</span></p>
+        <div class="em-mchart" id="em-m5-in"></div>
+        <p class="em-sub"><span class="out">流出 Top20（绿）</span></p>
+        <div class="em-mchart" id="em-m5-out"></div>
+      </div>
+      <div class="em-period">
+        <h3>10 日 Top20</h3>
+        <p class="em-sub"><span class="in">流入 Top20（红）</span></p>
+        <div class="em-mchart" id="em-m10-in"></div>
+        <p class="em-sub"><span class="out">流出 Top20（绿）</span></p>
+        <div class="em-mchart" id="em-m10-out"></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="em-rank">
+    <h2>全市场主力资金排行 <span class="meta" id="em-rank-meta">加载中…</span></h2>
+    <div class="em-controls">
+      <label>排序维度
+        <select id="em-sort">
+          <option value="f62" selected>主力净流入</option>
+          <option value="f66">超大单</option>
+          <option value="f72">大单</option>
+          <option value="f184">主力净占比</option>
+          <option value="f6">成交额</option>
+          <option value="f3">涨跌幅</option>
+        </select>
+      </label>
+      <label>方向
+        <select id="em-order">
+          <option value="desc" selected>降序（流入榜）</option>
+          <option value="asc">升序（流出榜）</option>
+        </select>
+      </label>
+      <label>数量
+        <select id="em-n">
+          <option value="30">30</option>
+          <option value="50" selected>50</option>
+          <option value="100">100</option>
+          <option value="150">150</option>
+        </select>
+      </label>
+      <div class="em-search-box">
+        <input id="em-q" placeholder="搜代码 / 名称 / 拼音" autocomplete="off"
+               title="先筛已加载的行；不在榜的股票会走全市场搜索，点建议直接打开 K 线">
+        <div class="em-suggest" id="em-suggest" hidden></div>
+      </div>
+    </div>
+    <div class="em-table-wrap">
+      <table class="em-table" id="em-rank-table"></table>
+    </div>
+  </div>
+</section>
 
 <div class="sec-title">总览</div>
 <section class="hero">
@@ -347,6 +448,8 @@
 
 <script src="common.js"></script>
 <script src="clock.js"></script>
+<script src="drawer.js"></script>
+<script src="em_panels.js"></script>
 <script>
 const charts = {
   stock: echarts.init(document.getElementById("trend-stock")),

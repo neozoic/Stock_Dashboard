@@ -1,0 +1,120 @@
+/* ============================================================
+   东方财富主力资金三栏目（Top20 实时动态 / 多周期 / 全市场排行）
+   ============================================================
+   通用件（.card / .sec-title / .meta / .hint / .pos / .neg / table.dash）
+   都在 common.css 与 dashboard.html 里，这里只放这三块独有的。
+   配色只用设计令牌：红绿归涨跌，分类色由 JS 按色相生成（20 条线要互相分得开，
+   5 色分类色板不够用 —— 图例文字是二级编码）。 */
+
+.em-wrap { display: flex; flex-direction: column; gap: var(--s-4); }
+/* 刷新失败时的 meta 文字（默认是弱色，失败要能一眼看出来） */
+.meta.is-err, .em-status.is-err { color: var(--warn-ink); }
+
+/* ---------- Top20 实时动态：左右双图 ---------- */
+.em-pair {
+  display: grid; grid-template-columns: 1fr; gap: var(--s-4);
+}
+@media (min-width: 1100px) {
+  .em-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.em-chart { width: 100%; height: 440px; position: relative; }
+.em-sub {
+  font-size: var(--t-11); color: var(--ink-3);
+  margin: 2px 0 0;
+}
+.em-sub .in { color: var(--up-ink); }
+.em-sub .out { color: var(--down-ink); }
+
+/* ---------- 多周期：3 列 ×（流入 / 流出） ---------- */
+.em-multi {
+  display: grid; grid-template-columns: 1fr; gap: var(--s-4);
+}
+@media (min-width: 900px) {
+  .em-multi { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+.em-period {
+  border: 1px solid var(--line-1); border-radius: var(--r-sm);
+  padding: 8px 8px 4px;
+  display: flex; flex-direction: column; gap: 6px;
+}
+.em-period > h3 {
+  margin: 0; font-size: var(--t-12); font-weight: 600; color: var(--ink-2);
+}
+.em-mchart { width: 100%; height: 420px; }
+
+/* ---------- 全市场排行 ---------- */
+.em-controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  margin: 4px 0 8px;
+}
+.em-controls label {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--t-11); color: var(--ink-3);
+}
+.em-controls select, .em-controls input {
+  font: inherit; font-size: var(--t-12); color: var(--ink-1);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line-2); border-radius: var(--r-sm);
+  padding: 4px 8px;
+}
+.em-controls input { width: 190px; }
+.em-controls select:focus, .em-controls input:focus {
+  outline: none; border-color: var(--info-line);
+  box-shadow: 0 0 0 2px var(--info-wash);
+}
+.em-status { font-size: var(--t-11); color: var(--ink-3); margin-left: auto; }
+.em-status.is-err { color: var(--warn-ink); }
+
+.em-search-box { position: relative; }
+.em-suggest {
+  position: absolute; z-index: 20; top: 100%; left: 0; margin-top: 2px;
+  min-width: 260px; max-height: 280px; overflow-y: auto;
+  background: var(--surface-1); border: 1px solid var(--line-2);
+  border-radius: var(--r-sm); box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+}
+.em-suggest[hidden] { display: none; }
+.em-suggest .it {
+  display: flex; gap: 10px; align-items: baseline;
+  padding: 6px 10px; font-size: var(--t-12); cursor: pointer;
+}
+.em-suggest .it:hover, .em-suggest .it.is-active { background: var(--info-wash); }
+.em-suggest .it .c { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.em-suggest .it .n { color: var(--ink-1); }
+.em-suggest .it .hint { margin-left: auto; color: var(--ink-4); font-size: var(--t-10); }
+
+/* 整表铺开，不在面板内部滚动（参考项目的取舍：行数由「数量」决定） */
+.em-table-wrap { overflow-x: auto; }
+table.em-table { width: 100%; border-collapse: collapse; font-size: var(--t-12); }
+table.em-table thead th {
+  position: sticky; top: 0; z-index: 1;
+  text-align: right; font-weight: 500; color: var(--ink-3);
+  font-size: var(--t-11); padding: 7px 10px; white-space: nowrap;
+  background: var(--surface-1);
+  border-bottom: 1px solid var(--line-1);
+}
+table.em-table thead th.l { text-align: left; }
+table.em-table tbody td {
+  padding: 6px 10px; text-align: right; white-space: nowrap;
+  border-bottom: 1px solid rgba(255, 255, 255, .035);
+  font-variant-numeric: tabular-nums;
+}
+table.em-table tbody td.l { text-align: left; }
+table.em-table tbody td.code { color: var(--ink-3); }
+table.em-table tbody td.name { color: var(--ink-1); font-weight: 600; }
+table.em-table tbody tr { cursor: pointer; }
+table.em-table tbody tr:hover td { background: rgba(255, 255, 255, .03); }
+table.em-table tbody tr.is-sel td { background: var(--info-wash); }
+table.em-table td.main { font-weight: 700; }
+table.em-table td.dim { color: var(--ink-3); }
+
+/* 顶栏的自动刷新下拉 */
+.em-refresh {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: var(--t-11); color: var(--ink-3); white-space: nowrap;
+}
+.em-refresh select {
+  font: inherit; font-size: var(--t-11); color: var(--ink-1);
+  background: var(--surface-sunken);
+  border: 1px solid var(--line-2); border-radius: var(--r-sm);
+  padding: 3px 6px;
+}

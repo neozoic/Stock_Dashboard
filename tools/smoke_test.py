@@ -601,6 +601,8 @@ def main() -> int:
                     help="只跑 [17] 加密货币组（开发时快速迭代用）")
     ap.add_argument("--only-vol", action="store_true",
                     help="只跑 [20] 成交量着色组（纯前端静态检查，秒级）")
+    ap.add_argument("--only-em", action="store_true",
+                    help="只跑 [21] 东财主力资金组（开发时快速迭代用）")
     args = ap.parse_args()
     base = (args.url or f"http://127.0.0.1:{args.port}").rstrip("/")
 
@@ -614,6 +616,10 @@ def main() -> int:
 
     if args.only_vol:
         vol_color_group()
+        return _finish()
+
+    if args.only_em:
+        em_flow_group(base)
         return _finish()
 
     # ---------- 1. 存活与健康 ----------
@@ -2242,6 +2248,9 @@ def main() -> int:
     # ---------- 20. 成交量柱着色（通达信 VOLSTICK 口径） ----------
     vol_color_group()
 
+    # ---------- 21. 东财主力资金（Top20 / 多周期 / 排行） ----------
+    em_flow_group(base)
+
     # ---------- 17. 加密货币（BTCUSDT） ----------
     crypto_group(base)
 
@@ -2308,6 +2317,305 @@ def vol_color_group():
               "(close[i] >= open[i]) ? COLOR_UP : COLOR_DOWN" in dsh, "")
     except Exception as e:
         check("成交量着色源码检查", False, str(e)[:120])
+
+
+# ============================================================
+# [21] 东财主力资金：Top20 实时动态 / 多周期 / 全市场排行 —— 2026-12-11
+# ============================================================
+# 数据源是**东方财富**（主力净流入 = 超大单 + 大单），与参考项目同口径；
+# 看板原有的「个股资金 TOP」是同花顺口径，两者数值/名次不同是正常的。
+#
+# ⚠️ 硬约束：`em_flow` 顶层只用标准库，**不 import 任何项目模块**
+#    （更不能碰 tdx_client）—— 冒烟测试直接 import 它。
+
+def em_flow_group(base):
+    print("\n[21] 东财主力资金（Top20 实时动态 / 多周期 / 全市场排行）")
+    if PROJECT_DIR not in sys.path:
+        sys.path.insert(0, PROJECT_DIR)
+
+    # ---------- A. 纯逻辑 ----------
+    try:
+        import em_flow as em
+        check("em_flow 可导入（无通达信副作用）", True)
+    except Exception as e:
+        check("em_flow 可导入（无通达信副作用）", False, f"{type(e).__name__}: {e}")
+        em = None
+
+    if em is not None:
+        try:
+            check("secid_of 沪/深/北交所",
+                  em.secid_of("600519") == "1.600519"
+                  and em.secid_of("300750") == "0.300750"
+                  and em.secid_of("920001") == "0.920001"
+                  and em.secid_of("688825") == "1.688825", "")
+            check("dash_code 转成侧栏用的带后缀代码",
+                  em.dash_code("600519") == "600519.SH"
+                  and em.dash_code("300750") == "300750.SZ"
+                  and em.dash_code("920001") == "920001.BJ", "")
+        except Exception as e:
+            check("代码转换", False, f"{type(e).__name__}: {e}")
+
+        # 真实响应样本（2026-12-11 盘后录的，push2delay2 / push2his）
+        _rk = {"rc": 0, "data": {"total": 5567, "diff": [
+            {"f2": 39.77, "f3": -4.74, "f6": 20211575215.0, "f12": "688825",
+             "f14": "长鑫科技", "f62": 2334314240.0, "f66": 698120448.0, "f69": 3.45,
+             "f72": 1636193792.0, "f75": 8.1, "f78": -3046087872.0, "f81": -15.07,
+             "f84": 711773648.0, "f87": 3.52, "f124": 1796976709, "f184": 11.55},
+            {"f2": "-", "f3": "-", "f6": "-", "f12": "300750", "f14": "宁德时代",
+             "f62": "-", "f66": "-", "f69": "-", "f72": "-", "f75": "-",
+             "f78": "-", "f81": "-", "f84": "-", "f87": "-", "f124": "-", "f184": "-"},
+        ]}}
+        try:
+            items = em.parse_ranking(_rk)
+            a = items[0]
+            check("parse_ranking 映射 12 列字段",
+                  len(items) == 2 and a["code"] == "688825" and a["name"] == "长鑫科技"
+                  and a["secid"] == "1.688825" and a["price"] == 39.77
+                  and a["change_pct"] == -4.74 and a["amount"] == 20211575215.0
+                  and a["main_net"] == 2334314240.0 and a["main_ratio"] == 11.55
+                  and a["super_net"] == 698120448.0 and a["super_ratio"] == 3.45
+                  and a["large_net"] == 1636193792.0 and a["large_ratio"] == 8.1
+                  and a["medium_net"] == -3046087872.0 and a["medium_ratio"] == -15.07
+                  and a["small_net"] == 711773648.0 and a["small_ratio"] == 3.52,
+                  str(a)[:160])
+            check("主力净额 = 超大单 + 大单（口径自洽）",
+                  abs(a["main_net"] - (a["super_net"] + a["large_net"])) < 1.0, "")
+            check("parse_ranking 把 '-' 转成 None（不当 0）",
+                  all(items[1][k] is None for k in
+                      ("price", "main_net", "super_net", "small_net", "main_ratio")),
+                  str(items[1])[:120])
+            check("parse_ranking 对空/坏输入返回空列表（不抛）",
+                  em.parse_ranking(None) == [] and em.parse_ranking({"data": None}) == []
+                  and em.parse_ranking({"data": {"diff": "x"}}) == [], "")
+        except Exception as e:
+            check("parse_ranking", False, f"{type(e).__name__}: {e}")
+
+        _mk = {"rc": 0, "data": {"code": "600519", "market": 1, "name": "贵州茅台",
+               "klines": [
+                   "2026-12-11 09:31,42794904.0,-30642.0,-42611661.0,-21705714.0,64500618.0",
+                   "2026-12-11 09:32,27879693.0,-30642.0,-28001168.0,-18786813.0,46666506.0",
+                   "2026-12-11 15:00,-63874688.0,-333974.0,64208656.0,-131936960.0,68062272.0",
+                   "坏行",
+               ]}}
+        try:
+            m = em.parse_minute(_mk)
+            pts = m["points"]
+            check("parse_minute → 时间 + 五档净额",
+                  m["date"] == "2026-12-11" and m["name"] == "贵州茅台"
+                  and len(pts) == 3 and pts[0]["time"] == "09:31"
+                  and pts[0]["main"] == 42794904.0 and pts[0]["small"] == -30642.0
+                  and pts[0]["medium"] == -42611661.0 and pts[0]["large"] == -21705714.0
+                  and pts[0]["super"] == 64500618.0 and pts[-1]["time"] == "15:00",
+                  str(pts[:1])[:160])
+            check("分时主力 = 超大单 + 大单（口径自洽）",
+                  abs(pts[0]["main"] - (pts[0]["super"] + pts[0]["large"])) < 1.0, "")
+        except Exception as e:
+            check("parse_minute", False, f"{type(e).__name__}: {e}")
+
+        _dk = {"rc": 0, "data": {"code": "600519", "market": 1, "name": "贵州茅台",
+               "klines": [
+                   "2026-12-07,491415728.0,-484879.0,-490930848.0,222567488.0,268848240.0,7.46,-0.01,-7.45,3.38,4.08,1532.88,1.31,0.00,0.00",
+                   "2026-12-08,-270908560.0,-170309.0,271078880.0,-251387280.0,-19521280.0,-4.43,-0.00,4.43,-4.11,-0.32,1502.00,-2.01,0.00,0.00",
+                   "2026-12-09,-177154032.0,-388487.0,177542512.0,-238563296.0,61409264.0,-3.72,-0.01,3.72,-5.00,1.29,1523.00,1.40,0.0,0.0",
+               ]}}
+        try:
+            d = em.parse_day(_dk)
+            check("parse_day → 日期 + 五档 + 占比 + 收盘价",
+                  len(d) == 3 and d[0]["date"] == "2026-12-07"
+                  and d[0]["main"] == 491415728.0 and d[0]["super"] == 268848240.0
+                  and d[0]["main_ratio"] == 7.46 and d[0]["close"] == 1532.88
+                  and d[0]["change_pct"] == 1.31, str(d[0])[:160])
+            tot, days = em.sum_last_days(d, 3)
+            check("sum_last_days 取最后 N 天求和并给覆盖天数",
+                  days == 3
+                  and abs(tot - (491415728.0 - 270908560.0 - 177154032.0)) < 1.0,
+                  f"tot={tot} days={days}")
+            tot5, days5 = em.sum_last_days(d, 5)
+            check("不足 N 天时如实给天数（不拿 0 充数）",
+                  days5 == 3 and abs(tot5 - tot) < 1.0, f"tot={tot5} days={days5}")
+        except Exception as e:
+            check("parse_day / sum_last_days", False, f"{type(e).__name__}: {e}")
+
+        # ---------- B. 实时源（真实网络） ----------
+        try:
+            rd = em.ranking("desc", 20)
+            ra = em.ranking("asc", 20)
+            ids = [x["code"] for x in rd["items"]]
+            check("流入榜 20 只、按主力净流入降序、6 位代码",
+                  len(rd["items"]) == 20 and rd["total"] > 1000
+                  and all(len(c) == 6 for c in ids)
+                  and all(rd["items"][i]["main_net"] >= rd["items"][i + 1]["main_net"]
+                          for i in range(19)),
+                  f"total={rd['total']} 首={ids[:2]}")
+            check("流出榜 20 只、按主力净流入升序（净额为负）",
+                  len(ra["items"]) == 20
+                  and all(ra["items"][i]["main_net"] <= ra["items"][i + 1]["main_net"]
+                          for i in range(19))
+                  and ra["items"][0]["main_net"] < 0,
+                  f"首={ra['items'][0]['code']} {ra['items'][0]['main_net']}")
+        except Exception as e:
+            check("em_flow.ranking 实时", False, f"{type(e).__name__}: {e}")
+        try:
+            mf = em.minute_flow("1.600519")
+            ts = [p["time"] for p in mf["points"]]
+            check("分时资金流：时间都在 09:31–15:00、数值是数字",
+                  len(ts) >= 1 and ts == sorted(ts) and ts[0] >= "09:31"
+                  and ts[-1] <= "15:00"
+                  and all(isinstance(p["main"], float) for p in mf["points"]),
+                  f"{len(ts)} 点 {ts[:1]}..{ts[-1:]}")
+            check("完整交易日恰好 240 点（09:31–11:30 + 13:01–15:00）",
+                  (len(ts) == 240) if (ts and ts[-1] == "15:00") else True,
+                  f"{len(ts)} 点")
+        except Exception as e:
+            check("em_flow.minute_flow 实时", False, f"{type(e).__name__}: {e}")
+        try:
+            t = em.top20_flow()
+            inb, outb = t["inflow"], t["outflow"]
+            check("Top20 流入/流出各 20 只、都带分时曲线",
+                  len(inb) == 20 and len(outb) == 20
+                  and all(x["points"] for x in inb + outb)
+                  and t["ok_count"] >= 24,   # 40 只里至少六成成功
+                  f"in={len(inb)} out={len(outb)} ok={t.get('ok_count')}")
+            check("Top20 分时是**同一个交易日**（不会混进两天）",
+                  len({x["date"] for x in inb + outb if x.get("date")}) == 1,
+                  str({x["date"] for x in inb + outb if x.get("date")}))
+            check("Top20 曲线的末点 = 榜单里的当日主力净额（口径对得上）",
+                  all(abs(x["points"][-1][1] - x["net"]) <= max(abs(x["net"]) * 0.02, 1e6)
+                      for x in inb[:5] + outb[:5]),
+                  str([(x["code"], x["points"][-1][1], x["net"]) for x in inb[:2]]))
+        except Exception as e:
+            check("em_flow.top20_flow 实时", False, f"{type(e).__name__}: {e}")
+        try:
+            mu = em.top20_multi()
+            ok = True
+            for k in ("day3", "day5", "day10"):
+                ok = ok and len(mu[k]["inflow"]) == 20 and len(mu[k]["outflow"]) == 20
+            check("多周期 3/5/10 日：流入/流出各 20 只",
+                  ok, f"{ {k: len(mu[k]['inflow']) for k in ('day3','day5','day10')} }")
+            d3, d5, d10 = mu["day3"], mu["day5"], mu["day10"]
+            same = all(d3["inflow"][i]["code"] == d5["inflow"][i]["code"] == d10["inflow"][i]["code"]
+                       for i in range(20))
+            check("三个周期用的是同一批今日 Top20（横轴一致）", same, "")
+            c3 = [x["days"] for x in d3["inflow"]]
+            c5 = [x["days"] for x in d5["inflow"]]
+            check("覆盖天数如实给出（3 日 ≤ 5 日 ≤ 10 日）",
+                  all(1 <= a <= b for a, b in zip(c3, c5))
+                  and all(1 <= x["days"] <= 3 for x in d3["inflow"]), f"{c3[:5]}")
+        except Exception as e:
+            check("em_flow.top20_multi 实时", False, f"{type(e).__name__}: {e}")
+        try:
+            s1 = em.search("600519")
+            s2 = em.search("zycx")
+            check("全市场搜索：代码 / 拼音都能命中，且只返回 A 股",
+                  any(x["code"] == "600519" and x["name"] == "贵州茅台" for x in s1)
+                  and any(x["code"] == "603986" for x in s2)
+                  and all(len(x["code"]) == 6 and x["secid"].split(".")[0] in ("0", "1")
+                          for x in s1 + s2),
+                  f"{[x['name'] for x in s1[:2]]} / {[x['name'] for x in s2[:3]]}")
+        except Exception as e:
+            check("em_flow.search 实时", False, f"{type(e).__name__}: {e}")
+        check("整个过程不碰通达信（不占 TQ 槽位）",
+              "tdx_client" not in sys.modules, "tdx_client 被 import 了")
+
+    # ---------- C. HTTP（需要看板重启到含新代码的版本） ----------
+    def _em_get(path):
+        st, b, _m, _h = http(f"{base}{path}", timeout=60)
+        try:
+            d = json.loads(b.decode("utf-8", "replace"))
+        except Exception:
+            d = {}
+        return st, d
+
+    st, d = _em_get("/api/em/ranking?order=desc&n=20")
+    if st == 404:
+        check("看板已带 /api/em/* 接口（重启后生效）", False, "status=404，看板还没重启到新版本")
+    else:
+        it = (d.get("data") or {}).get("items") or []
+        check("GET /api/em/ranking 200 + 20 条 + 全市场总数",
+              st == 200 and d.get("ok") is True and len(it) == 20
+              and (d.get("data") or {}).get("total", 0) > 1000,
+              f"status={st} n={len(it)}")
+        check("排行每行带 12 列字段",
+              it and all(k in it[0] for k in
+                         ("code", "name", "price", "change_pct", "main_net",
+                          "main_ratio", "super_net", "large_net", "medium_net",
+                          "small_net", "amount", "dash")), str(it[0])[:120] if it else "")
+    st, d = _em_get("/api/em/ranking?order=asc&n=20&sort=f62")
+    check("GET /api/em/ranking?order=asc 是流出榜",
+          st == 200 and len((d.get("data") or {}).get("items") or []) == 20
+          and ((d.get("data") or {}).get("items") or [{}])[0].get("main_net", 0) < 0,
+          f"status={st}")
+    st, d = _em_get("/api/em/ranking?order=desc&n=20&sort=f3")
+    it = (d.get("data") or {}).get("items") or []
+    check("排序维度可切换（f3 涨跌幅降序）",
+          st == 200 and len(it) == 20
+          and all(it[i]["change_pct"] >= it[i + 1]["change_pct"] for i in range(19)),
+          f"status={st}")
+    st, d = _em_get("/api/em/ranking?order=desc&n=99999")
+    check("数量被夹到上限（不把上游打爆）",
+          st == 200 and 0 < len((d.get("data") or {}).get("items") or []) <= 200,
+          f"status={st} n={len((d.get('data') or {}).get('items') or [])}")
+    st, d = _em_get("/api/em/ranking?sort=rmb")
+    check("非法排序维度 → 400（不当成正常请求放行）",
+          st == 400 and d.get("ok") is False, f"status={st}")
+
+    st, d = _em_get("/api/em/top20-flow")
+    dd = d.get("data") or {}
+    check("GET /api/em/top20-flow 200 + 两侧各 20 只",
+          st == 200 and d.get("ok") is True and len(dd.get("inflow") or []) == 20
+          and len(dd.get("outflow") or []) == 20, f"status={st}")
+    check("top20-flow 每只带 code/name/date/points",
+          bool(dd.get("inflow")) and all(
+              all(k in x for k in ("code", "name", "date", "points"))
+              for x in (dd.get("inflow") or [])[:3]), "")
+    st, d = _em_get("/api/em/top20-multi")
+    dd = d.get("data") or {}
+    check("GET /api/em/top20-multi 200 + 3/5/10 日齐全",
+          st == 200 and d.get("ok") is True
+          and all(k in dd for k in ("day3", "day5", "day10")), f"status={st}")
+
+    st, d = _em_get("/api/em/search?q=600519")
+    check("GET /api/em/search?q=600519 命中贵州茅台",
+          st == 200 and any(x.get("code") == "600519" for x in (d.get("data") or {}).get("items") or []),
+          f"status={st}")
+    st, d = _em_get("/api/em/search?q=")
+    check("空查询 → 400", st == 400 and d.get("ok") is False, f"status={st}")
+
+    # ---------- D. 前端（静态检查，与既有断言同一手法） ----------
+    def _rd(p):
+        with open(p, encoding="utf-8") as f:
+            return f.read()
+
+    _dash = os.path.join(PROJECT_DIR, "dashboard.html")
+    _js = os.path.join(PROJECT_DIR, "em_panels.js")
+    if os.path.exists(_dash):
+        dh = _rd(_dash)
+        check("dashboard.html 引用 em_panels.js / em_panels.css",
+              'src="em_panels.js"' in dh and 'href="em_panels.css"' in dh, "")
+        check("dashboard.html 顶部有三个新栏目的容器",
+              all(x in dh for x in ('id="em-top20"', 'id="em-multi"', 'id="em-rank"')),
+              "")
+        check("新栏目排在「总览」之前（页面最顶部）",
+              0 <= dh.find('id="em-top20"') < dh.find('class="hero"'), "")
+        check("dashboard.html 引用 drawer.js（排行表行可点开 K 线）",
+              'src="drawer.js"' in dh and 'href="drawer.css"' in dh, "")
+    else:
+        check("dashboard.html 存在", False, "")
+    if os.path.exists(_js):
+        js = _rd(_js)
+        check("em_panels.js 有 Top20 / 多周期 / 排行三块渲染",
+              all(x in js for x in ("renderTop20", "renderMulti", "renderRank")), "")
+        check("em_panels.js 刷新下拉带下限（排行 5s / Top20 30s / 多周期 60s）",
+              "ranking: 5" in js and "top20: 30" in js and "multi: 60" in js, "")
+        check("em_panels.js 有休市降频（非交易时段 ×10）", "10" in js and "isTrading" in js, "")
+        node = shutil.which("node")
+        if node:
+            r = subprocess.run([node, "--check", _js], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=60)
+            check("em_panels.js 语法正确 (node --check)", r.returncode == 0,
+                  (r.stderr or "").strip().splitlines()[0] if r.returncode else "")
+    else:
+        check("em_panels.js 存在", False, "")
 
 
 if __name__ == "__main__":
