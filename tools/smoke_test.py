@@ -1683,6 +1683,13 @@ def main() -> int:
                   'stack: "brick"' in _dt, "")
             check("空心砖是描边（通达信 STICKLINE empty=1）",
                   "borderColor: COLOR_UP" in _dt, "")
+            _dp = _jsbody(_dt, "drPanels")
+            check("砖型图排在副图**最后一个**（量/MACD/KDJ 之后）",
+                  _dp.find('p.push("brick")') > _dp.find('p.push("kdj")') > 0
+                  and 'name: "砖底", type: "bar", xAxisIndex: 4, yAxisIndex: 4' in _stt, "")
+            check("不画「砖型图」主线（通达信 `:=` 只赋值不输出线，副图只有砖块）",
+                  'name: "砖型图", type: "line"' not in _dt
+                  and 'name: "砖型图", type: "line"' not in _stt, "")
             check("drawer.js 导出 pickBrick 供 select.html 复用",
                   "pickBrick: pickBrick" in _dt, "")
             check("select.html 用后端的砖型图",
