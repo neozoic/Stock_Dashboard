@@ -33,6 +33,15 @@
     python tools/tdx_afterhours.py --run        # 真跑下载
     python tools/tdx_afterhours.py --run --restart-client
                                               # 客户端没弹提示时重启它
+
+**运行日志（2026-12-13 加）**：
+  `--run` 的全部输出追加到 `logs/tdx_afterhours.log`（超过 2MB 轮转一份 .1）。
+  计划任务用 `pythonw.exe` 跑，stdout 会被丢弃 —— 不落盘的话失败原因无从查起。
+
+**失败重试与通知（2026-12-13 加）**：
+  首次失败后等 `--retry-wait` 分钟（默认 30）自动重试一次；两次都失败才推
+  一条 error 级飞书。成功不推送（沿用项目「只推 error」的约定）。
+  `--retry-wait 0` 关掉重试，`--no-notify` 关掉失败通知。
 """
 import argparse
 import ctypes
@@ -156,6 +165,87 @@ def key(hwnd, vk, ctrl=False, alt=False):
 def bj_now():
     from datetime import datetime, timezone, timedelta
     return datetime.now(timezone(timedelta(hours=8)))
+
+
+# ============================================================
+# 运行日志（计划任务用 pythonw 跑，stdout 会丢 → 必须落盘）
+# ============================================================
+
+PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LOG_DIR = os.path.join(PROJECT_DIR, "logs")
+LOG_FILE = os.path.join(LOG_DIR, "tdx_afterhours.log")
+LOG_MAX_BYTES = 2 * 1024 * 1024
+DEFAULT_RETRY_WAIT_MIN = 30
+
+
+class _Tee:
+    """把 print 同时写到控制台（如果有）和日志文件。
+
+    pythonw.exe 下 `sys.stdout` 是 None，`print()` 会静默丢弃 —— 计划任务
+    正是这么跑的，所以日志必须有文件这一路。
+    """
+
+    def __init__(self, *streams):
+        self._streams = [s for s in streams if s is not None]
+
+    def write(self, text):
+        for s in self._streams:
+            try:
+                s.write(text)
+                s.flush()
+            except Exception:
+                pass
+        return len(text)
+
+    def flush(self):
+        for s in self._streams:
+            try:
+                s.flush()
+            except Exception:
+                pass
+
+
+def setup_run_log():
+    """--run 时把 stdout/stderr 同时写到 logs/tdx_afterhours.log。"""
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        if os.path.exists(LOG_FILE) and os.path.getsize(LOG_FILE) > LOG_MAX_BYTES:
+            try:
+                os.replace(LOG_FILE, LOG_FILE + ".1")
+            except OSError:
+                pass
+        fh = open(LOG_FILE, "a", encoding="utf-8")
+    except Exception:
+        return None
+    sys.stdout = _Tee(sys.stdout, fh)
+    sys.stderr = _Tee(sys.stderr, fh)
+    return fh
+
+
+def notify_failure(reason):
+    """最终失败时推一条 error 级飞书。绝不抛异常。"""
+    try:
+        if PROJECT_DIR not in sys.path:
+            sys.path.insert(0, PROJECT_DIR)
+        import env_loader
+        env_loader.load_env()
+        import feishu_push
+        if not feishu_push.is_configured():
+            print("  [WARN] 飞书未配置，跳过失败通知")
+            return False
+        best, _, _ = data_freshness(sample=200)
+        lines = [
+            "目标 %s，本地末根 %s" % (fmt_date(int(target_date())), fmt_date(best)),
+            (reason or "原因未知")[:200],
+        ]
+        ok = feishu_push.notify_system("⚠️ 通达信日线同步失败", lines, level="error")
+        feishu_push.shutdown(15)
+        print("  [%s] 失败通知%s" % ("OK" if ok else "WARN",
+                                   "已发送" if ok else "未发出"))
+        return ok
+    except Exception as e:
+        print("  [WARN] 失败通知异常: %s: %s" % (type(e).__name__, e))
+        return False
 
 
 # ============================================================
@@ -902,38 +992,28 @@ def do_download(pid, allow_restart=False, timeout=2400):
     return False, fmt_date(best)
 
 
-def main():
-    ap = argparse.ArgumentParser(description="通达信盘后数据同步")
-    ap.add_argument("--status", action="store_true", help="只看状态")
-    ap.add_argument("--probe", action="store_true", help="探测下载入口（不下载）")
-    ap.add_argument("--run", action="store_true", help="执行盘后下载")
-    ap.add_argument("--force", action="store_true", help="忽略盘后限制")
-    ap.add_argument("--gui", action="store_true",
-                    help="走 GUI 路径（重启客户端+点「是(&Y)」）；默认走命令路径")
-    ap.add_argument("--dry-run", action="store_true", help="只算批次，不真的下")
-    ap.add_argument("--restart-client", action="store_true",
-                    help="客户端没弹下载提示时，重启通达信把它逼出来")
-    args = ap.parse_args()
-
+def run_once(args):
+    """执行一遍。返回 (退出码, 失败原因)。"""
     pid = find_tdx_pid()
     describe(pid)
     if not pid:
-        return 0
+        # 计划任务 --run 时通达信没起来 = 这次没同步，不能算成功
+        return (1 if args.run else 0), "通达信未运行"
     if args.status and not (args.probe or args.run):
-        return 0
+        return 0, ""
 
     now = bj_now()
     if now.hour < 15 and not args.force:
         print("\n  [SKIP] 非盘后时段，不碰通达信窗口（避免打断看盘）。")
         print("         确需执行请加 --force")
-        return 0
+        return 0, "非盘后时段，跳过"
 
     # ⚠️ **只有 GUI 路径才需要"不在行情页"这条守卫** ——
     #    命令路径（ReFreshCacheKLine）完全不碰通达信窗口。
     busy, title = is_user_busy(pid)
     if busy and not args.force and args.gui:
         print("\n  [SKIP] 主窗口在行情页（%r）—— 你可能正在看盘，不打扰。" % title[:60])
-        return 0
+        return 0, "主窗口在行情页，跳过"
     print("  主窗口状态: %s" % ("在行情页（可能正在看盘）" if busy else "不在行情页，可以动"))
 
     main_hwnd = None
@@ -944,7 +1024,7 @@ def main():
             break
     if not main_hwnd:
         print("\n  [FAIL] 找不到主窗口")
-        return 1
+        return 1, "找不到通达信主窗口（可能停在登录框）"
 
     if args.probe:
         print("\n  探测下载入口（探完会关掉弹窗，不下载）…")
@@ -952,7 +1032,7 @@ def main():
         print("\n  结论: %s" % (("触发方式是 %s" % r) if r else "候选快捷键都不行"))
         if not r:
             print("  备选: ① 重启客户端 ② 菜单导航（F4 进经典界面 + 方向键）")
-        return 0
+        return 0, ""
 
     if args.run:
         print()
@@ -964,8 +1044,55 @@ def main():
             ok, msg = run_command_download(period="1d", dry_run=args.dry_run)
         print()
         print("  结果: %s（%s）" % ("成功" if ok else "未完成", msg))
-        return 0 if ok else 1
-    return 0
+        return (0 if ok else 1), ("" if ok else str(msg))
+    return 0, ""
+
+
+def main():
+    ap = argparse.ArgumentParser(description="通达信盘后数据同步")
+    ap.add_argument("--status", action="store_true", help="只看状态")
+    ap.add_argument("--probe", action="store_true", help="探测下载入口（不下载）")
+    ap.add_argument("--run", action="store_true", help="执行盘后下载")
+    ap.add_argument("--force", action="store_true", help="忽略盘后限制")
+    ap.add_argument("--gui", action="store_true",
+                    help="走 GUI 路径（重启客户端+点「是(&Y)」）；默认走命令路径")
+    ap.add_argument("--dry-run", action="store_true", help="只算批次，不真的下")
+    ap.add_argument("--restart-client", action="store_true",
+                    help="客户端没弹下载提示时，重启通达信把它逼出来")
+    ap.add_argument("--retry-wait", type=int, default=DEFAULT_RETRY_WAIT_MIN,
+                    metavar="MIN", help="首次失败后等待多少分钟重试一次；0=不重试"
+                                         "（默认 %d）" % DEFAULT_RETRY_WAIT_MIN)
+    ap.add_argument("--no-notify", action="store_true",
+                    help="最终失败时不推飞书")
+    args = ap.parse_args()
+
+    if args.run:
+        setup_run_log()
+        print("\n[%s] ==== 第 1 次执行（pid=%d，参数: %s）===="
+              % (bj_now().strftime("%Y-%m-%d %H:%M:%S"), os.getpid(),
+                 " ".join(sys.argv[1:])))
+
+    rc, reason = run_once(args)
+
+    # 失败自动重试一次（只对真正的 --run；dry-run 不重试）
+    retry_sec = max(0, args.retry_wait) * 60
+    if rc != 0 and args.run and not args.dry_run and retry_sec:
+        print("\n[%s] 第 1 次失败（%s），%d 分钟后自动重试…"
+              % (bj_now().strftime("%Y-%m-%d %H:%M:%S"), reason or "原因未知",
+                 retry_sec // 60))
+        time.sleep(retry_sec)
+        print("\n[%s] ==== 第 2 次执行（重试）===="
+              % bj_now().strftime("%Y-%m-%d %H:%M:%S"))
+        rc, reason = run_once(args)
+
+    if args.run:
+        print("\n[%s] ==== 结束：%s%s ===="
+              % (bj_now().strftime("%Y-%m-%d %H:%M:%S"),
+                 "成功" if rc == 0 else "失败",
+                 "" if rc == 0 else "（%s）" % (reason or "原因未知")))
+        if rc != 0 and not args.no_notify and not args.dry_run:
+            notify_failure(reason)
+    return rc
 
 
 if __name__ == "__main__":
