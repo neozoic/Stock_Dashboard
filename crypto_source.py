@@ -49,7 +49,7 @@ logger = logging.getLogger("crypto_source")
 __all__ = [
     "BASE_URL", "SUPPORTED", "NAMES", "QUOTE_TTL", "BARS_TTL", "MINUTE_TTL",
     "is_crypto", "name_of", "parse_ticker", "parse_klines",
-    "quote", "klines", "daily_bars", "weekly_bars", "monthly_bars",
+    "quote", "klines", "klines_range", "daily_bars", "weekly_bars", "monthly_bars",
     "minute_bars",
 ]
 
@@ -218,6 +218,35 @@ def klines(code, interval, limit=250, with_time=False):
 
     ttl = MINUTE_TTL if with_time else BARS_TTL
     return _cached(("klines", c, interval, n, bool(with_time)), ttl, _load) or []
+
+
+def klines_range(code, interval, start_ms=None, end_ms=None, limit=1000,
+                 with_time=False):
+    """按时间窗取 K 线（币安原生 `startTime` / `endTime`，毫秒）。
+
+    `klines()` 只能取「最近 N 根」；要拿"某个 UTC 日的一整天"（1440 根 1 分钟线）
+    必须按时间窗取 —— 单次上限 1000 根，超出时由调用方用
+    `start_ms = 上一页最后一根 + 60000` 翻第二页。
+    """
+    c = _norm(code)
+    if c not in SUPPORTED:
+        return []
+    params = {"symbol": c, "interval": interval,
+              "limit": max(1, min(int(limit or 1000), MAX_LIMIT))}
+    if start_ms is not None:
+        params["startTime"] = int(start_ms)
+    if end_ms is not None:
+        params["endTime"] = int(end_ms)
+
+    def _load():
+        rows = _get("/api/v3/klines", params)
+        bars = parse_klines(rows, with_time=with_time)
+        return bars or None
+
+    ttl = MINUTE_TTL if with_time else BARS_TTL
+    key = ("klines_range", c, interval, start_ms, end_ms, params["limit"],
+           bool(with_time))
+    return _cached(key, ttl, _load) or []
 
 
 def daily_bars(code, count=250):

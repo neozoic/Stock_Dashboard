@@ -63,6 +63,9 @@ HOSTS = {
     # 日线资金流（多日）：只有 push2his / push2test 给多日，push2delay 只给最近 1 天
     "day": ("push2his.eastmoney.com", "push2test.eastmoney.com",
             "push2delay.eastmoney.com"),
+    # K 线（港股/北交所分时用）：⚠️ **绝不能放 push2test** —— 它是测试分片，
+    # 实测港股 1 分钟线返回**未来日期**的假数据（2026-12-12 09:31）。
+    "kline": ("push2his.eastmoney.com", "push2delay.eastmoney.com"),
 }
 
 # 排序维度（clist 的 fid）
@@ -72,6 +75,7 @@ SORT_FIELDS = {
 }
 MAX_N = 200            # 排行单次最多取多少只（别把上游打爆）
 TIMEOUT = 4.0          # 单次尝试超时
+RETRIES_PER_HOST = 2   # 每台主机的尝试次数（东财随机断连，单次失败不等于主机坏了）
 DEADLINE = 8.0         # 一轮取数（跨主机）的总预算
 COOLDOWN = 20.0        # 失败主机的冷却期
 MAX_WORKERS = 8        # 上游并发上限（参考项目实测：40 个并发会被上游限流）
@@ -307,21 +311,27 @@ def _fetch(kind, path, params, accept=None):
     deadline = time.time() + DEADLINE
     last = None
     for host in order:
-        left = deadline - time.time()
-        if left <= 0:
-            break
-        try:
-            resp = _get_json(host, path, params, min(TIMEOUT, left))
-            if accept is not None and not accept(resp):
-                raise EmFlowError("该主机此刻无数据")
-            _mark(kind, host, True)
-            return resp, host
-        except (urllib.error.URLError, OSError, ValueError, EmFlowError) as e:
-            last = "%s: %s" % (host, type(e).__name__)
-            _mark(kind, host, False)
-            # 单台主机失败是**常态**（push2 随机断连、push2his 并发下掉线），
-            # 降级链会接着试下一台 —— 只记 debug，全部失败才由上层记 warning。
-            logger.debug("东财取数失败 %s %s", kind, last)
+        # 每台主机最多试 2 次 —— 东财会**随机主动断连**（并发时尤其明显），
+        # 单次失败就换主机会把本来可用的主机冤枉进冷却期。
+        for attempt in range(RETRIES_PER_HOST):
+            left = deadline - time.time()
+            if left <= 0:
+                break
+            try:
+                resp = _get_json(host, path, params, min(TIMEOUT, left))
+                if accept is not None and not accept(resp):
+                    raise EmFlowError("该主机此刻无数据")
+                _mark(kind, host, True)
+                return resp, host
+            except (urllib.error.URLError, OSError, ValueError, EmFlowError) as e:
+                last = "%s: %s" % (host, type(e).__name__)
+                # 「该主机此刻无数据」是确定性结果，重试同一台没意义
+                if isinstance(e, EmFlowError) and "无数据" in str(e):
+                    break
+                # 单台主机失败是**常态**（push2 随机断连、push2his 并发下掉线），
+                # 降级链会接着试下一台 —— 只记 debug，全部失败才由上层记 warning。
+                logger.debug("东财取数失败 %s %s (第 %d 次)", kind, last, attempt + 1)
+        _mark(kind, host, False)
     raise EmFlowError("东方财富接口不可达（%s）" % (last or kind))
 
 
@@ -399,6 +409,26 @@ def day_flow(secid, days=10):
         return d
 
     return _cached(("day", secid, n), TTL["day"], _load)
+
+
+def em_kline(secid, klt=1, lmt=1000):
+    """东方财富 K 线（`kline/get`，不复权）。返回响应的 `data` 字典。
+
+    `klines` 每行是 `"时间,开,收,高,低,量,额,..."`；`preKPrice` 是最后一根的昨收。
+    `klt=1` 分钟线缓存 30s（盘中那几根会动），日线以上 60s。
+    """
+    klt, lmt = int(klt), int(lmt)
+
+    def _load():
+        resp, _host = _fetch(
+            "kline", "/api/qt/stock/kline/get",
+            {"secid": secid, "klt": klt, "fqt": 0, "lmt": lmt, "end": "20500101",
+             "fields1": "f1,f2,f3,f4,f5,f6",
+             "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61", "ut": UT},
+            accept=lambda r: bool(((r.get("data") or {}).get("klines"))))
+        return resp.get("data") or {}
+
+    return _cached(("kline", secid, klt, lmt), 30.0 if klt == 1 else 60.0, _load)
 
 
 def _batch(fn, secids):

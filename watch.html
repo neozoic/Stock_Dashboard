@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="common.css">
 <!-- 侧栏样式：必须在页面 <style> 之前，页面样式才能覆盖它 -->
 <link rel="stylesheet" href="drawer.css">
+<link rel="stylesheet" href="watch_dyn.css">
 <script src="echarts.min.js"></script>
 <style>
   /* ============ 页面专属样式 ============
@@ -222,11 +223,21 @@
     <div class="ov-stats" id="wl-stats"></div>
     <div id="wl-body"></div>
   </div>
+
+  <div class="sec-title">自选动态</div>
+  <div class="card wl-dyn" id="wl-dyn">
+    <h2>自选动态 · 当日分时涨跌幅 <span class="meta" id="wl-dyn-meta">加载中…</span></h2>
+    <p class="hint">每只标的<b>一条线</b>：相对<b>昨收</b>的涨跌幅（%）；横轴 09:30–16:00，
+      11:30 标「午间休市」。<b>红 = 当前上涨 / 绿 = 当前下跌</b>，悬停可单独高亮一条线。
+      非交易时段显示的是<b>前一有效交易日</b>；场外基金只有每日净值、没有分时，不画。</p>
+    <div class="wl-dyn-chart" id="wl-dyn-chart"></div>
+  </div>
 </main>
 
 <script src="common.js"></script>
 <script src="clock.js"></script>
 <script src="drawer.js"></script>
+<script src="watch_dyn.js"></script>
 <script>
 (function () {
   "use strict";
@@ -478,6 +489,8 @@
         lastItems = items;
         lastSummary = summary;
         renderList(items, summary);
+        // 清单结构变了（加/删了标的）→ 自选动态立刻重拉，不等 60s 的节流
+        if (window.WatchDyn) window.WatchDyn.refresh(true);
       })
       .catch(function () {
         if (seq !== wlSeq) return;

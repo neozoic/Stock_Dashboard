@@ -603,6 +603,8 @@ def main() -> int:
                     help="只跑 [20] 成交量着色组（纯前端静态检查，秒级）")
     ap.add_argument("--only-em", action="store_true",
                     help="只跑 [21] 东财主力资金组（开发时快速迭代用）")
+    ap.add_argument("--only-dyn", action="store_true",
+                    help="只跑 [22] 自选动态组（开发时快速迭代用）")
     args = ap.parse_args()
     base = (args.url or f"http://127.0.0.1:{args.port}").rstrip("/")
 
@@ -620,6 +622,10 @@ def main() -> int:
 
     if args.only_em:
         em_flow_group(base)
+        return _finish()
+
+    if args.only_dyn:
+        watch_dyn_group(base)
         return _finish()
 
     # ---------- 1. 存活与健康 ----------
@@ -2251,6 +2257,9 @@ def main() -> int:
     # ---------- 21. 东财主力资金（Top20 / 多周期 / 排行） ----------
     em_flow_group(base)
 
+    # ---------- 22. 自选动态（分时涨跌幅） ----------
+    watch_dyn_group(base)
+
     # ---------- 17. 加密货币（BTCUSDT） ----------
     crypto_group(base)
 
@@ -2633,6 +2642,252 @@ def em_flow_group(base):
                   (r.stderr or "").strip().splitlines()[0] if r.returncode else "")
     else:
         check("em_panels.js 存在", False, "")
+
+
+# ============================================================
+# [22] 自选动态：各自选标的的当日（或前一有效交易日）分时涨跌幅 —— 2026-12-12
+# ============================================================
+# 模仿「主力资金 Top20 实时动态」的样式：每只标的**一条线**（相对昨收的涨跌幅 %），
+# 横轴 09:30–16:00（A股/港股/加密货币共用同一段交易时段）。
+#
+# ⚠️ 硬约束：`watch_dyn` 顶层只用标准库（取数时按需 import em_flow / crypto_source），
+#    **不 import stock_dashboard / tdx_client** —— 冒烟测试直接 import 它。
+
+def watch_dyn_group(base):
+    print("\n[22] 自选动态（分时涨跌幅）")
+    if PROJECT_DIR not in sys.path:
+        sys.path.insert(0, PROJECT_DIR)
+
+    # ---------- A. 纯逻辑 ----------
+    try:
+        import watch_dyn as wd
+        check("watch_dyn 可导入（无通达信副作用）", True)
+    except Exception as e:
+        check("watch_dyn 可导入（无通达信副作用）", False, f"{type(e).__name__}: {e}")
+        wd = None
+
+    if wd is not None:
+        try:
+            check("in_session：09:30–11:30 与 13:00–16:00",
+                  wd.in_session("09:30") and wd.in_session("11:30")
+                  and wd.in_session("13:00") and wd.in_session("16:00")
+                  and not wd.in_session("09:29") and not wd.in_session("12:00")
+                  and not wd.in_session("16:01") and not wd.in_session("00:00"), "")
+        except Exception as e:
+            check("in_session", False, f"{type(e).__name__}: {e}")
+
+        _bars = [
+            {"date": "2026-12-10 14:59", "close": 50.0},     # 前一天，必须被丢掉
+            {"date": "2026-12-10 15:00", "close": 51.0},
+            {"date": "2026-12-11 09:31", "close": 10.1},
+            {"date": "2026-12-11 09:32", "close": 10.0},
+            {"date": "2026-12-11 11:30", "close": 11.0},
+            {"date": "2026-12-11 15:00", "close": 9.9},
+        ]
+        try:
+            pts = wd.pct_series(_bars, 10.0)
+            check("pct_series 只取最近一天、按时间升序",
+                  [p[0] for p in pts] == ["09:31", "09:32", "11:30", "15:00"], str(pts))
+            check("涨跌幅 = (收盘 / 昨收 - 1) × 100",
+                  pts[0][1] == 1.0 and pts[1][1] == 0.0
+                  and pts[2][1] == 10.0 and pts[3][1] == -1.0, str(pts))
+            check("指定日期时只取那一天",
+                  [p[0] for p in wd.pct_series(_bars, 51.0, day="2026-12-10")]
+                  == ["14:59", "15:00"], "")
+            check("昨收拿不到时以第一根收盘为基准（首点为 0，不报错）",
+                  wd.pct_series(_bars, None)[0] == ["09:31", 0.0]
+                  and wd.pct_series(_bars, 0)[0] == ["09:31", 0.0], "")
+            check("空输入返回空列表",
+                  wd.pct_series([], 10.0) == [] and wd.pct_series(None, 10.0) == [], "")
+        except Exception as e:
+            check("pct_series", False, f"{type(e).__name__}: {e}")
+
+        try:
+            check("UTC 分时转北京时间（+8 小时）",
+                  wd.utc_to_bj("2026-12-11 01:30") == "2026-12-11 09:30"
+                  and wd.utc_to_bj("2026-12-11 20:30") == "2026-12-12 04:30", "")
+        except Exception as e:
+            check("utc_to_bj", False, f"{type(e).__name__}: {e}")
+
+        # build：把四类标的各喂一只，场外基金必须进 skipped
+        try:
+            def _fake_stock(code):
+                return {"bars": [{"date": "2026-12-11 09:31", "close": 10.1},
+                                 {"date": "2026-12-11 15:00", "close": 10.5}],
+                        "prev_close": 10.0}
+            def _fake_hk(code):
+                return {"bars": [{"date": "2026-12-11 09:31", "close": 349.0},
+                                 {"date": "2026-12-11 16:00", "close": 347.2}],
+                        "prev_close": 349.4}
+            def _fake_crypto(code):
+                return {"bars": [{"date": "2026-12-11 01:30", "close": 46000.0},
+                                 {"date": "2026-12-11 02:00", "close": 46500.0},
+                                 {"date": "2026-12-11 10:00", "close": 47000.0}],
+                        "prev_close": 46000.0}
+            out = wd.build(
+                [{"code": "600519.SH", "name": "贵州茅台", "kind": "stock"},
+                 {"code": "00700.HK", "name": "腾讯控股", "kind": "hk"},
+                 {"code": "BTCUSDT", "name": "比特币", "kind": "crypto"},
+                 {"code": "005561.OT", "name": "创金红利低波A", "kind": "fund"}],
+                fetchers={"stock": _fake_stock, "etf": _fake_stock,
+                          "hk": _fake_hk, "crypto": _fake_crypto})
+            by = {x["code"]: x for x in out["items"]}
+            check("build：三类有分时的都出曲线，场外基金进 skipped",
+                  set(by) == {"600519.SH", "00700.HK", "BTCUSDT"}
+                  and [s["code"] for s in out["skipped"]] == ["005561.OT"]
+                  and "净值" in out["skipped"][0]["reason"], str(out["skipped"]))
+            check("build：每只带日期、基准价与末点涨跌幅",
+                  by["600519.SH"]["date"] == "2026-12-11"
+                  and by["600519.SH"]["prev_close"] == 10.0
+                  and by["600519.SH"]["last_pct"] == 5.0
+                  and by["00700.HK"]["last_pct"] == -0.63, str(by["600519.SH"]))
+            check("build：加密货币按北京时间落到 09:30–16:00 段",
+                  [p[0] for p in by["BTCUSDT"]["points"]] == ["09:30", "10:00"]
+                  and by["BTCUSDT"]["points"][0][1] == 0.0, str(by["BTCUSDT"]["points"]))
+            check("build：给出交易日与抓取时间",
+                  out["date"] == "2026-12-11" and out["fetched_at"] > 0, out["date"])
+        except Exception as e:
+            check("build", False, f"{type(e).__name__}: {e}")
+        try:
+            def _boom(code):
+                raise RuntimeError("取数失败")
+            out = wd.build([{"code": "600519.SH", "name": "贵州茅台", "kind": "stock"},
+                            {"code": "000001.SZ", "name": "平安银行", "kind": "stock"}],
+                           fetchers={"stock": _boom})
+            check("单只取数失败不拖垮整张图（进 skipped 并写明原因）",
+                  out["items"] == [] and len(out["skipped"]) == 2
+                  and out["skipped"][0]["reason"], str(out["skipped"])[:120])
+        except Exception as e:
+            check("build 失败兜底", False, f"{type(e).__name__}: {e}")
+
+        # ---------- B. 实时源 ----------
+        try:
+            a = wd.sina_minute("600519.SH")
+            ts = [b["date"][11:16] for b in a["bars"]]
+            day = a["bars"][-1]["date"][:10]
+            check("A股/ETF 分时（新浪轻量接口）：最近一个交易日、时间在 09:30–15:30",
+                  len(a["bars"]) >= 200 and ts == sorted(ts)
+                  and ts[0] >= "09:30" and ts[-1] <= "15:30"
+                  and all(b["date"][:10] == day for b in a["bars"]),
+                  f"{len(a['bars'])} 根 {day} {ts[0]}..{ts[-1]}")
+            check("A股昨收取自日线（前一交易日收盘）",
+                  a["prev_close"] and a["prev_close"] > 0, str(a["prev_close"]))
+        except Exception as e:
+            check("watch_dyn.sina_minute 实时", False, f"{type(e).__name__}: {e}")
+        try:
+            h = wd.tx_minute("00700.HK")
+            ts = [b["date"][11:16] for b in h["bars"]]
+            check("港股分时（腾讯）：时间在 09:30–16:10（收盘竞价到 16:08）、带昨收",
+                  len(h["bars"]) >= 200 and ts[0] >= "09:30" and ts[-1] <= "16:10"
+                  and ts == sorted(ts)
+                  and h["prev_close"] and h["prev_close"] > 0,
+                  f"{len(h['bars'])} 根 {ts[0]}..{ts[-1]} 昨收={h['prev_close']}")
+        except Exception as e:
+            check("watch_dyn.tx_minute 实时", False, f"{type(e).__name__}: {e}")
+        try:
+            from datetime import datetime as _dt, timezone as _tz
+            _u = _dt.now(_tz.utc)
+            # 当日（UTC）已经过去的分钟数；币安单次上限 1000 根 → 超过要翻页
+            _exp = min(1440, _u.hour * 60 + _u.minute + 1)
+            c = wd.crypto_minute("BTCUSDT")
+            ts = [b["date"][11:16] for b in c["bars"]]
+            check("加密货币分时（币安）：当日 UTC 的 1 分钟线（转北京时间在 build 里做）",
+                  abs(len(c["bars"]) - _exp) <= 1 and ts[0] == "00:00"
+                  and ts == sorted(ts)
+                  and c["prev_close"] and c["prev_close"] > 0,
+                  f"{len(c['bars'])} 根（应为 {_exp}）{ts[0]}..{ts[-1]} 昨收={c['prev_close']}")
+        except Exception as e:
+            check("watch_dyn.crypto_minute 实时", False, f"{type(e).__name__}: {e}")
+        try:
+            import watchlist_store as _ws
+            real = _ws.load().get("items") or []
+            out = wd.build(real)
+            check("真实自选清单：出曲线的每只都有点、时间都在交易时段内",
+                  bool(out["items"]) and all(
+                      x["points"] and all(wd.in_session(p[0]) for p in x["points"])
+                      for x in out["items"]),
+                  f"{len(out['items'])} 只出曲线 / {len(out['skipped'])} 只跳过")
+            check("整个过程不碰通达信（不占 TQ 槽位）",
+                  "tdx_client" not in sys.modules, "tdx_client 被 import 了")
+        except Exception as e:
+            check("watch_dyn.build 真实自选", False, f"{type(e).__name__}: {e}")
+
+    # ---------- C. HTTP（需要看板重启到含新代码的版本） ----------
+    def _dyn_get(path):
+        st, b, _m, _h = http(f"{base}{path}", timeout=60)
+        try:
+            d = json.loads(b.decode("utf-8", "replace"))
+        except Exception:
+            d = {}
+        return st, d
+
+    st, d = _dyn_get("/api/watchlist/dynamics")
+    if st == 404:
+        check("看板已带 /api/watchlist/dynamics（重启后生效）", False, "status=404")
+    else:
+        dd = d.get("data") or {}
+        items = dd.get("items") or []
+        check("GET /api/watchlist/dynamics 200 + 至少一只出曲线",
+              st == 200 and d.get("ok") is True and len(items) >= 1,
+              f"status={st} n={len(items)}")
+        check("每只带 code/name/date/prev_close/points/last_pct",
+              all(all(k in x for k in ("code", "name", "date", "prev_close",
+                                       "points", "last_pct")) for x in items),
+              str(items[0])[:120] if items else "")
+        check("points 是 [时间, 涨跌幅] 对，时间升序且都在交易时段",
+              all(all(len(p) == 2 and wd.in_session(p[0]) for p in x["points"])
+                  and [p[0] for p in x["points"]] == sorted(p[0] for p in x["points"])
+                  for x in items), "")
+        # 末点 = 当日涨跌幅，应与自选清单里的「当日涨幅」对得上（收盘后）
+        st2, d2 = _dyn_get("/api/watchlist")
+        wl = {x.get("code"): x for x in (d2.get("items") or [])}
+        diffs = []
+        for x in items:
+            w = wl.get(x["code"])
+            if not w or w.get("change_pct") is None or not x["points"]:
+                continue
+            last_t = x["points"][-1][0]
+            if last_t < "15:00":          # 港股/加密货币末点不在 15:00，口径不同不参与
+                continue
+            diffs.append((x["code"], round(x["last_pct"] - w["change_pct"], 3)))
+        check("收盘后：曲线末点涨跌幅与清单「当日涨幅」一致（差 ≤0.5 个百分点）",
+              bool(diffs) and all(abs(dv) <= 0.5 for _c, dv in diffs),
+              str(diffs[:6]))
+        funds = [s for s in (dd.get("skipped") or []) if (s.get("code") or "").endswith(".OT")]
+        check("场外基金在 skipped 里并写明原因",
+              all("净值" in (s.get("reason") or "") for s in funds) and len(funds) >= 1,
+              str([s.get("code") for s in funds]))
+
+    # ---------- D. 前端（静态检查） ----------
+    def _rd(p):
+        with open(p, encoding="utf-8") as f:
+            return f.read()
+
+    _wh = os.path.join(PROJECT_DIR, "watch.html")
+    _js = os.path.join(PROJECT_DIR, "watch_dyn.js")
+    if os.path.exists(_wh):
+        wh = _rd(_wh)
+        check("watch.html 引用 watch_dyn.js / watch_dyn.css",
+              'src="watch_dyn.js"' in wh and 'href="watch_dyn.css"' in wh, "")
+        check("watch.html 有「自选动态」容器与标题",
+              'id="wl-dyn"' in wh and "自选动态" in wh, "")
+    else:
+        check("watch.html 存在", False, "")
+    if os.path.exists(_js):
+        js = _rd(_js)
+        check("watch_dyn.js 有 renderDyn 且画在 #wl-dyn-chart 上",
+              "function renderDyn" in js and '"wl-dyn-chart"' in js, "")
+        check("watch_dyn.js 涨跌分色（红涨 / 绿跌）并带午间休市竖线",
+              "palette(\"in\"" in js and "palette(\"out\"" in js
+              and "午间休市" in js, "")
+        node = shutil.which("node")
+        if node:
+            r = subprocess.run([node, "--check", _js], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=60)
+            check("watch_dyn.js 语法正确 (node --check)", r.returncode == 0,
+                  (r.stderr or "").strip().splitlines()[0] if r.returncode else "")
+    else:
+        check("watch_dyn.js 存在", False, "")
 
 
 if __name__ == "__main__":

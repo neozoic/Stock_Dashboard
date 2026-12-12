@@ -3115,6 +3115,9 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_watchlist_search()
         elif route == "/api/watchlist/position":
             self._serve_watchlist_position()
+        # 自选动态：各自选标的的当日（或前一有效交易日）分时涨跌幅
+        elif route == "/api/watchlist/dynamics":
+            self._serve_watchlist_dynamics()
         # 提醒事件（给 web toast 拉未读）—— 同样用精确等号
         elif route == "/api/reminders":
             self._serve_reminders()
@@ -3144,6 +3147,8 @@ class Handler(BaseHTTPRequestHandler):
                 "drawer.css": "text/css; charset=utf-8",
                 "em_panels.js": "application/javascript; charset=utf-8",
                 "em_panels.css": "text/css; charset=utf-8",
+                "watch_dyn.js": "application/javascript; charset=utf-8",
+                "watch_dyn.css": "text/css; charset=utf-8",
                 "echarts.min.js": "application/javascript; charset=utf-8",
                 "mock_data.js": "application/javascript; charset=utf-8",
                 "favicon.ico": "image/x-icon",
@@ -4008,6 +4013,29 @@ class Handler(BaseHTTPRequestHandler):
             "summary": {"count": len(out), "holding": holding,
                         "total_pnl": round(total_pnl, 2)},
         })
+
+    def _serve_watchlist_dynamics(self):
+        """GET /api/watchlist/dynamics — 各自选标的的当日（或前一有效交易日）分时涨跌幅
+
+        返回 `{ok, data: {date, fetched_at, items: [...], skipped: [...]}}`。
+        取数在 `watch_dyn`（标准库 + 东财/新浪/币安，**不碰通达信**），
+        整张图带 60s 缓存。场外基金没有分时 → 进 `skipped` 并写明原因。
+        """
+        try:
+            import watchlist_store as ws
+            import watch_dyn
+            items = ws.load().get("items") or []
+        except Exception as e:
+            self._wl_error(e)
+            return
+        try:
+            data = watch_dyn.build_cached(items)
+        except Exception as e:
+            logger.warning("自选动态失败: %s", type(e).__name__)
+            self._send_json_response(500, {"ok": False, "code": 500,
+                                           "error": "dynamics_failed"})
+            return
+        self._send_json_response(200, {"ok": True, "data": data})
 
     def _serve_watchlist_search(self):
         """GET /api/watchlist/search?q=&limit= — 股票 + ETF 模糊搜索"""

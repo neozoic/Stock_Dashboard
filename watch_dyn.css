@@ -1,0 +1,13 @@
+/* ============================================================
+   自选动态（watch.html 底部）：当日分时涨跌幅折线图
+   ============================================================
+   通用件（.card / .sec-title / .meta）都在 common.css，这里只放本块独有的。 */
+
+.wl-dyn-chart { width: 100%; height: 460px; position: relative; }
+.wl-dyn .hint {
+  font-size: var(--t-11); color: var(--ink-3); line-height: 1.6;
+  margin: 2px 0 6px;
+}
+.wl-dyn .hint b { color: var(--ink-2); font-weight: 600; }
+/* 刷新失败时的 meta 文字要能一眼看出来 */
+.wl-dyn .meta.is-err { color: var(--warn-ink); }
