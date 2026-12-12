@@ -248,6 +248,20 @@
      主力净流入 = 超大单 + 大单。下面的「个股资金 TOP」是同花顺口径，两者不同。 -->
 <div class="sec-title">主力资金 · 东方财富</div>
 <section class="em-wrap">
+  <!-- 行业 / 概念板块 Top20：排在个股 Top20 的**上面**（用户 2026-12-12 要求） -->
+  <div class="card chart" id="em-top20-board">
+    <h2 class="accent-up">主力资金 Top20 行业 / 概念板块流入/流出明细 · 实时动态 <span class="meta" id="em-board-meta">加载中…</span></h2>
+    <p class="hint">口径与个股一致：<b>东方财富主力净流入</b>（超大单 + 大单）的<b>当日分时累计</b>。
+      行业、概念各一张图，每张图里<b>流入 Top20（红系）与流出 Top20（绿系）</b>画在一起，右侧两个图例分列；
+      横轴 09:30–15:00（11:30 与 13:00 相邻，午间休市不占宽度）。</p>
+    <p class="em-sub"><span class="in">行业板块</span> · 流入 Top20（红系）+ 流出 Top20（绿系）
+      <span class="meta" id="em-board-industry-meta">加载中…</span></p>
+    <div class="em-chart" id="em-board-industry"></div>
+    <p class="em-sub"><span class="out">概念板块</span> · 流入 Top20（红系）+ 流出 Top20（绿系）
+      <span class="meta" id="em-board-concept-meta">加载中…</span></p>
+    <div class="em-chart" id="em-board-concept"></div>
+  </div>
+
   <div class="card chart" id="em-top20">
     <h2 class="accent-up">主力资金 Top20 个股流入 / 流出明细 · 实时动态 <span class="meta" id="em-top20-meta">加载中…</span></h2>
     <p class="hint">口径：<b>东方财富主力净流入</b>（超大单 + 大单）的<b>当日分时累计</b> —— 每只股票一条线，

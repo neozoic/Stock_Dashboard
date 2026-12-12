@@ -3127,7 +3127,8 @@ class Handler(BaseHTTPRequestHandler):
         # ---- 东方财富主力资金（Top20 实时动态 / 多周期 / 全市场排行）----
         # ⚠️ 全部走 em_flow（只用标准库），**不碰通达信、不占 TQ 槽位**。
         elif route in ("/api/em/ranking", "/api/em/top20-flow",
-                       "/api/em/top20-multi", "/api/em/search"):
+                       "/api/em/top20-multi", "/api/em/top20-board",
+                       "/api/em/search"):
             self._serve_em(route)
         else:
             # 兜底：仅放行显式白名单内的静态文件（前端实际需要的资源）。
@@ -4246,6 +4247,15 @@ class Handler(BaseHTTPRequestHandler):
                 data = em_flow.top20_flow()
             elif route == "/api/em/top20-multi":
                 data = em_flow.top20_multi()
+            elif route == "/api/em/top20-board":
+                # 行业 / 概念板块 Top20（2026-12-12）
+                kind = (qs.get("kind", ["industry"])[0] or "industry").strip()
+                if kind not in em_flow.BOARD_FS:
+                    self._send_json_response(400, {
+                        "ok": False, "code": 400, "error": "invalid_kind",
+                        "message": "kind 仅支持 %s" % sorted(em_flow.BOARD_FS)})
+                    return
+                data = em_flow.top20_board_flow(kind)
             else:
                 q = (qs.get("q", [""])[0] or "").strip()
                 if not q:

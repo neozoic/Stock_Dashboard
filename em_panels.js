@@ -20,7 +20,7 @@
   var TOOLTIP_BG = "rgba(18,23,34,.94)";
 
   // 各面板的刷新下限（秒）= 服务端缓存 TTL
-  var FLOOR = { ranking: 5, top20: 30, multi: 60 };
+  var FLOOR = { ranking: 5, top20: 30, board: 60, multi: 60 };
   var OFF_HOURS_SLOWDOWN = 10;      // 非交易时段降频倍数
   var DEFAULT_REFRESH = 10;
   // 排行数据比现在旧多少秒以内算「盘中」。延迟分片的数据落后约 15 分钟，
@@ -29,6 +29,7 @@
 
   var state = {
     ranking: null, top20: null, multi: null,
+    board: { industry: null, concept: null },   // 板块 Top20（行业 / 概念）
     selected: null,                 // 选中的 6 位代码
     isTrading: false,
     filter: "",
@@ -36,8 +37,8 @@
     lastErr: {}                     // key -> 最近一次失败原因
   };
   var charts = {};
-  var due = { ranking: 0, top20: 0, multi: 0 };
-  var busy = { ranking: false, top20: false, multi: false };
+  var due = { ranking: 0, top20: 0, board: 0, multi: 0 };
+  var busy = { ranking: false, top20: false, board: false, multi: false };
   var rankQuery = { order: "desc", n: 50, sort: "f62" };
 
   function $(id) { return document.getElementById(id); }
@@ -121,8 +122,10 @@
   // ============================================================
   // 1) Top20 实时动态
   // ============================================================
-  function renderTop20(d) {
-    var ch = getChart("em-top20-chart");
+  // 个股 / 行业板块 / 概念板块 **共用**同一个画法：流入红系 + 流出绿系合成一张图。
+  function renderFlowChart(chartId, metaId, d, unit) {
+    unit = unit || "只";
+    var ch = getChart(chartId);
     if (!ch) return;
     var inflow = d.inflow || [], outflow = d.outflow || [];
     // 流入红系 / 流出绿系各 20 色，**画在同一张图里**；右侧两个图例分列
@@ -235,11 +238,23 @@
       var p = x.points[x.points.length - 1];
       if (p && p[0] > last) last = p[0];
     });
-    setMeta("em-top20-meta",
-      "共 " + (inflow.length + outflow.length) + " 只 · " + (inPts + outPts) +
-      " 点（流入 " + inflow.length + " 只 / 流出 " + outflow.length + " 只）" +
+    setMeta(metaId,
+      "共 " + (inflow.length + outflow.length) + " " + unit + " · " + (inPts + outPts) +
+      " 点（流入 " + inflow.length + " " + unit + " / 流出 " + outflow.length + " " + unit + "）" +
       "　交易日 " + (d.date || "--") + "　数据至 " + (last || "--") +
       " · 抓取 " + fmtClock(d.fetched_at), false);
+  }
+
+  function renderTop20(d) {
+    renderFlowChart("em-top20-chart", "em-top20-meta", d);
+  }
+
+  // 行业 / 概念板块 Top20（2026-12-12）：画法与个股完全一致，各一张图。
+  // 容器与 meta 的 id **写死成表**（不拼字符串）—— 少一个 id 就是整块空白。
+  var BOARD_CHART = { industry: "em-board-industry", concept: "em-board-concept" };
+  var BOARD_META = { industry: "em-board-industry-meta", concept: "em-board-concept-meta" };
+  function renderBoard(kind, d) {
+    renderFlowChart(BOARD_CHART[kind], BOARD_META[kind], d, "个");
   }
 
   // ============================================================
@@ -594,6 +609,42 @@
     });
   }
 
+  // 行业 + 概念各 40 个板块，两路并行取；**各自独立降级**（一路挂了不连累另一路）
+  function loadBoard() {
+    if (busy.board) return;
+    busy.board = true;
+    var kinds = ["industry", "concept"];
+    Promise.all(kinds.map(function (k) {
+      return fetchJson("/api/em/top20-board?kind=" + k);
+    })).then(function (rs) {
+      var firstErr = null, okN = 0, total = 0;
+      rs.forEach(function (o, i) {
+        var kind = kinds[i];
+        if (o.s !== 200 || !o.d || o.d.ok !== true) {
+          var e = reject(o);
+          firstErr = firstErr || e;
+          setMeta(BOARD_META[kind],
+            "刷新失败：" + e.message + "（图为上次成功数据）", true);
+          return;
+        }
+        state.board[kind] = o.d.data;
+        renderBoard(kind, o.d.data);
+        okN++;
+        total += ((o.d.data.inflow || []).length + (o.d.data.outflow || []).length);
+      });
+      setMeta("em-board-meta",
+        okN === kinds.length
+          ? "行业 + 概念共 " + total + " 个板块 · 抓取 " + fmtClock(Math.floor(Date.now() / 1000))
+          : "刷新失败（部分图为上次成功数据）", okN !== kinds.length);
+      if (firstErr) markErr("board", firstErr); else markOk("board");
+    }).catch(function (e) {
+      markErr("board", e);
+    }).then(function () {
+      busy.board = false;
+      schedule("board");
+    });
+  }
+
   function loadMulti() {
     if (busy.multi) return;
     busy.multi = true;
@@ -611,7 +662,8 @@
     });
   }
 
-  var LOADER = { ranking: loadRanking, top20: loadTop20, multi: loadMulti };
+  var LOADER = { ranking: loadRanking, top20: loadTop20, board: loadBoard,
+                 multi: loadMulti };
 
   function tick() {
     if (!cadence()) return;
@@ -622,9 +674,10 @@
   }
 
   function refreshAll() {
-    due = { ranking: 0, top20: 0, multi: 0 };
+    due = { ranking: 0, top20: 0, board: 0, multi: 0 };
     loadRanking();
     loadTop20();
+    loadBoard();
     loadMulti();
   }
 
@@ -641,7 +694,7 @@
       sel.value = String(DEFAULT_REFRESH);
       sel.addEventListener("change", function () {
         // 换了节奏 → 立刻按新节奏重排（关掉就停掉全部三块）
-        due = { ranking: 0, top20: 0, multi: 0 };
+        due = { ranking: 0, top20: 0, board: 0, multi: 0 };
         updateStatus();
         if (cadence()) refreshAll();
       });

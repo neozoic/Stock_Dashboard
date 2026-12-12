@@ -2512,6 +2512,75 @@ def em_flow_group(base):
                   and all(1 <= x["days"] <= 3 for x in d3["inflow"]), f"{c3[:5]}")
         except Exception as e:
             check("em_flow.top20_multi 实时", False, f"{type(e).__name__}: {e}")
+        # ---------- B2. 行业 / 概念板块（2026-12-12 用户要求）----------
+        _bk = {"rc": 0, "data": {"total": 496, "diff": [
+            {"f2": 17166.98, "f3": 1.61, "f6": 35992582633.0, "f12": "BK0428",
+             "f14": "电力", "f62": 1786594032.0, "f66": 873296624.0, "f69": 2.43,
+             "f72": 913297408.0, "f75": 2.54, "f78": -237178112.0, "f81": -0.66,
+             "f84": -1549415680.0, "f87": -4.3, "f124": 1796974797, "f184": 4.96},
+            {"f2": "-", "f3": "-", "f6": "-", "f12": "BK9999", "f14": "测试板块",
+             "f62": "-", "f66": "-", "f69": "-", "f72": "-", "f75": "-",
+             "f78": "-", "f81": "-", "f84": "-", "f87": "-", "f124": "-", "f184": "-"},
+        ]}}
+        try:
+            bi = em.parse_boards(_bk)
+            a = bi[0]
+            check("parse_boards 映射板块字段、secid 为 90.BKxxxx",
+                  len(bi) == 2 and a["code"] == "BK0428" and a["name"] == "电力"
+                  and a["secid"] == "90.BK0428" and a["price"] == 17166.98
+                  and a["change_pct"] == 1.61 and a["amount"] == 35992582633.0
+                  and a["main_net"] == 1786594032.0 and a["main_ratio"] == 4.96
+                  and a["super_net"] == 873296624.0 and a["large_net"] == 913297408.0
+                  and a["medium_net"] == -237178112.0 and a["small_net"] == -1549415680.0,
+                  str(a)[:160])
+            check("板块主力净额 = 超大单 + 大单（口径自洽）",
+                  abs(a["main_net"] - (a["super_net"] + a["large_net"])) < 1.0, "")
+            check("parse_boards 把 '-' 转成 None、不认非板块代码",
+                  all(bi[1][k] is None for k in ("price", "main_net", "main_ratio"))
+                  and em.parse_boards(None) == []
+                  and em.parse_boards({"data": {"diff": [{"f12": "600519", "f14": "x"}]}}) == [],
+                  str(bi[1])[:120])
+        except Exception as e:
+            check("parse_boards", False, f"{type(e).__name__}: {e}")
+        try:
+            for _k in ("industry", "concept"):
+                rd = em.board_ranking(_k, "desc", 20)
+                ra = em.board_ranking(_k, "asc", 20)
+                ids = [x["code"] for x in rd["items"]]
+                check(f"{_k} 板块流入榜 20 个、按主力净流入降序、代码形如 BKxxxx",
+                      len(rd["items"]) == 20 and rd["total"] > 100
+                      and all(c.startswith("BK") and len(c) == 6 for c in ids)
+                      and all(x["secid"] == "90." + x["code"] for x in rd["items"])
+                      and all(rd["items"][i]["main_net"] >= rd["items"][i + 1]["main_net"]
+                              for i in range(19)),
+                      f"total={rd['total']} 首={ids[:2]}")
+                check(f"{_k} 板块流出榜 20 个、净额为负",
+                      len(ra["items"]) == 20
+                      and all(ra["items"][i]["main_net"] <= ra["items"][i + 1]["main_net"]
+                              for i in range(19))
+                      and ra["items"][0]["main_net"] < 0,
+                      f"首={ra['items'][0]['code']} {ra['items'][0]['name']}")
+        except Exception as e:
+            check("em_flow.board_ranking 实时", False, f"{type(e).__name__}: {e}")
+        try:
+            for _k in ("industry", "concept"):
+                t = em.top20_board_flow(_k)
+                inb, outb = t["inflow"], t["outflow"]
+                check(f"{_k} 板块 Top20 流入/流出各 20 个、都带分时曲线",
+                      len(inb) == 20 and len(outb) == 20
+                      and all(x["points"] for x in inb + outb)
+                      and t["ok_count"] >= 24,
+                      f"in={len(inb)} out={len(outb)} ok={t.get('ok_count')}")
+                check(f"{_k} 板块分时是同一个交易日",
+                      len({x["date"] for x in inb + outb if x.get("date")}) == 1,
+                      str({x["date"] for x in inb + outb if x.get("date")}))
+                check(f"{_k} 板块曲线末点 = 榜单里的当日主力净额",
+                      all(abs(x["points"][-1][1] - x["net"]) <= max(abs(x["net"]) * 0.02, 1e6)
+                          for x in inb[:3] + outb[:3]),
+                      str([(x["code"], x["points"][-1][1], x["net"]) for x in inb[:2]]))
+        except Exception as e:
+            check("em_flow.top20_board_flow 实时", False, f"{type(e).__name__}: {e}")
+
         try:
             s1 = em.search("600519")
             s2 = em.search("zycx")
@@ -2583,6 +2652,22 @@ def em_flow_group(base):
           st == 200 and d.get("ok") is True
           and all(k in dd for k in ("day3", "day5", "day10")), f"status={st}")
 
+    # ---- 行业 / 概念板块 Top20（2026-12-12）----
+    for _k in ("industry", "concept"):
+        st, d = _em_get(f"/api/em/top20-board?kind={_k}")
+        dd = d.get("data") or {}
+        check(f"GET /api/em/top20-board?kind={_k} 200 + 两侧各 20 个",
+              st == 200 and d.get("ok") is True
+              and len(dd.get("inflow") or []) == 20
+              and len(dd.get("outflow") or []) == 20, f"status={st}")
+        check(f"{_k} 板块每项带 code/name/date/points，code 形如 BKxxxx",
+              bool(dd.get("inflow")) and all(
+                  all(k in x for k in ("code", "name", "date", "points"))
+                  and x["code"].startswith("BK")
+                  for x in (dd.get("inflow") or [])[:3]), "")
+    st, d = _em_get("/api/em/top20-board?kind=foo")
+    check("非法板块类型 → 400", st == 400 and d.get("ok") is False, f"status={st}")
+
     st, d = _em_get("/api/em/search?q=600519")
     check("GET /api/em/search?q=600519 命中贵州茅台",
           st == 200 and any(x.get("code") == "600519" for x in (d.get("data") or {}).get("items") or []),
@@ -2614,6 +2699,11 @@ def em_flow_group(base):
               dh.count('class="em-mchart"') == 3
               and all(('id="em-m%s"' % k) in dh for k in ("3", "5", "10"))
               and 'id="em-m3-in"' not in dh and 'id="em-m3-out"' not in dh, "")
+        # 2026-12-12：行业 / 概念板块 Top20，**排在个股 Top20 的上面**
+        check("板块 Top20 面板在个股 Top20 之前，含行业与概念两张图",
+              'id="em-top20-board"' in dh
+              and 0 <= dh.find('id="em-top20-board"') < dh.find('id="em-top20"')
+              and 'id="em-board-industry"' in dh and 'id="em-board-concept"' in dh, "")
         check("dashboard.html 引用 drawer.js（排行表行可点开 K 线）",
               'src="drawer.js"' in dh and 'href="drawer.css"' in dh, "")
     else:
@@ -2622,17 +2712,23 @@ def em_flow_group(base):
         js = _rd(_js)
         check("em_panels.js 有 Top20 / 多周期 / 排行三块渲染",
               all(x in js for x in ("renderTop20", "renderMulti", "renderRank")), "")
+        # 画法抽成了通用的 renderFlowChart（个股 / 行业 / 概念共用），个股只是薄封装
+        _i_rf = js.find("function renderFlowChart(")
+        _i_rt = js.find("function renderTop20(")
+        _rf = js[_i_rf:_i_rt] if 0 <= _i_rf < _i_rt else ""
         check("renderTop20 画一张图、两个图例分列流入/流出",
-              'getChart("em-top20-chart")' in js
-              and 'getChart("em-top20-in")' not in js
-              and 'getChart("em-top20-out")' not in js
-              and js.count('orient: "vertical"') >= 2, "")
+              'renderFlowChart("em-top20-chart", "em-top20-meta", d)' in js
+              and "em-top20-in" not in js and "em-top20-out" not in js
+              and _rf.count('orient: "vertical"') >= 2, "")
         check("renderMulti 每周期一张图，流入与流出拼成同一张",
               'getChart("em-m" + pair[0])' in js
               and 'getChart("em-m3-in")' not in js
               and 'side: "in"' in js and 'side: "out"' in js, "")
         check("em_panels.js 刷新下拉带下限（排行 5s / Top20 30s / 多周期 60s）",
               "ranking: 5" in js and "top20: 30" in js and "multi: 60" in js, "")
+        check("em_panels.js 有板块 Top20 的渲染与刷新（行业 + 概念）",
+              "renderBoard" in js and "loadBoard" in js and "board: 60" in js
+              and '"em-board-industry"' in js and '"em-board-concept"' in js, "")
         check("em_panels.js 有休市降频（非交易时段 ×10）", "10" in js and "isTrading" in js, "")
         node = shutil.which("node")
         if node:

@@ -43,9 +43,9 @@ logger = logging.getLogger("em_flow")
 
 __all__ = [
     "EmFlowError", "UT", "FS", "HOSTS", "SORT_FIELDS", "MAX_N", "TTL",
-    "secid_of", "dash_code", "parse_ranking", "parse_minute", "parse_day",
-    "sum_last_days", "ranking", "minute_flow", "day_flow", "top20_flow",
-    "top20_multi", "search",
+    "secid_of", "dash_code", "parse_ranking", "parse_boards", "parse_minute",
+    "parse_day", "sum_last_days", "ranking", "board_ranking", "minute_flow",
+    "day_flow", "top20_flow", "top20_board_flow", "top20_multi", "search",
 ]
 
 UT = "b2884a393a59ad64002292a3e90d46a5"          # 东财页面同款 token
@@ -453,43 +453,123 @@ def _top20_lists():
         return fi.result()["items"], fo.result()["items"]
 
 
+def _pack_top20(ins, outs, res):
+    """把「流入榜 + 流出榜 + 各自的分时」打成一个响应（个股与板块共用）。
+
+    ⚠️ 开盘前后各标的的分钟数据是**陆续**滚到新交易日的：只保留
+    **覆盖标的最多**的那一天（并列取较晚），否则会出现"20 只里只画出 3 根"
+    （参考项目踩过）。成功不足六成即判整体失败。
+    """
+    items = ins + outs
+    dates = Counter(m["date"] for m in res.values() if m and m["points"])
+    if not dates:
+        raise EmFlowError("Top20 分时全部取数失败")
+    best = max(dates, key=lambda d: (dates[d], d))
+    ok = sum(1 for m in res.values() if m and m["points"] and m["date"] == best)
+    if ok < MIN_OK_RATIO * len(items):
+        raise EmFlowError("Top20 分时取数不足六成（%d/%d）" % (ok, len(items)))
+
+    def pack(rows):
+        out = []
+        for x in rows:
+            m = res.get(x["secid"])
+            if not m or not m["points"] or m["date"] != best:
+                continue
+            out.append({"code": x["code"], "name": x["name"], "dash": x["dash"],
+                        "date": best, "net": x["main_net"],
+                        "points": [[p["time"], p["main"]] for p in m["points"]]})
+        return out
+
+    return {"date": best, "inflow": pack(ins), "outflow": pack(outs),
+            "ok_count": ok, "expected": len(items), "fetched_at": int(time.time())}
+
+
 def top20_flow():
     """Top20 流入/流出个股的**当日分时主力净流入曲线**。
 
     返回 `{date, inflow, outflow, ok_count, expected, fetched_at}`，
     `inflow[i] = {code, name, dash, date, net, points: [[时间, 累计主力净额], ...]}`。
-
-    ⚠️ 开盘前后各只股票的分钟数据是**陆续**滚到新交易日的：只保留
-    **覆盖股票最多**的那一天（并列取较晚），否则会出现"20 只里只画出 3 根"
-    （参考项目踩过）。
     """
     def _load():
         ins, outs = _top20_lists()
-        items = ins + outs
-        res = _batch(minute_flow, [x["secid"] for x in items])
-        dates = Counter(m["date"] for m in res.values() if m and m["points"])
-        if not dates:
-            raise EmFlowError("Top20 分时全部取数失败")
-        best = max(dates, key=lambda d: (dates[d], d))
-        ok = sum(1 for m in res.values() if m and m["points"] and m["date"] == best)
-        if ok < MIN_OK_RATIO * len(items):
-            raise EmFlowError("Top20 分时取数不足六成（%d/%d）" % (ok, len(items)))
-
-        def pack(rows):
-            out = []
-            for x in rows:
-                m = res.get(x["secid"])
-                if not m or not m["points"] or m["date"] != best:
-                    continue
-                out.append({"code": x["code"], "name": x["name"], "dash": x["dash"],
-                            "date": best, "net": x["main_net"],
-                            "points": [[p["time"], p["main"]] for p in m["points"]]})
-            return out
-
-        return {"date": best, "inflow": pack(ins), "outflow": pack(outs),
-                "ok_count": ok, "expected": len(items), "fetched_at": int(time.time())}
+        res = _batch(minute_flow, [x["secid"] for x in ins + outs])
+        return _pack_top20(ins, outs, res)
 
     return _cached("top20", TTL["top20"], _load)
+
+
+# ============================================================
+# 行业 / 概念板块（2026-12-12）
+# ============================================================
+# 东财板块：行业 `m:90+t:2`、概念 `m:90+t:3`；板块的 secid 是 `90.BKxxxx`。
+BOARD_FS = {"industry": "m:90+t:2", "concept": "m:90+t:3"}
+
+
+def parse_boards(resp):
+    """板块排行（`clist/get`）响应 → 列表。字段与 `parse_ranking` 相同，
+    但代码是 `BKxxxx`、secid 是 `90.BKxxxx`。空 / 坏输入返回 `[]`。"""
+    out = []
+    data = resp.get("data") if isinstance(resp, dict) else None
+    diff = data.get("diff") if isinstance(data, dict) else None
+    if not isinstance(diff, (list, tuple)):
+        return out
+    for x in diff:
+        if not isinstance(x, dict):
+            continue
+        code = str(x.get("f12") or "").strip().upper()
+        if not (len(code) == 6 and code.startswith("BK")):
+            continue
+        it = {"code": code, "name": str(x.get("f14") or "").strip(),
+              "secid": "90." + code, "dash": code}
+        for k, f in _RANK_FIELDS.items():
+            it[k] = _num(x.get(f))
+        out.append(it)
+    return out
+
+
+def board_ranking(kind, order="desc", n=20, sort="f62"):
+    """行业 / 概念板块主力资金排行。返回 `{items, total, ts, host}`。
+
+    `kind` = `industry`（行业）/ `concept`（概念）；其余语义同 `ranking()`。
+    """
+    if kind not in BOARD_FS:
+        raise ValueError("kind 仅支持 %s" % sorted(BOARD_FS))
+    if sort not in SORT_FIELDS:
+        raise ValueError("sort 仅支持 %s" % sorted(SORT_FIELDS))
+    n = max(1, min(int(n or 20), MAX_N))
+    po = 0 if order == "asc" else 1
+
+    def _load():
+        resp, host = _fetch(
+            "quote", "/api/qt/clist/get",
+            {"pn": 1, "pz": n, "po": po, "np": 1, "fltt": 2, "invt": 2,
+             "fid": sort, "fs": BOARD_FS[kind], "fields": RANK_FIELDS, "ut": UT},
+            accept=lambda r: bool(parse_boards(r)))
+        items = parse_boards(resp)
+        total = int((resp.get("data") or {}).get("total") or 0)
+        ts = max([(it.get("ts") or 0) for it in items] or [0])
+        return {"items": items, "total": total, "ts": ts, "host": host}
+
+    return _cached(("board", kind, order, n, sort), TTL["ranking"], _load)
+
+
+def top20_board_flow(kind):
+    """行业 / 概念板块 Top20 流入/流出的**当日分时主力净流入曲线**。
+
+    形状与 `top20_flow()` 相同（`dash` 字段对板块无意义，等于代码）。
+    """
+    if kind not in BOARD_FS:
+        raise ValueError("kind 仅支持 %s" % sorted(BOARD_FS))
+
+    def _load():
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            fi = ex.submit(board_ranking, kind, "desc", TOP_N, "f62")
+            fo = ex.submit(board_ranking, kind, "asc", TOP_N, "f62")
+            ins, outs = fi.result()["items"], fo.result()["items"]
+        res = _batch(minute_flow, [x["secid"] for x in ins + outs])
+        return _pack_top20(ins, outs, res)
+
+    return _cached(("top20_board", kind), TTL["top20"], _load)
 
 
 def top20_multi():
