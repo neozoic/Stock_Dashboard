@@ -199,6 +199,16 @@
 </header>
 
 <main class="wrap">
+  <!-- 自选动态放在最前面（用户 2026-12-12 要求）：打开页面先看到走势，再去添加/管理 -->
+  <div class="sec-title">自选动态</div>
+  <div class="card wl-dyn" id="wl-dyn">
+    <h2>自选动态 · 当日分时涨跌幅 <span class="meta" id="wl-dyn-meta">加载中…</span></h2>
+    <p class="hint">每只标的<b>一条线</b>：相对<b>昨收</b>的涨跌幅（%）；横轴 09:30–16:10，
+      11:30 标「午间休市」。<b>红 = 当前上涨 / 绿 = 当前下跌</b>，悬停可单独高亮一条线。
+      非交易时段显示的是<b>前一有效交易日</b>；场外基金只有每日净值、没有分时，不画。</p>
+    <div class="wl-dyn-chart" id="wl-dyn-chart"></div>
+  </div>
+
   <div class="sec-title">添加自选</div>
   <div class="card">
     <h2>查找标的 <span class="meta" id="wl-meta">输入代码或名称</span></h2>
@@ -222,15 +232,6 @@
     </h2>
     <div class="ov-stats" id="wl-stats"></div>
     <div id="wl-body"></div>
-  </div>
-
-  <div class="sec-title">自选动态</div>
-  <div class="card wl-dyn" id="wl-dyn">
-    <h2>自选动态 · 当日分时涨跌幅 <span class="meta" id="wl-dyn-meta">加载中…</span></h2>
-    <p class="hint">每只标的<b>一条线</b>：相对<b>昨收</b>的涨跌幅（%）；横轴 09:30–16:10，
-      11:30 标「午间休市」。<b>红 = 当前上涨 / 绿 = 当前下跌</b>，悬停可单独高亮一条线。
-      非交易时段显示的是<b>前一有效交易日</b>；场外基金只有每日净值、没有分时，不画。</p>
-    <div class="wl-dyn-chart" id="wl-dyn-chart"></div>
   </div>
 </main>
 

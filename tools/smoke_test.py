@@ -2871,6 +2871,9 @@ def watch_dyn_group(base):
               'src="watch_dyn.js"' in wh and 'href="watch_dyn.css"' in wh, "")
         check("watch.html 有「自选动态」容器与标题",
               'id="wl-dyn"' in wh and "自选动态" in wh, "")
+        # 2026-12-12 用户要求：自选动态放在「添加自选」前面
+        check("「自选动态」排在「添加自选」之前（页面最顶部）",
+              0 <= wh.find('id="wl-dyn"') < wh.find(">添加自选<"), "")
     else:
         check("watch.html 存在", False, "")
     if os.path.exists(_js):
