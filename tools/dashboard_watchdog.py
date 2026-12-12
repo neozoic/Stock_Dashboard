@@ -89,7 +89,15 @@ MAX_RESTARTS_PER_HOUR = int(os.environ.get("DASHBOARD_MAX_RESTARTS_PER_HOUR", 10
 MAX_RESTARTS_BURST = int(os.environ.get("DASHBOARD_MAX_RESTARTS_BURST", 3))
 RESTART_BURST_WINDOW = int(os.environ.get("DASHBOARD_RESTART_BURST_WINDOW", 900))
 # 拉起通达信后等 TQ 接口就绪的最长时间（秒）
-TDX_READY_TIMEOUT = int(os.environ.get("DASHBOARD_TDX_READY_TIMEOUT", 120))
+# 2026-12-12：120 → 300。冷启动（机器刚重启）时 TQ 插件就绪要好几分钟，
+# 120 秒会把"再等一会儿就好"误判成未就绪。
+TDX_READY_TIMEOUT = int(os.environ.get("DASHBOARD_TDX_READY_TIMEOUT", 300))
+# 自动登录最多等多久（秒）。冷启动从点登录到进行情界面实测 1~8 分钟。
+TDX_LOGIN_TIMEOUT = int(os.environ.get("DASHBOARD_TDX_LOGIN_TIMEOUT", 480))
+# 看板降级运行（TQ 未就绪就拉起来了）超过这么久仍没恢复 → 通知人工
+TQ_DEGRADED_ALERT_SEC = int(os.environ.get("DASHBOARD_TQ_DEGRADED_ALERT_SEC", 600))
+# 登录自启（--boot）先等桌面和网络就绪再动手
+BOOT_DELAY = int(os.environ.get("DASHBOARD_BOOT_DELAY", 45))
 # 看板"启动中"窗口（秒）：进程起来到 bind 端口要 ~20s（探 TQ + 首轮拉数更久）。
 # 这个窗口内如果又来一次触发，不能判定"看板死了"去强杀 —— 那会烧掉一个 TQ 槽位
 DASHBOARD_STARTING_WINDOW = int(os.environ.get("DASHBOARD_STARTING_WINDOW", 180))
@@ -162,11 +170,12 @@ def notify_event(key: str, title: str, lines: list, level: str = "warn",
 
     绝不抛异常 —— 通知失败不能影响看门狗的判定与自愈动作。
 
-    2026-12-07 精简：**只推 warn / error**。
-    ok / info 级（"看板已拉起"、"通达信已自动登录"）是正常流程，
-    不需要打扰用户 —— 排查时看 logs/dashboard_watchdog.log 就够。
+    2026-12-07 精简：只推 warn / error。
+    2026-12-12 再精简（用户拍板）：**只推 error —— 也就是"需要人工"**。
+    自愈过程中的 warn（掉线、拉起、登录超时、重启看板…）一律只写日志，
+    恢复成功也不发通知。排查看 logs/keepalive.log。
     """
-    if level not in ("warn", "error"):
+    if level != "error":
         log(f"[INFO] 跳过 {level} 级通知: {title}")
         return False
     if feishu_push is None or not feishu_push.is_configured():
@@ -683,9 +692,19 @@ def start_tdx_client(wait: int = 40):
     return False, None
 
 
-def ensure_tdx_logged_in(wait: int = 90) -> bool:
-    """通达信每次启动都停在登录框 —— 自动点"登录"并等它进行情界面"""
-    deadline = time.time() + wait
+def ensure_tdx_logged_in(wait: int = None):
+    """通达信每次启动都停在登录框 —— 自动点"登录"并等它进行情界面。
+
+    冷启动时从点登录到进行情界面要 1~8 分钟，所以循环点、循环等
+    （tdx_login.login_until_ready），不再"点一次等 45 秒就判超时"。
+    这里**不发通知**：是否"需要人工"由调用方在 TQ 探测也失败后统一判定。
+
+    Returns:
+        (ok, reason, detail)  reason: ok / timeout / need_human / no_process
+    """
+    max_wait = TDX_LOGIN_TIMEOUT if wait is None else wait
+    deadline = time.time() + max_wait
+    detail = ""
     while time.time() < deadline:
         pids = tdx_pids()
         if not pids:
@@ -693,28 +712,22 @@ def ensure_tdx_logged_in(wait: int = 90) -> bool:
             continue
         pid = pids[0]
         try:
-            if tdx_login.is_logged_in(pid):
-                return True
-            state = tdx_login.ensure_login(pid, wait_seconds=45)
+            state, detail = tdx_login.login_until_ready(pid, max_wait=60)
         except Exception as e:
             log(f"通达信登录处理异常: {e}")
-            state = "no_dialog"
-        if state == "clicked":
-            log("已自动点通达信登录，等待进入行情界面")
-            notify_event("tdx_login_clicked", "🔑 通达信已自动登录",
-                         ["已自动点击登录按钮，等待进入行情界面"],
-                         level="info")
-            return True
-        if state == "timeout":
-            log("[WARN] 已点登录但通达信未进入行情界面（可能需要账号/验证码）")
-            notify_event("tdx_login_timeout", "⚠️ 通达信自动登录超时",
-                         ["已点登录但未进入行情界面",
-                          "可能需要账号/验证码，请手动在客户端登录一次"],
-                         level="warn")
-            return False
-        log(f"通达信尚未就绪 (state={state})，稍后重试")
-        time.sleep(5)
-    return False
+            state, detail = "timeout", "登录处理异常: %s" % e
+        if state in ("already", "logged_in"):
+            log("通达信已登录" if state == "already" else "已自动点通达信登录，进入行情界面")
+            return True, "ok", ""
+        if state == "need_human":
+            log(f"[WARN] 通达信弹出需要人工处理的对话框：{detail}")
+            return False, "need_human", detail
+        if pid not in tdx_pids():
+            log("[WARN] 通达信进程在登录过程中退出")
+            return False, "no_process", "客户端进程在登录过程中退出"
+        # timeout：这一分钟没进入行情界面，继续等（直到总时限）
+    log(f"[WARN] 自动登录 {max_wait}s 内未进入行情界面。现场：{detail or '无可见对话框'}")
+    return False, "timeout", detail or "无可见对话框"
 
 
 def tdx_tq_ready(timeout: int = 45) -> bool:
@@ -785,9 +798,14 @@ def _dashboard_python() -> str:
     return cand if os.path.exists(cand) else exe
 
 
-def start_dashboard() -> None:
+def start_dashboard(degraded: bool = False) -> None:
     """detach 模式拉起看板 - Windows 必须用 DETACHED_PROCESS + CREATE_NEW_PROCESS_GROUP
-    否则父进程退出子进程跟着死。env 对齐 start_dashboard.bat。"""
+    否则父进程退出子进程跟着死。env 对齐 start_dashboard.bat。
+
+    degraded=True：TQ 还没就绪就先拉起来（akshare 兜底）。给看板打上
+    DASHBOARD_TDX_DEGRADED=1，让它启动时的"通达信客户端不可用"只写日志、不推飞书
+    —— 是否需要人工由看门狗统一判定。
+    """
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     rotate_logs()
     env = os.environ.copy()
@@ -797,6 +815,10 @@ def start_dashboard() -> None:
     env["DASHBOARD_PORT"] = str(DASHBOARD_PORT)
     env.setdefault("DASHBOARD_BIND", "127.0.0.1")
     env.setdefault("TDX_CALL_TIMEOUT", "8")
+    if degraded:
+        env["DASHBOARD_TDX_DEGRADED"] = "1"
+    else:
+        env.pop("DASHBOARD_TDX_DEGRADED", None)
 
     out_fh = open(LOG_DIR / "dashboard.stdout.log", "ab", buffering=0)
     err_fh = open(LOG_DIR / "dashboard.stderr.log", "ab", buffering=0)
@@ -810,7 +832,8 @@ def start_dashboard() -> None:
     )
 
 
-def start_dashboard_and_wait(st: dict = None, timeout: int = 90) -> bool:
+def start_dashboard_and_wait(st: dict = None, timeout: int = 90,
+                             degraded: bool = False) -> bool:
     """拉起看板并轮询健康检查。
 
     拉起前在 state 里写"启动中"标记：keepalive 的锁只覆盖自身执行窗口，
@@ -821,7 +844,7 @@ def start_dashboard_and_wait(st: dict = None, timeout: int = 90) -> bool:
     if st is not None:
         st["dashboard_starting_at"] = time.time()
         save_state(st)
-    start_dashboard()
+    start_dashboard(degraded)
     ok = False
     for _ in range(max(1, timeout // 3)):
         time.sleep(3)
@@ -904,6 +927,58 @@ def manual_restart(health_wait: int = 150) -> int:
     return 1
 
 
+def _uptime_minutes() -> float:
+    """系统已运行多少分钟（GetTickCount64，不依赖 psutil）"""
+    try:
+        import ctypes
+        return ctypes.windll.kernel32.GetTickCount64() / 60000.0
+    except Exception:
+        return -1.0
+
+
+def handle_degraded(st: dict, tdx_state: str) -> bool:
+    """看板是"TQ 未就绪时拉起来的"（降级运行）。返回 True 表示本轮已处理完。
+
+    降级运行期间看板只有 akshare 兜底数据。TQ 好了就重启它重建连接；
+    一直不好就等，超过 TQ_DEGRADED_ALERT_SEC 才通知人工。
+
+    2026-12-12 修：原来的实现在 tdx_health=unknown 分支直接把 needs_tdx_restart
+    清掉，"TQ 就绪后下一轮会重启看板"从来没生效过。
+    """
+    if not st.get("needs_tdx_restart"):
+        return False
+    if not tdx_alive():
+        log("[WARN] 看板降级运行中，通达信进程已不在 —— 等看板无响应分支或人工处理")
+        return True
+    if tdx_state == "busy":
+        log("看板降级运行中（扫描中），本轮不探 TQ")
+        return True
+    if tdx_tq_ready(timeout=40):
+        log("[ACTION] TQ 已就绪，重启降级运行的看板以重建 TQ 连接")
+        if not restart_budget_ok(st):
+            log("[WARN] 重启预算耗尽，本轮不重启，下一轮再试")
+            return True
+        stop_dashboard()
+        time.sleep(2)
+        if start_dashboard_and_wait(st):
+            record_restart(st)
+        st.pop("needs_tdx_restart", None)
+        st.pop("tq_degraded_since", None)
+        st["tdx_fail_count"] = 0
+        save_state(st)
+        return True
+    since = float(st.get("tq_degraded_since") or 0)
+    waited_min = (time.time() - since) / 60 if since else 0
+    log(f"[WARN] 看板降级运行中，TQ 仍未就绪（已 {waited_min:.0f} 分钟）")
+    if since and time.time() - since > TQ_DEGRADED_ALERT_SEC:
+        notify_event("tdx_need_human", "❌ 通达信 TQ 仍未就绪，需要人工",
+                     [f"看板已降级运行 {waited_min:.0f} 分钟（只有 akshare 兜底数据）",
+                      "自动登录与 TQ 探测都没成功",
+                      "请手动打开通达信并登录；登录后看板会自动重启恢复"],
+                     level="error", cooldown=NOTIFY_COOLDOWN_SEC)
+    return True
+
+
 # ============================================================
 # 主流程
 # ============================================================
@@ -954,8 +1029,9 @@ def main() -> int:
                         record_restart(st)
                         save_state(st)
                 else:
-                    log("[WARN] 通达信起来但 TQ 未就绪 —— 下一轮再重启看板")
+                    log("[WARN] 通达信起来但 TQ 未就绪 —— 下一轮 TQ 就绪后重启看板")
                     st["needs_tdx_restart"] = True
+                    st["tq_degraded_since"] = time.time()
                     save_state(st)
                 return 0
             # 进程正常 → 清掉历史计数
@@ -975,10 +1051,10 @@ def main() -> int:
         #   之前 /api/health 做实时 TQ 调用，扫描期间必然超时 → 误报 fail
         #   → 连续 3 次后重启看板，这就是重启风暴的根因）
         if tdx_state in ("busy", "idle", "unknown"):
-            if st.get("tdx_fail_count"):
-                st["tdx_fail_count"] = 0
-                st.pop("needs_tdx_restart", None)
-                save_state(st)
+            st["tdx_fail_count"] = 0
+            if handle_degraded(st, tdx_state):
+                return 0
+            save_state(st)
             check_log_sizes()
             log(f"看板正常 (port {DASHBOARD_PORT}, tdx_health={tdx_state})", quiet=True)
             return 0
@@ -992,6 +1068,8 @@ def main() -> int:
             return 0
 
         # 走到这里只剩 tdx_state == "fail"：TQ 真的连不上
+        if handle_degraded(st, tdx_state):
+            return 0
         if not tdx_logged_in():
             # 通达信没登录 —— 重启看板没用（进程内 TQ 不是问题所在）
             log(f"[WARN] 看板存活但 tdx_health={tdx_state}；通达信未登录，"
@@ -1009,17 +1087,7 @@ def main() -> int:
                       "通达信已登录但进程内 TQ 状态可能中毒，够数后自动重启看板"],
                      level="warn", cooldown=NOTIFY_COOLDOWN_SEC)
 
-        # 上一轮 TQ 未就绪就把看板拉起来了 —— 现在 TQ 好了，立刻重启一次
-        pending = bool(st.pop("needs_tdx_restart", False))
-        if pending:
-            log("[ACTION] 上一轮 TQ 未就绪导致看板状态中毒，现在立即重启看板")
-            notify_event("tdx_poisoned_restart", "🔄 看板因 TQ 状态中毒被重启",
-                         ["上一轮 TQ 未就绪就拉起了看板，进程内状态已中毒",
-                          "现在立即重启看板以修复 TQ 连接"],
-                         level="warn")
-            st["tdx_fail_count"] = 0
-            save_state(st)
-        if pending or st["tdx_fail_count"] >= TDX_FAIL_THRESHOLD:
+        if st["tdx_fail_count"] >= TDX_FAIL_THRESHOLD:
             if not restart_budget_ok(st):
                 log(f"[WARN] 重启次数超限({RESTART_BURST_WINDOW}s 内 {MAX_RESTARTS_BURST} 次 / 1h 内 {MAX_RESTARTS_PER_HOUR} 次)，放弃自愈，等人工介入")
                 notify_event("restart_budget_exhausted", "🛑 自愈已停手，等人工介入",
@@ -1093,34 +1161,24 @@ def main() -> int:
 
     if not tdx_alive():
         log("通达信未运行，尝试拉起")
-        notify_event("tdx_not_running", "⚠️ 通达信掉线，正在拉起",
-                     ["看板无响应且通达信没在运行",
-                      "正在拉起通达信客户端并自动登录"],
-                     level="warn")
         ok, pid = start_tdx_client()
         if ok and pid:
             st["tdx_pid"] = pid
             save_state(st)
 
-    # 通达信每次启动都停在登录框 —— 自动登录
-    if not tdx_logged_in():
-        ensure_tdx_logged_in()
-    else:
-        log("通达信已登录")
+    # 通达信每次启动都停在登录框 —— 自动登录（循环点、循环等，冷启动要 1~8 分钟）
+    login_ok, login_reason, login_detail = ensure_tdx_logged_in()
 
-    # 拉看板之前先探 TQ 是否就绪 —— 否则看板第一次 init 失败会把进程内 TQ 状态毒化
-    if wait_for_tdx_ready():
-        st.pop("needs_tdx_restart", None)
-    elif tdx_logged_in() and tdx_slot_reset_allowed(st):
+    # 拉看板之前先探 TQ 是否就绪 —— 否则看板第一次 init 失败会把进程内 TQ 状态毒化。
+    # 登录已经确定要人工（弹了要密码/验证码的框）就不用再干等 5 分钟。
+    tq_ok = wait_for_tdx_ready(
+        timeout=60 if login_reason == "need_human" else TDX_READY_TIMEOUT)
+    if not tq_ok and login_ok and tdx_slot_reset_allowed(st):
         # 通达信已登录但 TQ 探测失败 —— 大概率是 mode 槽位被烧光
         # （看板被强杀会漏掉槽位，每重启一次看板烧一个，4 个烧光 TQ 就再也起不来）
         # 只有重启通达信客户端才能重置槽位
         log("[ACTION] 通达信已登录但 TQ 探测失败，判定为 mode 槽位耗尽，"
             "重启通达信客户端重置槽位")
-        notify_event("tdx_restart_for_tq", "🔧 重启通达信以重置 TQ 槽位",
-                     ["通达信已登录但 TQ 探测失败，判定 mode 槽位耗尽",
-                      "重启通达信客户端重置槽位（不动看板）"],
-                     level="warn")
         kill_tdx_client(st)
         time.sleep(3)
         ok, pid = start_tdx_client()
@@ -1129,26 +1187,34 @@ def main() -> int:
         ensure_tdx_logged_in()
         st.setdefault("tdx_restarts", []).append(time.time())
         save_state(st)
-        if wait_for_tdx_ready():
-            st.pop("needs_tdx_restart", None)
-            log("[OK] 重启通达信后 TQ 已就绪")
-        else:
-            log("[WARN] 重启通达信后 TQ 仍未就绪 —— 看板先走 akshare 兜底")
-            notify_event("tq_not_ready_after_reset", "⚠️ 重启通达信后 TQ 仍未就绪",
-                         ["槽位重置后 TQ 仍探测不到",
-                          "看板先走 akshare 兜底，TQ 就绪后下一轮会重启看板"],
-                         level="warn")
-            st["needs_tdx_restart"] = True
-    else:
-        log("[WARN] TQ 接口未就绪 —— 看板会先走 akshare 兜底，"
-            "TQ 就绪后下一轮会重启看板以修复 TQ")
-        notify_event("tq_not_ready", "⚠️ TQ 接口未就绪",
-                     ["TQ 探测失败，看板会先走 akshare 兜底",
-                      "TQ 就绪后下一轮会重启看板以修复 TQ"],
-                     level="warn")
-        st["needs_tdx_restart"] = True
+        tq_ok = wait_for_tdx_ready()
 
-    started = start_dashboard_and_wait(st)
+    if tq_ok:
+        st.pop("needs_tdx_restart", None)
+        st.pop("tq_degraded_since", None)
+        save_state(st)
+    else:
+        # 降级拉起：看板先走 akshare 兜底，不推"通达信不可用"（由看门狗统一判定）。
+        # TQ 就绪后 handle_degraded() 会在下一轮重启看板重建连接。
+        st["needs_tdx_restart"] = True
+        st["tq_degraded_since"] = time.time()
+        save_state(st)
+        log("[WARN] TQ 未就绪 —— 看板降级运行（akshare 兜底）；"
+            "TQ 就绪后下一轮会重启看板")
+        reason_text = {
+            "need_human": "客户端弹出了需要人工处理的对话框",
+            "timeout": "点了登录但一直没能进入行情界面",
+            "no_process": "客户端进程没起来",
+        }.get(login_reason, login_reason)
+        notify_event("tdx_need_human", "❌ 通达信未就绪，需要人工登录",
+                     [f"自动登录：{reason_text}",
+                      f"客户端弹窗：{login_detail or '无'}",
+                      "TQ 探测也没成功",
+                      "看板已降级运行（只有 akshare 兜底数据），通达信恢复后会自动重启恢复",
+                      "请手动打开通达信并登录"],
+                     level="error", cooldown=NOTIFY_COOLDOWN_SEC)
+
+    started = start_dashboard_and_wait(st, degraded=not tq_ok)
     if started:
         record_restart(st)
         save_state(st)
@@ -1195,6 +1261,12 @@ if __name__ == "__main__":
             # 人工重启：走自愈同款 stop/start，但锁 + 启动中标记都在手里，
             # 且不占重启预算、不碰通达信客户端（详见 manual_restart）。
             sys.exit(manual_restart())
+        if "--boot" in sys.argv:
+            # 登录自启：先等桌面和网络就绪，再走与 keepalive 完全相同的恢复流程。
+            # 锁已经拿在手里 —— 这段等待期间 keepalive 落进来会直接 [SKIP]。
+            log(f"[BOOT] 登录自启，{BOOT_DELAY}s 后开始恢复"
+                f"（系统已运行 {_uptime_minutes():.0f} 分钟）")
+            time.sleep(BOOT_DELAY)
         sys.exit(main())
     finally:
         # watchdog 是一次性进程 —— 不 flush 的话，队列里的飞书通知

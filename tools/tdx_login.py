@@ -14,6 +14,7 @@
         "通达信金融终端 V7.72" 变为 "通达信金融终端 V7.72 - [行情-知识库]"
 """
 import ctypes
+import time
 from ctypes import wintypes
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -132,7 +133,11 @@ def click_login(pid):
 
 
 def ensure_login(pid, wait_seconds=60):
-    """确保通达信登录到位。
+    """确保通达信登录到位（点一次、等一次）。
+
+    ⚠️ 2026-12-12 起看门狗改用 `login_until_ready`：冷启动时通达信从点登录到
+    进行情界面要 1~8 分钟，这个"点一次等 45 秒就判超时"的版本会误报。
+    保留它只是因为 `__main__` 的手工排查还在用。
 
     Returns:
         "already" - 本来就已登录
@@ -145,13 +150,81 @@ def ensure_login(pid, wait_seconds=60):
     result = click_login(pid)
     if result != "clicked":
         return result
-    import time
     deadline = time.time() + wait_seconds
     while time.time() < deadline:
         time.sleep(3)
         if is_logged_in(pid):
             return "clicked"
     return "timeout"
+
+
+def _visible_dialogs(pid):
+    """该进程所有可见的 #32770 对话框 -> [(标题, [静态文本...], 是否含"登录"按钮)]"""
+    out = []
+    for hwnd in _top_windows(pid):
+        if _class_name(hwnd) != "#32770" or not user32.IsWindowVisible(hwnd):
+            continue
+        texts = []
+        has_login = False
+        for child in _children(hwnd):
+            cls = _class_name(child)
+            if cls == "Static":
+                t = _window_text(child).strip()
+                if t:
+                    texts.append(t)
+            elif cls == "Button" and _window_text(child) == BTN_LOGIN:
+                has_login = True
+        out.append((_window_text(hwnd).strip(), texts, has_login))
+    return out
+
+
+def popup_texts(pid):
+    """登录框之外的可见对话框文字（"请输入用户名和密码!" 这类提示）"""
+    res = []
+    for title, texts, has_login in _visible_dialogs(pid):
+        if has_login:
+            continue
+        body = " / ".join(texts)[:120]
+        if body or title:
+            res.append("%s：%s" % (title or "(无标题)", body))
+    return res
+
+
+def login_until_ready(pid, max_wait=480, interval=15, reclick=45):
+    """循环点登录直到进入行情界面。
+
+    冷启动（机器刚重启）时通达信从点登录到进行情界面要 1~8 分钟
+    （2026-12-09 / 12-12 实测），所以不能"点一次等 45 秒就判超时"。
+    登录框还在就每隔 reclick 秒再点一次；点完之后如果弹出了登录框之外的
+    对话框（要密码 / 验证码 / 公告），连续两次都在就判定"需要人工"，不再干等。
+
+    Returns:
+        (state, detail)
+        state:  "already"    本来就已登录
+                "logged_in"  点了若干次后进入行情界面
+                "need_human" 弹出了需要人工处理的对话框
+                "timeout"    到点仍未进入行情界面
+        detail: 需要人工 / 超时时的现场描述（弹窗文字）；成功时为空串
+    """
+    deadline = time.time() + max_wait
+    clicks = 0
+    last_click = 0.0
+    popup_seen = 0
+    while time.time() < deadline:
+        if is_logged_in(pid):
+            return ("already" if clicks == 0 else "logged_in"), ""
+        if find_login_button(pid) and time.time() - last_click >= reclick:
+            click_login(pid)
+            clicks += 1
+            last_click = time.time()
+        popups = popup_texts(pid) if clicks else []
+        popup_seen = popup_seen + 1 if popups else 0
+        if popup_seen >= 2:
+            return "need_human", "；".join(popups)
+        time.sleep(interval)
+    if is_logged_in(pid):
+        return "logged_in", ""
+    return "timeout", "；".join(popup_texts(pid)) or "无可见对话框"
 
 
 if __name__ == "__main__":
