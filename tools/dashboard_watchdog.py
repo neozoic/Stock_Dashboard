@@ -982,7 +982,23 @@ def handle_degraded(st: dict, tdx_state: str) -> bool:
 # ============================================================
 # 主流程
 # ============================================================
+def sweep_popups() -> None:
+    """清一遍通达信 / 指南针的开屏弹窗（tools/popup_guard.py）。
+
+    常驻的 popup_guard（开机自启，每 30 秒一轮）本来就在做这件事；
+    这里再调一次是兜底 —— 常驻进程被关掉/没起来时，看门狗每轮仍会清一次。
+    失败绝不影响看门狗主流程。
+    """
+    try:
+        import popup_guard
+        s = popup_guard.Sweep()
+        s.run_once()
+    except Exception as e:
+        log(f"[WARN] 弹窗清理失败（不影响主流程）: {type(e).__name__}: {e}")
+
+
 def main() -> int:
+    sweep_popups()
     st = load_state()
 
     # ---- 情况 1: 看板活着 ----
