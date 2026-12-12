@@ -2668,11 +2668,11 @@ def watch_dyn_group(base):
 
     if wd is not None:
         try:
-            check("in_session：09:30–11:30 与 13:00–16:00",
+            check("in_session：09:30–11:30 与 13:00–16:10（港股收盘竞价到 16:08）",
                   wd.in_session("09:30") and wd.in_session("11:30")
-                  and wd.in_session("13:00") and wd.in_session("16:00")
+                  and wd.in_session("13:00") and wd.in_session("16:08")
                   and not wd.in_session("09:29") and not wd.in_session("12:00")
-                  and not wd.in_session("16:01") and not wd.in_session("00:00"), "")
+                  and not wd.in_session("16:11") and not wd.in_session("00:00"), "")
         except Exception as e:
             check("in_session", False, f"{type(e).__name__}: {e}")
 

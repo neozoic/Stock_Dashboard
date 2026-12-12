@@ -18,7 +18,7 @@
   var TOOLTIP_BG = "rgba(18,23,34,.94)";
   var REFRESH_MS = 60000;
 
-  // 横轴：09:30–11:30 + 13:00–16:00（港股到 16:00；A股 15:00 收工）
+  // 横轴：09:30–11:30 + 13:00–16:10（A股 15:00 收工；港股收盘竞价到 16:08）
   var TICKS = [], TICK_INDEX = {};
   (function () {
     function hhmm(m) {
@@ -161,7 +161,7 @@
             if (i === 0) return "09:30\n开盘";
             if (i === LUNCH_INDEX) return "11:30\n午休";
             if (i === 180) return "15:00\nA股收盘";
-            if (i === TICKS.length - 1) return "16:00\n港股收盘";
+            if (i === TICKS.length - 1) return "16:10\n港股收盘";
             return "";
           }
         }
