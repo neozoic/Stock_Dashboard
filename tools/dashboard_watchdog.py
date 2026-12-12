@@ -1041,6 +1041,7 @@ def main() -> int:
             if st.get("tdx_fail_count") or st.get("needs_tdx_restart"):
                 st["tdx_fail_count"] = 0
                 st.pop("needs_tdx_restart", None)
+                st.pop("tq_degraded_since", None)
                 save_state(st)
             check_log_sizes()
             log(f"看板正常 (port {DASHBOARD_PORT}, tdx_health=ok)", quiet=True)

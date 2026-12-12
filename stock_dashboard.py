@@ -249,8 +249,14 @@ def _notify_tdx_down(message: str):
     写日志是必须的（本地排查靠它）；飞书推送走 feishu_push 的队列，
     入队即返回，绝不在这里做网络 IO —— 这个回调跑在通达信守护的
     同步路径上，卡住会拖慢看板启动。
+
+    2026-12-12：看门狗在 TQ 未就绪时"降级拉起"看板会设 DASHBOARD_TDX_DEGRADED=1，
+    这种情况下**不推飞书**（看门狗会在确实需要人工时统一发一条），只写日志。
     """
     logger.error("[CRITICAL] %s", message)
+    if os.environ.get("DASHBOARD_TDX_DEGRADED") == "1":
+        logger.info("降级启动模式：跳过飞书推送（由看门狗统一判定是否需要人工）")
+        return
     try:
         import feishu_push
         feishu_push.notify_system(
