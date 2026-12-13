@@ -276,12 +276,19 @@
       return it.side === "in" ? cIn[i] : cOut[i - nIn];
     });
     var names = items.map(function (it) { return it.x.name + " " + it.x.code; });
-    // 图例在窄图里是**顶部横排自动换行**：按实际宽度估每行能放几个，
-    // 再把绘图区往下推 —— 否则图例会压住柱子。
+    // 图例按流入 / 流出**分成上下两块**（各自一个图例 + 标题）——
+    // 40 条混排一股脑堆在顶部太密，分组后一眼能分清红系与绿系。
+    // 每块按实际宽度估算换行数，再把绘图区往下推，否则图例会压住柱子。
     var w = ($(chartId) && $(chartId).clientWidth) || 300;
-    var perRow = Math.max(1, Math.floor((w - 12) / 92));
-    var rows = Math.ceil(items.length / perRow);
-    var top = 28 + rows * 15;
+    var inNames = names.slice(0, nIn), outNames = names.slice(nIn);
+    var perRow = Math.max(1, Math.floor((w - 12) / 82));
+    var rowsIn = Math.ceil(Math.max(1, nIn) / perRow);
+    var rowsOut = Math.ceil(Math.max(1, nOut) / perRow);
+    var labelH = 16, rowH = 16;
+    var inLegendTop = 2 + labelH + 2;
+    var outLabelTop = inLegendTop + rowsIn * rowH + 6;
+    var outLegendTop = outLabelTop + labelH;
+    var top = outLegendTop + rowsOut * rowH + 14;
     // 每个标的**一条单柱 series**（只在自己那一格有值）——
     // 这样图例的色块与柱子同色，点图例能单独关掉某一个。
     // barGap -100%：所有 series 叠在同一格上，不会并排把柱子挤窄。
@@ -324,12 +331,20 @@
       backgroundColor: "transparent",
       textStyle: { color: "#e8ecf3", fontSize: 10 },
       grid: { left: 44, right: 8, top: top, bottom: 18 },
-      legend: {
-        type: "plain", top: 2, left: 4, right: 4,
-        itemWidth: 10, itemHeight: 7, itemGap: 3,
-        textStyle: { color: MUTED, fontSize: 9 },
-        data: names
-      },
+      legend: [
+        { type: "plain", top: inLegendTop, left: 4, right: 4,
+          itemWidth: 10, itemHeight: 7, itemGap: 3,
+          textStyle: { color: MUTED, fontSize: 9 }, data: inNames },
+        { type: "plain", top: outLegendTop, left: 4, right: 4,
+          itemWidth: 10, itemHeight: 7, itemGap: 3,
+          textStyle: { color: MUTED, fontSize: 9 }, data: outNames }
+      ],
+      graphic: [
+        { type: "text", left: 4, top: 2,
+          style: { text: "流入 Top20（红系）", fill: UP, font: "600 10px sans-serif" } },
+        { type: "text", left: 4, top: outLabelTop,
+          style: { text: "流出 Top20（绿系）", fill: DOWN, font: "600 10px sans-serif" } }
+      ],
       tooltip: {
         trigger: "axis", confine: true,
         backgroundColor: TOOLTIP_BG, borderColor: AXIS,

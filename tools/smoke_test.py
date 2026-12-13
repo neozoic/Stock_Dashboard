@@ -2767,6 +2767,9 @@ def em_flow_group(base):
               and 'renderMultiPeriod("em-m" + pair[0]' in js
               and 'getChart("em-m3-in")' not in js
               and 'side: "in"' in js and 'side: "out"' in js, "")
+        check("多周期图例按流入 / 流出分成两块",
+              "流入 Top20（红系）" in js and "流出 Top20（绿系）" in js
+              and "data: inNames" in js and "data: outNames" in js, "")
         check("em_panels.js 刷新下拉带下限（排行 5s / Top20 30s / 多周期 60s）",
               "ranking: 5" in js and "top20: 30" in js and "multi: 60" in js, "")
         check("em_panels.js 有板块 Top20 的渲染与刷新（行业 + 概念）",
