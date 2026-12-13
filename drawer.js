@@ -489,6 +489,17 @@
   var drRemindTypes = null;  // 提醒类型元数据（GET /api/remind/types 的缓存）
   var drRemindBusy = false;  // 提醒保存中（防连击）
   var drLastSource = "";      // 当前图表的数据源（场外基金=akshare-nav）
+
+  // 参考 TradingView Lightweight Charts 的 `maxBarSpacing`：限制的是**每根
+  // K 线的像素间距**，而不是可见根数。类目轴的带宽 = 绘图区宽 / 可见根数，
+  // 所以把可见根数下限设为 ceil(绘图区宽 / 16)，最大间距就稳定在 ~16px。
+  var K_MAX_BAR_SPACING = 16;
+  function klineMinSpan() {
+    var el = document.getElementById("dr-chart");
+    var w = (drChart && drChart.getWidth ? drChart.getWidth() : (el ? el.clientWidth : 800));
+    var plot = Math.max(160, w - 122);       // grid left 58 + right 64
+    return Math.max(10, Math.ceil(plot / K_MAX_BAR_SPACING));
+  }
   var _mounted = false;
   var _inited = false;
   var _opts = {};            // init(opts) 存下来：onOpsRegistered 回调等
@@ -1826,18 +1837,19 @@
     // dataZoom 要等 option 设置完才知道有几个轴
     var zoomIdx = [];
     for (var z = 0; z < gridCount; z++) zoomIdx.push(z);
-    // 日/周/月 K：限制最大放大倍数（类目轴按根数算）—— 否则拖到只剩
-    // 几根时，一根 K 线会占满一百多像素，左右间隔大得没法看。
+    // 日/周/月 K：按**像素间距**限制最大放大倍数（参考 lightweight-charts 的
+    // maxBarSpacing）。否则拖到只剩几根时一根 K 线会占满一百多像素。
     // 分时 / 加密货币分时的 x 轴是 value 型，不能套这个限制。
-    var canLimitZoom = !isMin && !isCryptoMin && dates.length > 30;
+    var canLimitZoom = !isMin && !isCryptoMin;
+    var minSpan = Math.min(klineMinSpan(), Math.max(1, dates.length));
     var insideZoom = { type: "inside", xAxisIndex: zoomIdx,
                        start: isMin ? 0 : 60, end: 100 };
     var sliderZoom = { type: "slider", xAxisIndex: zoomIdx, bottom: 4, height: 16,
                        borderColor: COLOR_AXIS, backgroundColor: "transparent",
                        textStyle: { color: COLOR_MUTED, fontSize: 10 } };
     if (canLimitZoom) {
-      insideZoom.minValueSpan = 30;
-      sliderZoom.minValueSpan = 30;
+      insideZoom.minValueSpan = minSpan;
+      sliderZoom.minValueSpan = minSpan;
     }
     drChart.setOption({ dataZoom: [insideZoom, sliderZoom] });
   }

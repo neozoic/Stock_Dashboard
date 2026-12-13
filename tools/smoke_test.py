@@ -2297,11 +2297,11 @@ def vol_color_group():
         stt = _rd(paths["select.html"])
         dsh = _rd(paths["dashboard.html"])
 
-        # 三处 K 线都要限制最大放大倍数（类目轴按根数）：
-        # 否则拖到只剩几根时，一根 K 线会占满一百多像素，间距大得没法看。
-        check("三处 K 线都限制最小可见根数（minValueSpan: 30）",
-              all("minValueSpan" in x for x in (dt, stt, dsh))
-              and all(x.count("minValueSpan") >= 2 for x in (dt, stt, dsh)), "")
+        # 三处 K 线都参考 lightweight-charts 的 maxBarSpacing：限制**像素间距**
+        # 而不是可见根数（16px），窗口变宽也不会把 K 线间距放大。
+        check("三处 K 线按 16px 最大间距限制放大（参考 lightweight-charts）",
+              all("K_MAX_BAR_SPACING = 16" in x for x in (dt, stt, dsh))
+              and all("minValueSpan" in x for x in (dt, stt, dsh)), "")
 
         # ---------- 口径函数 ----------
         vc = _jsbody(dt, "drVolColor")
