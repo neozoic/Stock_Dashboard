@@ -9,7 +9,11 @@
 .em-wrap { display: flex; flex-direction: column; gap: var(--s-4); }
 /* ⚠️ dashboard.html 里 `.card.chart { height: 320px }` 是给"一条趋势图"定的；
    这两块的高度由里面的图决定，必须放开，否则图会被卡片裁掉下半截。 */
-.card.chart#em-top20, .card.chart#em-multi, .card.chart#em-top20-board { height: auto; }
+.card.chart#em-top20, .card.chart#em-multi, .card.chart#em-top20-board,
+.card.chart#em-board-multi { height: auto; }
+/* 板块多周期标题较长：meta 不换行；空间不够时整块折到下一行并右对齐 */
+.card.chart#em-board-multi h2 { flex-wrap: wrap; }
+#em-bm-meta { white-space: nowrap; margin-left: auto; }
 /* 刷新失败时的 meta 文字（默认是弱色，失败要能一眼看出来） */
 .meta.is-err, .em-status.is-err { color: var(--warn-ink); }
 

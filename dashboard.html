@@ -262,6 +262,23 @@
     <div class="em-chart" id="em-board-concept"></div>
   </div>
 
+  <!-- 行业 / 概念板块多周期：每个周期单独排名（收盘后构建快照） -->
+  <div class="card chart" id="em-board-multi">
+    <h2><span id="em-bm-title">行业 / 概念板块多周期 Top20 资金流向（3日 / 5日 / 10日 / 30日 / 60日 / 120日）</span>
+      <span class="meta" id="em-bm-meta">加载中…</span></h2>
+    <p class="hint">每个周期<b>单独排名</b>：取该周期累计主力净流入最高的 Top20（红系）与最低的 Top20（绿系），
+      行业、概念分开排。只统计<b>完整覆盖该周期</b>的板块（至少 N 个交易日），
+      避免新板块用少几天数据挤进长周期榜。<b>收盘后更新</b>，盘中显示最近一次收盘快照；
+      180 日归档满 180 个交易日后自动出现。长周期里所有板块都可能净流出，
+      所以流入榜出现负值是正常的。</p>
+    <p class="em-sub"><span class="in">行业板块</span> · 每个周期一张图（左流入 / 右流出）
+      <span class="meta" id="em-bm-industry-meta">加载中…</span></p>
+    <div class="em-multi" id="em-bm-industry"></div>
+    <p class="em-sub"><span class="out">概念板块</span> · 每个周期一张图（左流入 / 右流出）
+      <span class="meta" id="em-bm-concept-meta">加载中…</span></p>
+    <div class="em-multi" id="em-bm-concept"></div>
+  </div>
+
   <div class="card chart" id="em-top20">
     <h2 class="accent-up">主力资金 Top20 个股流入 / 流出明细 · 实时动态 <span class="meta" id="em-top20-meta">加载中…</span></h2>
     <p class="hint">口径：<b>东方财富主力净流入</b>（超大单 + 大单）的<b>当日分时累计</b> —— 每只股票一条线，

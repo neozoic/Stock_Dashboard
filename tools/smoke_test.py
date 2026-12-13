@@ -2582,6 +2582,17 @@ def em_flow_group(base):
             check("em_flow.top20_board_flow 实时", False, f"{type(e).__name__}: {e}")
 
         try:
+            _mk = lambda n: {"code": "BKX", "name": "测试", "dash": "BKX",
+                             "series": [("2026-01-%02d" % (i % 28 + 1), 1.0)
+                                        for i in range(n)]}
+            r179 = em.rank_board_period([_mk(179)], 180)
+            r180 = em.rank_board_period([_mk(180)], 180)
+            check("180 日门槛：179 天不参与、180 天参与",
+                  r179["qualified"] == 0 and r180["qualified"] == 1, "")
+        except Exception as e:
+            check("rank_board_period 纯函数", False, f"{type(e).__name__}: {e}")
+
+        try:
             s1 = em.search("600519")
             s2 = em.search("zycx")
             check("全市场搜索：代码 / 拼音都能命中，且只返回 A 股",
@@ -2668,6 +2679,32 @@ def em_flow_group(base):
     st, d = _em_get("/api/em/top20-board?kind=foo")
     check("非法板块类型 → 400", st == 400 and d.get("ok") is False, f"status={st}")
 
+    # ---- 行业 / 概念板块多周期（2026-12-13）----
+    st, d = _em_get("/api/em/board-multi")
+    dd = d.get("data") or {}
+    if st == 503 and d.get("error") == "not_ready":
+        check("GET /api/em/board-multi：快照未生成时 503（不触发全量重建）",
+              True, "快照尚未生成（需收盘后构建）")
+    else:
+        _need = (3, 5, 10, 30, 60, 120)
+        check("GET /api/em/board-multi：六个周期 + 行业/概念各两侧 20",
+              st == 200 and d.get("ok") is True
+              and all("d%d" % n in (dd.get("industry") or {}) for n in _need)
+              and all("d%d" % n in (dd.get("concept") or {}) for n in _need)
+              and all(len(dd[k]["d3"]["inflow"]) == 20
+                      and len(dd[k]["d3"]["outflow"]) == 20
+                      for k in ("industry", "concept")),
+              f"status={st} periods={dd.get('periods')}")
+        check("board-multi 每个周期单独排名（同行按 net 有序）",
+              all(all(dd[k]["d%d" % n]["inflow"][i]["net"]
+                      >= dd[k]["d%d" % n]["inflow"][i + 1]["net"]
+                      for i in range(19))
+                  for k in ("industry", "concept") for n in (3, 120)
+                  if "d%d" % n in dd.get(k, {})), "")
+        if dd.get("has180") is False:
+            check("board-multi：归档不足 180 天时不下发 180 日",
+                  180 not in (dd.get("periods") or []), "")
+
     st, d = _em_get("/api/em/search?q=600519")
     check("GET /api/em/search?q=600519 命中贵州茅台",
           st == 200 and any(x.get("code") == "600519" for x in (d.get("data") or {}).get("items") or []),
@@ -2704,6 +2741,11 @@ def em_flow_group(base):
               'id="em-top20-board"' in dh
               and 0 <= dh.find('id="em-top20-board"') < dh.find('id="em-top20"')
               and 'id="em-board-industry"' in dh and 'id="em-board-concept"' in dh, "")
+        check("板块多周期面板在板块 Top20 之后、个股 Top20 之前",
+              'id="em-board-multi"' in dh
+              and 0 <= dh.find('id="em-top20-board"') < dh.find('id="em-board-multi"')
+              < dh.find('id="em-top20"')
+              and 'id="em-bm-industry"' in dh and 'id="em-bm-concept"' in dh, "")
         check("dashboard.html 引用 drawer.js（排行表行可点开 K 线）",
               'src="drawer.js"' in dh and 'href="drawer.css"' in dh, "")
     else:
@@ -2721,7 +2763,8 @@ def em_flow_group(base):
               and "em-top20-in" not in js and "em-top20-out" not in js
               and _rf.count('orient: "vertical"') >= 2, "")
         check("renderMulti 每周期一张图，流入与流出拼成同一张",
-              'getChart("em-m" + pair[0])' in js
+              "function renderMultiPeriod(chartId, n, per)" in js
+              and 'renderMultiPeriod("em-m" + pair[0]' in js
               and 'getChart("em-m3-in")' not in js
               and 'side: "in"' in js and 'side: "out"' in js, "")
         check("em_panels.js 刷新下拉带下限（排行 5s / Top20 30s / 多周期 60s）",
@@ -2729,6 +2772,10 @@ def em_flow_group(base):
         check("em_panels.js 有板块 Top20 的渲染与刷新（行业 + 概念）",
               "renderBoard" in js and "loadBoard" in js and "board: 60" in js
               and '"em-board-industry"' in js and '"em-board-concept"' in js, "")
+        check("em_panels.js 有板块多周期渲染与刷新（收盘后快照）",
+              "renderBoardMulti" in js and "loadBoardMulti" in js
+              and "boardmulti" in js
+              and "function renderMultiPeriod(chartId, n, per)" in js, "")
         check("em_panels.js 有休市降频（非交易时段 ×10）", "10" in js and "isTrading" in js, "")
         node = shutil.which("node")
         if node:

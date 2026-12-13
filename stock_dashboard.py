@@ -3134,7 +3134,7 @@ class Handler(BaseHTTPRequestHandler):
         # ⚠️ 全部走 em_flow（只用标准库），**不碰通达信、不占 TQ 槽位**。
         elif route in ("/api/em/ranking", "/api/em/top20-flow",
                        "/api/em/top20-multi", "/api/em/top20-board",
-                       "/api/em/search"):
+                       "/api/em/board-multi", "/api/em/search"):
             self._serve_em(route)
         else:
             # 兜底：仅放行显式白名单内的静态文件（前端实际需要的资源）。
@@ -4213,7 +4213,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json_response(200, {"ok": True, "item": item})
 
     def _serve_em(self, route):
-        """GET /api/em/ranking | /api/em/top20-flow | /api/em/top20-multi | /api/em/search
+        """GET /api/em/ranking | top20-flow | top20-multi | top20-board | board-multi | search
 
         数据源是**东方财富**（主力净流入 = 超大单 + 大单），与页面上原有的
         同花顺「个股资金 TOP」不是同一个口径 —— 两张表的数值/名次不同是正常的。
@@ -4262,6 +4262,14 @@ class Handler(BaseHTTPRequestHandler):
                         "message": "kind 仅支持 %s" % sorted(em_flow.BOARD_FS)})
                     return
                 data = em_flow.top20_board_flow(kind)
+            elif route == "/api/em/board-multi":
+                # 板块多周期：只读收盘后构建的本地快照，**不触发全量重建**
+                data = em_flow.load_board_multi_snapshot()
+                if not data:
+                    self._send_json_response(503, {
+                        "ok": False, "code": 503, "error": "not_ready",
+                        "message": "板块多周期快照尚未生成（收盘后自动构建）"})
+                    return
             else:
                 q = (qs.get("q", [""])[0] or "").strip()
                 if not q:

@@ -31,6 +31,7 @@
 import json
 import logging
 import math
+import os
 import threading
 import time
 import urllib.error
@@ -46,6 +47,8 @@ __all__ = [
     "secid_of", "dash_code", "parse_ranking", "parse_boards", "parse_minute",
     "parse_day", "sum_last_days", "ranking", "board_ranking", "minute_flow",
     "day_flow", "top20_flow", "top20_board_flow", "top20_multi", "search",
+    "BOARD_MULTI_PERIODS", "board_universe", "rank_board_period",
+    "build_board_multi", "load_board_multi_snapshot",
 ]
 
 UT = "b2884a393a59ad64002292a3e90d46a5"          # 东财页面同款 token
@@ -646,3 +649,257 @@ def search(q, count=10):
     except (urllib.error.URLError, OSError, ValueError) as e:
         logger.warning("东财搜索失败: %s", type(e).__name__)
         return []
+
+
+# ============================================================
+# 行业 / 概念板块多周期（2026-12-13）
+# ============================================================
+# 与个股多周期的区别：这里**每个周期单独排名**（按该周期累计净流入），
+# 而不是拿今日 Top20 去算 N 日累计。因此需要全市场板块的日线资金流。
+#
+# 上游 `fflow/daykline/get` 最多只给 **120 个交易日**（lmt=180/300/500 实测
+# 都只回 120 条，end 参数也无效）。180 日用本地归档补：
+#   logs/em_board_archive/YYYY-MM-DD.json = {BKxxxx: 当日主力净额}
+# 每天收盘后构建时追加一篇，并把上游 120 天一起回填；约 60 个交易日后
+# 归档 + 上游并集达到 180 天，180 日榜自动出现。
+#
+# 快照只读：前端 `GET /api/em/board-multi` 不触发全量重建（约 1072 个板块、
+# 1 分钟上游请求），由计划任务 / 手动构建脚本在收盘后生成。
+
+BOARD_MULTI_PERIODS = (3, 5, 10, 30, 60, 120, 180)
+BOARD_MULTI_TOP_N = 20
+BOARD_MULTI_MIN_RATIO = 0.9      # 板块日线取数成功不足九成 → 整体失败，保留旧快照
+ARCHIVE_KEEP_DAYS = 260          # 归档保留的交易日文件数（180 + 余量）
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+ARCHIVE_DIR = os.path.join(BASE_DIR, "logs", "em_board_archive")
+SNAPSHOT_FILE = os.path.join(BASE_DIR, "logs", "em_board_multi.json")
+
+
+def board_universe(kind):
+    """某类板块的**全量**列表（行业 / 概念）。
+
+    `clist/get` 每页最多 100 条（实测 pz=500 也只回 100），必须按 total 分页。
+    返回 `parse_boards()` 的条目，按代码去重。排序用 f62（今日主力净流入），
+    收盘后榜单稳定，分页不会漏。
+    """
+    if kind not in BOARD_FS:
+        raise ValueError("kind 仅支持 %s" % sorted(BOARD_FS))
+    out = {}
+    total = None
+    page = 1
+    while page <= 20:
+        try:
+            resp, _host = _fetch(
+                "quote", "/api/qt/clist/get",
+                {"pn": page, "pz": 100, "po": 1, "np": 1, "fltt": 2, "invt": 2,
+                 "fid": "f62", "fs": BOARD_FS[kind], "fields": RANK_FIELDS, "ut": UT},
+                accept=lambda r: bool(parse_boards(r)))
+        except EmFlowError:
+            if out:
+                break
+            raise
+        data = resp.get("data") or {}
+        if total is None:
+            total = int(data.get("total") or 0)
+        items = parse_boards(resp)
+        for it in items:
+            out[it["code"]] = it
+        if not items or len(out) >= total:
+            break
+        page += 1
+    return list(out.values())
+
+
+def _load_board_archive(keep_days=ARCHIVE_KEEP_DAYS):
+    """读本地归档 → `{code: {YYYY-MM-DD: 主力净额}}`。
+
+    坏文件 / 坏值跳过，**绝不抛异常**（归档只是补历史，坏了不能拖垮构建）。
+    """
+    out = {}
+    if not os.path.isdir(ARCHIVE_DIR):
+        return out
+    names = sorted(n for n in os.listdir(ARCHIVE_DIR)
+                   if len(n) == 15 and n.endswith(".json"))
+    for name in names[-max(1, int(keep_days)):]:
+        try:
+            with open(os.path.join(ARCHIVE_DIR, name), encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        day = name[:10]
+        for code, v in data.items():
+            try:
+                out.setdefault(str(code), {})[day] = float(v)
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
+def _write_json_atomic(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(obj, f, ensure_ascii=False, separators=(",", ":"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _prune_board_archive():
+    try:
+        names = sorted(n for n in os.listdir(ARCHIVE_DIR)
+                       if len(n) == 15 and n.endswith(".json"))
+        for name in names[:-ARCHIVE_KEEP_DAYS]:
+            try:
+                os.remove(os.path.join(ARCHIVE_DIR, name))
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _save_board_archive(data_date, rows, prune=True):
+    """把某交易日的主力净额并入归档（同一天重跑以本次为准）。"""
+    if not rows:
+        return
+    path = os.path.join(ARCHIVE_DIR, data_date + ".json")
+    data = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as f:
+                old = json.load(f)
+            if isinstance(old, dict):
+                data.update(old)
+        except (OSError, ValueError):
+            pass
+    for code, v in rows.items():
+        if v is not None:
+            data[code] = float(v)
+    _write_json_atomic(path, data)
+    if prune:
+        _prune_board_archive()
+
+
+def _board_series(days, archived):
+    """上游 120 天 + 归档并集 → 按日期升序的 `[(date, main), ...]`。
+
+    同一天以上游为准（归档是历史兜底，上游是权威源）。
+    """
+    merged = dict(archived or {})
+    for it in days or []:
+        d, v = it.get("date"), it.get("main")
+        if d and v is not None:
+            merged[d] = v
+    return [(d, merged[d]) for d in sorted(merged)][-ARCHIVE_KEEP_DAYS:]
+
+
+def rank_board_period(boards, n, top_n=BOARD_MULTI_TOP_N):
+    """某周期内按「近 N 日累计主力净流入」排名。
+
+    `boards` 每项 `{code, name, dash, series: [(date, main), ...]}`。
+    **只让覆盖满 N 天的板块参与**——否则新板块用 30 天数据去跟 120 天比，
+    长周期榜会失真。返回 `{inflow, outflow, qualified}`；两个榜单各取前 top_n。
+    """
+    n = int(n)
+    qualified = []
+    for b in boards:
+        ser = b.get("series") or []
+        if len(ser) < n:
+            continue
+        sel = ser[-n:]
+        qualified.append({
+            "code": b["code"], "name": b["name"], "dash": b.get("dash") or b["code"],
+            "net": sum(v for _d, v in sel), "today": ser[-1][1], "days": len(sel),
+        })
+    inflow = sorted(qualified, key=lambda x: x["net"], reverse=True)[:top_n]
+    outflow = sorted(qualified, key=lambda x: x["net"])[:top_n]
+    return {"inflow": inflow, "outflow": outflow, "qualified": len(qualified)}
+
+
+def build_board_multi():
+    """构建并落盘板块多周期快照（收盘后跑，约 1~3 分钟）。
+
+    返回快照 dict。上游失败 / 成功率不足 → 抛 `EmFlowError`，**旧快照不动**。
+    """
+    started = time.time()
+    archive = _load_board_archive()
+    kind_data = {}
+    kind_dates = {}
+    counts = {}
+    max_days = 0
+    # 本次拉到的**全部 120 天**都要回填归档（不是只写今天）——
+    # 只有这样，60 个交易日后归档里最老的 60 天才会滚出上游窗口，
+    # 与上游 120 天拼成完整的 180 天。只写当天的话要等 180 个交易日。
+    daily_rows = {}
+
+    for kind in ("industry", "concept"):
+        universe = board_universe(kind)
+        if not universe:
+            raise EmFlowError("板块列表为空: %s" % kind)
+        res = _batch(lambda s: day_flow(s, 120), [x["secid"] for x in universe])
+        boards = []
+        date_counter = Counter()
+        for x in universe:
+            days = res.get(x["secid"])
+            if not days:
+                continue
+            date_counter[days[-1]["date"]] += 1
+            for it in days:
+                d, v = it.get("date"), it.get("main")
+                if d and v is not None:
+                    daily_rows.setdefault(d, {})[x["code"]] = v
+            boards.append({
+                "code": x["code"], "name": x["name"], "dash": x["code"],
+                "series": _board_series(days, archive.get(x["code"])),
+            })
+        if len(boards) < BOARD_MULTI_MIN_RATIO * len(universe):
+            raise EmFlowError("板块日线取数不足九成（%s: %d/%d）"
+                              % (kind, len(boards), len(universe)))
+        data_date = date_counter.most_common(1)[0][0]
+        periods = {n: rank_board_period(boards, n) for n in BOARD_MULTI_PERIODS}
+        kind_data[kind] = periods
+        kind_dates[kind] = data_date
+        counts[kind] = len(universe)
+        for b in boards:
+            max_days = max(max_days, len(b["series"]))
+
+    for d, rows in daily_rows.items():
+        _save_board_archive(d, rows, prune=False)
+    _prune_board_archive()
+
+    # 180 日门槛：两类板块都必须有至少 2×Top20 个完整覆盖的板块才上线，
+    # 否则宁可不出这一栏（数字不可比）。
+    need = 2 * BOARD_MULTI_TOP_N
+    has180 = all(kind_data[k][180]["qualified"] >= need for k in kind_data)
+    periods = [n for n in BOARD_MULTI_PERIODS if n != 180 or has180]
+
+    snapshot = {
+        "data_date": max(kind_dates.values()),
+        "dates": kind_dates,
+        "built_at": int(time.time()),
+        "periods": periods,
+        "max_days": max_days,
+        "has180": has180,
+        "counts": counts,
+        "elapsed_sec": round(time.time() - started, 1),
+    }
+    for kind, periods_data in kind_data.items():
+        snapshot[kind] = {"d%d" % n: periods_data[n] for n in periods}
+    _write_json_atomic(SNAPSHOT_FILE, snapshot)
+    logger.info("板块多周期快照完成: %s，周期 %s，用时 %.1fs",
+                snapshot["data_date"], periods, snapshot["elapsed_sec"])
+    return snapshot
+
+
+def load_board_multi_snapshot():
+    """读已生成的快照；没有 / 损坏 → None。"""
+    try:
+        with open(SNAPSHOT_FILE, encoding="utf-8") as f:
+            snap = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(snap, dict) or not snap.get("periods"):
+        return None
+    return snap
