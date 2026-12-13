@@ -492,8 +492,8 @@
 
   // 参考 TradingView Lightweight Charts 的 `maxBarSpacing`：限制的是**每根
   // K 线的像素间距**，而不是可见根数。类目轴的带宽 = 绘图区宽 / 可见根数，
-  // 所以把可见根数下限设为 ceil(绘图区宽 / 16)，最大间距就稳定在 ~16px。
-  var K_MAX_BAR_SPACING = 16;
+  // 所以把可见根数下限设为 ceil(绘图区宽 / 12)，最大间距就稳定在 ~12px。
+  var K_MAX_BAR_SPACING = 12;
   function klineMinSpan() {
     var el = document.getElementById("dr-chart");
     var w = (drChart && drChart.getWidth ? drChart.getWidth() : (el ? el.clientWidth : 800));
