@@ -476,8 +476,8 @@ const charts = {
 
 // 参考 TradingView Lightweight Charts 的 `maxBarSpacing`：限制的是**每根
 // K 线的像素间距**，而不是可见根数。这张图的 grid 是 left 56 + right 24，
-// 绘图区宽 = 图宽 - 80；最少可见根数 = ceil(绘图区宽 / 12)，最大间距 ~12px。
-const K_MAX_BAR_SPACING = 12;
+// 绘图区宽 = 图宽 - 80；最少可见根数 = ceil(绘图区宽 / 14)，最大间距 ~14px。
+const K_MAX_BAR_SPACING = 14;
 function minuteMinSpan(chart) {
   const w = (chart && chart.getWidth ? chart.getWidth() : 1400);
   const plot = Math.max(200, w - 80);
@@ -1622,7 +1622,7 @@ function renderMinuteChart(payload) {
     ],
     dataZoom: [
       // 参考 lightweight-charts 的 maxBarSpacing：按像素间距反推最少可见根数
-      // （~12px），窗口变宽也不会把 K 线间距放大。
+      // （~14px），窗口变宽也不会把 K 线间距放大。
       { type: "inside", xAxisIndex: [0, 1],
         minValueSpan: Math.min(minuteMinSpan(charts.minute), ts.length) },
       { type: "slider", xAxisIndex: [0, 1], bottom: 4, height: 16,

@@ -2299,8 +2299,8 @@ def vol_color_group():
 
         # 三处 K 线都参考 lightweight-charts 的 maxBarSpacing：限制**像素间距**
         # 而不是可见根数（16px），窗口变宽也不会把 K 线间距放大。
-        check("三处 K 线按 12px 最大间距限制放大（参考 lightweight-charts）",
-              all("K_MAX_BAR_SPACING = 12" in x for x in (dt, stt, dsh))
+        check("三处 K 线按 14px 最大间距限制放大（参考 lightweight-charts）",
+              all("K_MAX_BAR_SPACING = 14" in x for x in (dt, stt, dsh))
               and all("minValueSpan" in x for x in (dt, stt, dsh)), "")
         check("K 线本体宽度 90%（只留 ~1.5px 缝隙，TradingView 紧凑观感）",
               all('barWidth: "90%"' in x for x in (dt, stt, dsh)), "")
