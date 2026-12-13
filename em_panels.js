@@ -276,19 +276,25 @@
       return it.side === "in" ? cIn[i] : cOut[i - nIn];
     });
     var names = items.map(function (it) { return it.x.name + " " + it.x.code; });
-    // 图例按流入 / 流出**分成上下两块**（各自一个图例 + 标题）——
+    // 图例按流入 / 流出**左右两块**分布（各占一半宽度，各自一个图例 + 标题）——
     // 40 条混排一股脑堆在顶部太密，分组后一眼能分清红系与绿系。
-    // 每块按实际宽度估算换行数，再把绘图区往下推，否则图例会压住柱子。
+    // 图例文字只显示名称（代码在 tooltip 里）：否则 20 条 × 两块在小图里
+    // 会换行到很高，把绘图区挤没了。左右各占一半宽度，各自换行（不滚动）。
     var w = ($(chartId) && $(chartId).clientWidth) || 300;
     var inNames = names.slice(0, nIn), outNames = names.slice(nIn);
-    var perRow = Math.max(1, Math.floor((w - 12) / 82));
-    var rowsIn = Math.ceil(Math.max(1, nIn) / perRow);
-    var rowsOut = Math.ceil(Math.max(1, nOut) / perRow);
+    var half = Math.max(100, (w - 12) / 2);
+    var perRow = Math.max(1, Math.floor((half - 10) / 60));
+    var rows = Math.max(
+      Math.ceil(Math.max(1, nIn) / perRow),
+      Math.ceil(Math.max(1, nOut) / perRow));
     var labelH = 16, rowH = 16;
-    var inLegendTop = 2 + labelH + 2;
-    var outLabelTop = inLegendTop + rowsIn * rowH + 6;
-    var outLegendTop = outLabelTop + labelH;
-    var top = outLegendTop + rowsOut * rowH + 14;
+    var legendTop = 2 + labelH + 2;
+    // 末尾多留 30px：y 轴「亿元」标签画在绘图区上沿往上约 15px，
+    // 不留够会压在最后一行图例上。
+    var top = legendTop + rows * rowH + 30;
+    var legendText = function (name) {
+      return String(name).replace(/ (BK\d{4}|\d{6})$/, "");
+    };
     // 每个标的**一条单柱 series**（只在自己那一格有值）——
     // 这样图例的色块与柱子同色，点图例能单独关掉某一个。
     // barGap -100%：所有 series 叠在同一格上，不会并排把柱子挤窄。
@@ -332,17 +338,21 @@
       textStyle: { color: "#e8ecf3", fontSize: 10 },
       grid: { left: 44, right: 8, top: top, bottom: 18 },
       legend: [
-        { type: "plain", top: inLegendTop, left: 4, right: 4,
+        { type: "plain", top: legendTop,
+          left: 4, width: half - 6,
           itemWidth: 10, itemHeight: 7, itemGap: 3,
-          textStyle: { color: MUTED, fontSize: 9 }, data: inNames },
-        { type: "plain", top: outLegendTop, left: 4, right: 4,
+          textStyle: { color: MUTED, fontSize: 9 }, data: inNames,
+          formatter: legendText },
+        { type: "plain", top: legendTop,
+          left: half + 8, width: half - 6,
           itemWidth: 10, itemHeight: 7, itemGap: 3,
-          textStyle: { color: MUTED, fontSize: 9 }, data: outNames }
+          textStyle: { color: MUTED, fontSize: 9 }, data: outNames,
+          formatter: legendText }
       ],
       graphic: [
         { type: "text", left: 4, top: 2,
           style: { text: "流入 Top20（红系）", fill: UP, font: "600 10px sans-serif" } },
-        { type: "text", left: 4, top: outLabelTop,
+        { type: "text", left: half + 8, top: 2,
           style: { text: "流出 Top20（绿系）", fill: DOWN, font: "600 10px sans-serif" } }
       ],
       tooltip: {
