@@ -1826,14 +1826,20 @@
     // dataZoom 要等 option 设置完才知道有几个轴
     var zoomIdx = [];
     for (var z = 0; z < gridCount; z++) zoomIdx.push(z);
-    drChart.setOption({
-      dataZoom: [
-        { type: "inside", xAxisIndex: zoomIdx, start: isMin ? 0 : 60, end: 100 },
-        { type: "slider", xAxisIndex: zoomIdx, bottom: 4, height: 16,
-          borderColor: COLOR_AXIS, backgroundColor: "transparent",
-          textStyle: { color: COLOR_MUTED, fontSize: 10 } }
-      ]
-    });
+    // 日/周/月 K：限制最大放大倍数（类目轴按根数算）—— 否则拖到只剩
+    // 几根时，一根 K 线会占满一百多像素，左右间隔大得没法看。
+    // 分时 / 加密货币分时的 x 轴是 value 型，不能套这个限制。
+    var canLimitZoom = !isMin && !isCryptoMin && dates.length > 30;
+    var insideZoom = { type: "inside", xAxisIndex: zoomIdx,
+                       start: isMin ? 0 : 60, end: 100 };
+    var sliderZoom = { type: "slider", xAxisIndex: zoomIdx, bottom: 4, height: 16,
+                       borderColor: COLOR_AXIS, backgroundColor: "transparent",
+                       textStyle: { color: COLOR_MUTED, fontSize: 10 } };
+    if (canLimitZoom) {
+      insideZoom.minValueSpan = 30;
+      sliderZoom.minValueSpan = 30;
+    }
+    drChart.setOption({ dataZoom: [insideZoom, sliderZoom] });
   }
 
   // ============================================================

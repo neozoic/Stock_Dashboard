@@ -1602,8 +1602,10 @@ function renderMinuteChart(payload) {
         splitLine: { show: false } },
     ],
     dataZoom: [
-      { type: "inside", xAxisIndex: [0, 1] },
+      // 类目轴按「根数」限制最大放大倍数：否则只剩几根时 K 线间距会大得没法看
+      { type: "inside", xAxisIndex: [0, 1], minValueSpan: Math.min(30, ts.length) },
       { type: "slider", xAxisIndex: [0, 1], bottom: 4, height: 16,
+        minValueSpan: Math.min(30, ts.length),
         borderColor: AXIS_LINE, backgroundColor: "transparent",
         textStyle: { color: COLOR_MUTED, fontSize: 10 } },
     ],

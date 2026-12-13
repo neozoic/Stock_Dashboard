@@ -565,8 +565,12 @@
           splitLine: { show: false } }
       ],
       dataZoom: [
-        { type: "inside", xAxisIndex: [0, 1, 2, 3, 4], start: 60, end: 100 },
+        // minValueSpan：类目轴按「根数」限制最大放大倍数 —— 否则拖到只剩
+        // 几根时，一根 K 线会占满一百多像素，左右间隔大得没法看。
+        { type: "inside", xAxisIndex: [0, 1, 2, 3, 4], start: 60, end: 100,
+          minValueSpan: Math.min(30, dates.length) },
         { type: "slider", xAxisIndex: [0, 1, 2, 3, 4], bottom: 4, height: 16,
+          minValueSpan: Math.min(30, dates.length),
           borderColor: COLOR_AXIS, backgroundColor: "transparent",
           // 默认的滑块是灰白粗条，深色底上像贴了条胶带
           fillerColor: "rgba(74,144,226,.16)",

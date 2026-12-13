@@ -2297,6 +2297,12 @@ def vol_color_group():
         stt = _rd(paths["select.html"])
         dsh = _rd(paths["dashboard.html"])
 
+        # 三处 K 线都要限制最大放大倍数（类目轴按根数）：
+        # 否则拖到只剩几根时，一根 K 线会占满一百多像素，间距大得没法看。
+        check("三处 K 线都限制最小可见根数（minValueSpan: 30）",
+              all("minValueSpan" in x for x in (dt, stt, dsh))
+              and all(x.count("minValueSpan") >= 2 for x in (dt, stt, dsh)), "")
+
         # ---------- 口径函数 ----------
         vc = _jsbody(dt, "drVolColor")
         check("drawer.js 有 drVolColor（成交量柱着色口径）", bool(vc), "")
