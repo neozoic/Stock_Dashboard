@@ -600,7 +600,9 @@
       ],
       series: [
         {
-          name: name, type: "candlestick", data: kdata, z: 3,
+          // K 线本体占格宽 90%：放大后只留 ~1.5px 缝隙（TradingView 的紧凑观感），
+          // 默认宽度会在每格留下 20%~30% 的空隙，看着很松。
+          name: name, type: "candlestick", data: kdata, z: 3, barWidth: "90%",
           itemStyle: { color: COLOR_UP, color0: COLOR_DOWN, borderColor: COLOR_UP, borderColor0: COLOR_DOWN }
         },
         {

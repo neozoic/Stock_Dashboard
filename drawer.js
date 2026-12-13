@@ -1594,7 +1594,9 @@
       });
     } else {
       series.push({
+        // K 线本体占格宽 90%：放大后只留 ~1.5px 缝隙（TradingView 的紧凑观感）
         name: dr.name, type: "candlestick", data: kdata, xAxisIndex: 0, yAxisIndex: 0, z: 3,
+        barWidth: "90%",
         itemStyle: {
           color: COLOR_UP, color0: COLOR_DOWN,
           borderColor: COLOR_UP, borderColor0: COLOR_DOWN
