@@ -300,7 +300,7 @@
   // 参考 TradingView Lightweight Charts 的 `maxBarSpacing`：限制的是**每根
   // K 线的像素间距**，而不是可见根数。类目轴的带宽 = 绘图区宽 / 可见根数，
   // 所以把可见根数下限设为 ceil(绘图区宽 / 14)，最大间距就稳定在 ~14px
-  // （K 线本体约 10.8px + 缝隙约 1.2px），窗口变宽也不会把间距放大。
+  // （K 线本体约 9.8px + 缝隙约 4.2px），窗口变宽也不会把间距放大。
   var K_MAX_BAR_SPACING = 14;
   function klineMinSpan() {
     var el = document.getElementById("ov-chart");
@@ -600,9 +600,9 @@
       ],
       series: [
         {
-          // K 线本体占格宽 85%：放大后约留 ~2px 缝隙（TradingView 的紧凑观感），
+          // K 线本体占格宽 70%：放大后约留 ~4px 缝隙（TradingView 的紧凑观感），
           // 默认宽度会在每格留下 20%~30% 的空隙，看着很松。
-          name: name, type: "candlestick", data: kdata, z: 3, barWidth: "85%",
+          name: name, type: "candlestick", data: kdata, z: 3, barWidth: "70%",
           itemStyle: { color: COLOR_UP, color0: COLOR_DOWN, borderColor: COLOR_UP, borderColor0: COLOR_DOWN }
         },
         {

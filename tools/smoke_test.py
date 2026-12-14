@@ -2316,8 +2316,8 @@ def vol_color_group():
         check("三处 K 线按 14px 最大间距限制放大（参考 lightweight-charts）",
               all("K_MAX_BAR_SPACING = 14" in x for x in (dt, stt, dsh))
               and all("minValueSpan" in x for x in (dt, stt, dsh)), "")
-        check("K 线本体宽度 85%（更窄的柱体 + ~2px 缝隙，TradingView 紧凑观感）",
-              all('barWidth: "85%"' in x for x in (dt, stt, dsh)), "")
+        check("K 线本体宽度 70%（窄柱体 + ~4px 缝隙，TradingView 紧凑观感）",
+              all('barWidth: "70%"' in x for x in (dt, stt, dsh)), "")
 
         # ---------- 口径函数 ----------
         vc = _jsbody(dt, "drVolColor")
