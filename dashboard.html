@@ -1541,6 +1541,7 @@ async function fetchTrend() {
 // ============ 分钟线 / K 线 (/api/minute) ============
 let lastMinuteQuery = null;
 let minuteReqSeq = 0;  // 请求序号：轮询与手动并发时只接受最新响应
+let lastMinuteRenderedKey = "";  // 上次已渲染/提示的 code|period —— 换标的才显示加载占位符（轮询刷新不闪）
 
 function setMinuteMsg(text, isErr) {
   const el = document.getElementById("minute-msg");
@@ -1661,12 +1662,19 @@ async function fetchMinute() {
   }
   lastMinuteQuery = { code, period };
   const seq = ++minuteReqSeq;
+  const targetKey = code + "|" + period;
+  // 换了标的/周期：立即用占位符盖掉上一只的图（10 秒轮询同一目标时不闪）
+  if (targetKey !== lastMinuteRenderedKey) {
+    setMinuteMeta("");
+    minutePlaceholder("正在加载 " + code + " · " + period + "…", "K 线加载中");
+  }
   setMinuteMsg("加载中…");
   try {
     const r = await fetch(
       `/api/minute?code=${encodeURIComponent(code)}&period=${period}&count=240`,
       { cache: "no-store" });
     if (seq !== minuteReqSeq) return;  // 已有更新的请求发出，丢弃本次旧响应
+    lastMinuteRenderedKey = targetKey;
     const d = await r.json().catch(() => ({}));
     if (!r.ok) {
       setMinuteMsg(d.message || `请求失败 (${r.status})`, true);
@@ -1679,7 +1687,9 @@ async function fetchMinute() {
     renderMinuteChart(d);
   } catch (e) {
     if (seq !== minuteReqSeq) return;  // 旧请求的网络错误不打断新查询
+    lastMinuteRenderedKey = targetKey;
     setMinuteMsg("网络错误", true);
+    minutePlaceholder("加载失败", "网络错误，请重试");
     setMinuteMeta("分钟数据不可用", true);
   }
 }

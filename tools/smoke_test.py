@@ -1145,6 +1145,10 @@ def main() -> int:
               all(x in dj for x in ("util:", "colors:", "bands:")), "")
         check("drawer.js 含 0AMV 区间闭包依赖的 buildMarkArea",
               "function buildMarkArea" in dj, "")
+        check("drawer.js 切换标的先清旧图并显示加载占位符（不显示上一只K线）",
+              all(x in dj for x in ("dr-loading", "showDrLoading", "hideDrLoading",
+                                    "dr.last = null", "AbortController"))
+              and dj.count("dr.last = null") >= 2, "")
     else:
         check("GET /drawer.js", False, f"status={st6d}")
 
@@ -1153,6 +1157,8 @@ def main() -> int:
         dc = b6c.decode("utf-8", "replace")
         check("drawer.css 含侧栏样式",
               all(x in dc for x in (".drawer-panel", ".drawer-chart", ".dr-chk")), "")
+        check("drawer.css 含 .dr-loading 占位符（含 [hidden] 规则）",
+              ".dr-loading" in dc and ".dr-loading[hidden]" in dc, "")
         check("drawer.css 含 .sel-tag（renderMethodTags 产出它）",
               ".sel-tag" in dc, "")
     else:

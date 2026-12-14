@@ -484,6 +484,8 @@
   var dr = { code: "", name: "", period: "day", date: "", tags: [], reasons: [] };
   var drSummary = null;      // 最近一次汇总数据（按代码取名称/标签用）
   var drSeq = 0;             // 请求序号（丢弃过期响应）
+  var drAbort = null;        // 当前 K 线请求的 AbortController（切标的/周期时取消旧请求）
+  var DR_LOAD_TIMEOUT_MS = 30000;  // K 线请求超时：卡住也要退出占位符，不能一直挂着旧图
   var drPos = null;          // 自选持仓 {code,name,in_watchlist,qty,cost,ops,remind}
   var drPosSeq = 0;          // 持仓请求序号（与 K 线请求到达顺序不定，两边都要覆盖）
   var drRemindTypes = null;  // 提醒类型元数据（GET /api/remind/types 的缓存）
@@ -708,7 +710,13 @@
     '      </span>',
     '      <span class="dr-note" id="dr-note"></span>',
     '    </div>',
-    '    <div class="drawer-chart" id="dr-chart"></div>',
+    '    <div class="drawer-chart" id="dr-chart">',
+    // 加载占位符：切标的/周期时先把上一只的 K 线清掉并盖住，避免"新标题 + 旧图"
+    '      <div class="dr-loading" id="dr-loading" hidden>',
+    '        <div class="dr-loading-spin" id="dr-loading-spin"></div>',
+    '        <div class="dr-loading-text" id="dr-loading-text">加载中…</div>',
+    '      </div>',
+    '    </div>',
     '    <div class="drawer-foot" id="dr-foot"></div>',
     // ---- 登记操作条 ----
     // ⚠️ 必须是 #dr-foot 的**兄弟节点** —— #dr-foot 的 innerHTML 会被 4 处
@@ -935,6 +943,8 @@
       .then(function (d) {
         if (seq !== drPosSeq) return;
         if (!d || d.ok === false) return;
+        if (d.code && dr.code &&
+            String(d.code).toUpperCase() !== String(dr.code).toUpperCase()) return;
         drPos = d;
         _syncOpsUi();
         _renderOpsList();
@@ -1230,6 +1240,10 @@
     dr.reasons = reasons || [];
     dr.period = period || "day";
     dr.date = date || "";
+    // 换了标的 → 上一只的 K 线数据立即作废（否则持仓/区间回来重绘时
+    // 会拿 dr.last 把**上一只的图**重新画出来）
+    dr.last = null;
+    drLastSource = "";
     // 换了标的 → 旧持仓不能留着（否则成本线会画错标的）
     drPos = null;
     _remindMsg("", "");          // 上一只的保存提示不能残留
@@ -1262,15 +1276,57 @@
     d.setAttribute("aria-hidden", "true");
   }
 
+  var DR_PERIOD_TEXT = { day: "日 K", week: "周 K", month: "月 K", minute: "分时" };
+
+  // 图表区占位符：清掉旧 K 线并覆盖一层提示（加载中 / 失败 / 无数据）。
+  // 目的：打开新标的后**绝不显示上一只的 K 线**；加载慢时看到的是目标标的的提示。
+  function _showDrPlaceholder(text, isError) {
+    if (drChart) drChart.clear();
+    var box = document.getElementById("dr-loading");
+    if (!box) return;
+    var spin = document.getElementById("dr-loading-spin");
+    var txt = document.getElementById("dr-loading-text");
+    if (spin) spin.style.display = isError ? "none" : "";
+    if (txt) txt.textContent = text;
+    box.classList.toggle("is-error", !!isError);
+    box.hidden = false;
+  }
+
+  function showDrLoading() {
+    // 上一只的图可能把 #dr-chart 撑成了固定像素高度（drGrids）——
+    // 先撤回 flex:1，占位符才能居中在可视区域，而不是旧图高度中间
+    var el = document.getElementById("dr-chart");
+    if (el) { el.style.height = ""; el.style.flex = ""; }
+    drBaseH = 0;
+    if (drChart) drChart.resize({ silent: true });
+    var nm = (dr.name && dr.name !== "--") ? (dr.name + " ") : "";
+    _showDrPlaceholder("正在加载 " + nm + dr.code + " · " +
+                       (DR_PERIOD_TEXT[dr.period] || dr.period) + "…", false);
+  }
+
+  function hideDrLoading() {
+    var box = document.getElementById("dr-loading");
+    if (box) box.hidden = true;
+  }
+
   function loadStockChart() {
     if (!dr.code) return;
     // 请求序号 —— 快速切换周期时，先发的请求可能后到，
     // 不加这道闸会把**日K的响应画成分时图**（实测踩到：图整个是空的）
     var seq = ++drSeq;
-    var url = "/api/stock/chart?code=" + encodeURIComponent(dr.code) +
-              "&period=" + encodeURIComponent(dr.period);
+    // 记下这次请求的目标：回来时标的/周期必须都还对得上
+    var code = dr.code, period = dr.period;
+    // 切标的/周期时取消上一次还没回来的请求（省得它占着连接/后端资源）
+    if (drAbort) { try { drAbort.abort(); } catch (e) {} drAbort = null; }
+    // 旧数据立即作废 —— 持仓/区间数据随后到达时会调 renderStockChart(dr.last)，
+    // 不清就会把**上一只的 K 线**重新画出来（这就是"先显示上一只"的直接原因）
+    dr.last = null;
+    drLastSource = "";
+    showDrLoading();
+    var url = "/api/stock/chart?code=" + encodeURIComponent(code) +
+              "&period=" + encodeURIComponent(period);
     // 加密货币 7×24 没有"交易日"概念，分时固定给最近 1000 根 1 分钟线 → 不传 date
-    if (dr.period === "minute" && dr.date && !isCryptoCode(dr.code)) {
+    if (period === "minute" && dr.date && !isCryptoCode(code)) {
       url += "&date=" + encodeURIComponent(dr.date);
     }
     // 知行趋势线：勾选了才让后端算（走通达信公式，多一次 TQ 调用）。
@@ -1278,24 +1334,37 @@
     var inds = [];
     if (drZxtEnabled()) inds.push("zhixing");
     // 「知行MACD」：MACD 面板开着就要（分时除外 —— 单日序列算 MACD 没意义）
-    if (dr.period !== "minute" &&
+    if (period !== "minute" &&
         document.getElementById("dr-i-macd") &&
         document.getElementById("dr-i-macd").checked) inds.push("macd");
     // 「知砖型图短期」（本地算，不用通达信公式 → 不占 TQ 调用）
-    if (dr.period !== "minute") inds.push("brick");
+    if (period !== "minute") inds.push("brick");
     if (inds.length) url += "&ind=" + inds.join(",");
     document.getElementById("dr-note").textContent = "加载中…";
-    fetch(url, { cache: "no-store" })
+    var ctl = (typeof AbortController !== "undefined") ? new AbortController() : null;
+    drAbort = ctl;
+    var timedOut = false;
+    var timer = setTimeout(function () {
+      timedOut = true;
+      if (ctl) { try { ctl.abort(); } catch (e) {} }
+    }, DR_LOAD_TIMEOUT_MS);
+    fetch(url, { cache: "no-store", signal: ctl ? ctl.signal : undefined })
       .then(function (r) { return r.json(); })
       .then(function (d) {
+        clearTimeout(timer);
+        if (ctl && drAbort === ctl) drAbort = null;
         if (seq !== drSeq) return;              // 有更新的请求了，丢弃
-        if (d && d.period && d.period !== dr.period) return;   // 周期对不上
-        if (!d.ok) {
+        if (code !== dr.code || period !== dr.period) return;
+        // 响应里的标的/周期也必须与当前目标一致（后端字段兜底）
+        if (d && d.code && String(d.code).toUpperCase() !== code.toUpperCase()) return;
+        if (d && d.period && d.period !== period) return;
+        if (!d || !d.ok) {
+          var msg = (d && (d.message || d.error)) || "未知错误";
           document.getElementById("dr-note").textContent = "";
           document.getElementById("dr-foot").innerHTML =
             '<span style="color:var(--down-soft)">加载失败：' +
-            esc(d.message || d.error || "未知错误") + "</span>";
-          drChart.clear();
+            esc(msg) + "</span>";
+          _showDrPlaceholder("加载失败：" + msg, true);
           return;
         }
         dr.last = d;
@@ -1306,7 +1375,7 @@
         }
         // 分时日期下拉：后端给出有分时数据的日期列表
         var ds = document.getElementById("dr-date");
-        if (dr.period === "minute" && !isCryptoCode(dr.code)) {
+        if (period === "minute" && !isCryptoCode(code)) {
           ds.style.display = "";
           var opts = (d.available_dates || []).map(function (x) {
             return '<option value="' + esc(x) + '">' + esc(x) + "</option>";
@@ -1320,14 +1389,29 @@
         renderStockChart(d);
       })
       .catch(function (e) {
+        clearTimeout(timer);
+        if (ctl && drAbort === ctl) drAbort = null;
+        if (seq !== drSeq) return;
+        // 被新请求取消的旧请求：静默丢弃，不画错误提示
+        if (e && e.name === "AbortError" && !timedOut) return;
         // ⚠️ 别把异常吞了（详见 select.html 同处注释）
         if (window.console && console.error) console.error("[drawer] 加载失败", e);
-        document.getElementById("dr-note").textContent = "加载失败";
+        var msg = timedOut
+          ? "加载超时（" + Math.round(DR_LOAD_TIMEOUT_MS / 1000) + " 秒）"
+          : "加载失败";
+        document.getElementById("dr-note").textContent = msg;
+        document.getElementById("dr-foot").innerHTML =
+          '<span style="color:var(--down-soft)">' + esc(msg) + "，请重试</span>";
+        _showDrPlaceholder(msg + "，请重试", true);
       });
   }
 
   function renderStockChart(d) {
     if (!d || !drChart) return;
+    // 只画当前标的/周期的数据 —— 防止旧响应或残留的 dr.last 画到新标题下面
+    if (d.code && dr.code && String(d.code).toUpperCase() !== String(dr.code).toUpperCase()) return;
+    if (d.period && dr.period && d.period !== dr.period) return;
+    hideDrLoading();
     var bars = d.bars || [];
     // 数据源要**先记下来** —— drPanels() 在算面板时要判断是不是场外基金
     // （场外基金没有成交量面板）。它得读的是"当前这次渲染"的数据源，
@@ -1392,10 +1476,10 @@
     if (isMin) note.push("分时模式不含 MACD/KDJ");
 
     if (!bars.length) {
-      drChart.clear();
       document.getElementById("dr-note").textContent = note.join(" · ");
       document.getElementById("dr-foot").innerHTML =
         '<span style="color:var(--muted)">该标的暂无数据</span>';
+      _showDrPlaceholder("该标的暂无数据", true);
       return;
     }
     document.getElementById("dr-note").textContent = note.join(" · ");

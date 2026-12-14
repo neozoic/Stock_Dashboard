@@ -129,6 +129,24 @@
 .dr-legend .lg-zxt1 { background: #e8ecf3; }
 .dr-legend .lg-zxt2 { background: #e8b33e; }
 .drawer-chart { flex: 1; min-height: 0; position: relative; }
+/* 图表区加载/错误占位符：铺满整个 #dr-chart、背景不透明 ——
+   切换标的时上一只的 K 线必须被彻底挡住（drawer.js 还会先 clear()，双保险）。
+   ⚠️ [hidden] 规则不能省：上面的 display:flex 会覆盖浏览器默认的 hidden 样式 */
+.dr-loading {
+  position: absolute; inset: 0; z-index: 20;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 12px; padding: 24px; text-align: center;
+  background: var(--bg); color: var(--ink-3); font-size: var(--t-13);
+}
+.dr-loading[hidden] { display: none; }
+.dr-loading-spin {
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 2px solid var(--line-2); border-top-color: var(--info);
+  animation: dr-spin .8s linear infinite;
+}
+@keyframes dr-spin { to { transform: rotate(360deg); } }
+.dr-loading-text { line-height: 1.6; word-break: break-word; }
+.dr-loading.is-error { color: var(--down-soft); }
 .drawer-foot {
   font-size: var(--t-11); color: var(--ink-3); padding-top: 8px; line-height: 1.7;
   border-top: 1px solid var(--line-1); margin-top: 8px;
