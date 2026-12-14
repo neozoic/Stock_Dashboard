@@ -84,7 +84,7 @@ DAILY_SNAPSHOT = os.path.join(COMPASS_0AMV_DIR, "snapshots",
 # 指南针每日任务导出的 CSV（最后的兜底）
 DAILY_CSV = os.path.join(COMPASS_0AMV_DIR, "%s_%s.csv" % (OAMV_CODE, OAMV_CN_NAME))
 
-DEFAULT_FETCH_START_AT = "14:38"
+DEFAULT_FETCH_START_AT = "14:30"
 DEFAULT_INTRADAY_AT = "14:45"
 DEFAULT_CLOSE_AT = "15:15"
 # 取数脚本的结束时间（它退出时会**优雅退出指南针** → 客户端写出 `.cde`，

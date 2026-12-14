@@ -1969,6 +1969,20 @@ def main() -> int:
             check("intraday_0amv.py 会强制刷新视图（fde 不会自动更新）",
                   "_force_refresh_view" in _src_i
                   and "refresh_interval" in _src_i, "")
+            # 2026-12-14 用户拍板：指南针不用一直开着 —— 只在收盘前短时开启，
+            # 取完收盘涨跌幅即关（日线同步完也关），次日再开，不再常驻。
+            _p_daily = os.path.join(_c0, "daily_0amv.py")
+            if os.path.exists(_p_daily):
+                with open(_p_daily, encoding="utf-8") as f:
+                    _src_d = f.read()
+                check("daily_0amv 取数后不再恢复指南针常驻（传 --no-restore）",
+                      '["--start", "--no-restore"]' in _src_d
+                      and '"--start"], quiet' not in _src_d, "")
+            else:
+                check("daily_0amv.py 存在", False, _p_daily)
+            check("refresh_0amv 默认不重启指南针（只有显式 --restore 才拉起）",
+                  "args.restore" in _src_r
+                  and "not args.no_restore" not in _src_r, "")
             if os.path.exists(_p_adjust):
                 with open(_p_adjust, encoding="utf-8") as f:
                     _src_a = f.read()
@@ -2302,8 +2316,8 @@ def vol_color_group():
         check("三处 K 线按 14px 最大间距限制放大（参考 lightweight-charts）",
               all("K_MAX_BAR_SPACING = 14" in x for x in (dt, stt, dsh))
               and all("minValueSpan" in x for x in (dt, stt, dsh)), "")
-        check("K 线本体宽度 90%（只留 ~1.5px 缝隙，TradingView 紧凑观感）",
-              all('barWidth: "90%"' in x for x in (dt, stt, dsh)), "")
+        check("K 线本体宽度 85%（更窄的柱体 + ~2px 缝隙，TradingView 紧凑观感）",
+              all('barWidth: "85%"' in x for x in (dt, stt, dsh)), "")
 
         # ---------- 口径函数 ----------
         vc = _jsbody(dt, "drVolColor")

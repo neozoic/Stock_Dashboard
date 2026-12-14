@@ -97,7 +97,7 @@ def _simulate_schedule():
     }
 
     events = []
-    clock = {"t": datetime(2026, 12, 8, 14, 37, 0)}
+    clock = {"t": datetime(2026, 12, 8, 14, 29, 0)}
     # 假分时快照：日期 = 假"今天"，值取真实量级
     def _write_snap(date_int):
         with open(snap_file, "w", encoding="utf-8") as f:
@@ -127,8 +127,8 @@ def _simulate_schedule():
 
         print("  --- 场景 A：数据按时就位 ---")
         _write_snap(20261208)
-        tick_at(14, 37)
-        tick_at(14, 38)
+        tick_at(14, 29)
+        tick_at(14, 30)
         tick_at(14, 45)
         tick_at(14, 46)
         tick_at(15, 15)
@@ -155,7 +155,7 @@ def _simulate_schedule():
         events.clear()
         os.remove(state_file) if os.path.exists(state_file) else None
         _write_snap(20261204)          # 故意写成不是今天的日期
-        tick_at(14, 38)
+        tick_at(14, 30)
         tick_at(14, 45)
         # 宽限期 300s → 14:50 才推
         tick_at(14, 49)
@@ -197,7 +197,7 @@ def main() -> int:
     ap.add_argument("--status", action="store_true", help="只看状态")
     ap.add_argument("--mock", action="store_true", help="用假数据验证涨跌幅计算")
     ap.add_argument("--schedule", action="store_true",
-                    help="用假时钟跑一遍调度（验证 14:38/14:45/15:15 的时序）")
+                    help="用假时钟跑一遍调度（验证 14:30/14:45/15:15 的时序）")
     args = ap.parse_args()
 
     print("=" * 62)
@@ -248,7 +248,7 @@ def main() -> int:
             snap.get("updated_at")))
     else:
         print("  分时快照    : **还没有**（%s）" % st["snapshot_file"])
-        print("                 取数脚本没跑过 —— 交易日的 14:38 会自动拉起它")
+        print("                 取数脚本没跑过 —— 交易日的 14:30 会自动拉起它")
 
     value = (snap or {}).get("last_value")
     chg = oamv_push.compute_change_pct(value, (prev or {}).get("value")) \
