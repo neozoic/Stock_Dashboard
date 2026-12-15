@@ -892,7 +892,7 @@ def main() -> int:
     #    （`: (/^\d{6}$/.test(c) ? "fund")` —— 括号里只有一个分支），
     #    页面直接白屏，只有 Playwright 才测出来。
     node = shutil.which("node")
-    for html_name in ("dashboard.html", "select.html", "watch.html", "index.html"):
+    for html_name in ("dashboard.html", "select.html", "watch.html", "backtest.html", "index.html"):
         html_path = os.path.join(PROJECT_DIR, html_name)
         if not os.path.exists(html_path):
             continue
@@ -1240,6 +1240,27 @@ def main() -> int:
                   "")
         else:
             check(f"{pg} 页面可访问", False, f"status={sp}")
+
+    # ---------- 策略回测二级页（页面骨架，内容待补充）----------
+    for pg, url in (("/backtest", "/backtest"), ("/backtest.html", "/backtest.html")):
+        sp, bp, _mp, _hp = http(f"{base}{url}")
+        if sp == 200:
+            bh = bp.decode("utf-8", "replace")
+            check(f"GET {pg} 返回 200", True)
+            check(f"{pg} 含策略回测页面骨架",
+                  all(x in bh for x in ("策略回测", 'id="bt-meta"', "COMING SOON",
+                                        "回测配置", "绩效结果", "交易明细")), "")
+            check(f"{pg} 引入 common.js 与 clock.js",
+                  'common.js' in bh and 'clock.js' in bh, "")
+            check(f"{pg} 当前页导航高亮",
+                  'href="/backtest" aria-current="page"' in bh, "")
+        else:
+            check(f"GET {pg} 返回 200", False, f"status={sp}")
+    for pg_name, url in (("index.html", "/"), ("dashboard.html", "/fund"),
+                         ("select.html", "/select"), ("watch.html", "/watch")):
+        sp, bp, _mp, _hp = http(f"{base}{url}")
+        ok = sp == 200 and 'href="/backtest"' in bp.decode("utf-8", "replace")
+        check(f"{pg_name} 有策略回测入口", ok, f"status={sp}")
 
     # ---------- 14. 0AMV 定时推送 ----------
     print("\n[14] 0AMV 活跃市值定时推送（14:45 实时 / 15:15 收盘）")

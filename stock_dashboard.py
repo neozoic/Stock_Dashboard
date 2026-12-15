@@ -3058,10 +3058,12 @@ class Handler(BaseHTTPRequestHandler):
                 extra_headers={"WWW-Authenticate": "Bearer"},
             )
             return
-        # ---- 页面路由（一级导航 + 两个二级页）----
-        #   /        index.html      一级导航页
-        #   /fund    dashboard.html  二级：A 股资金流实时看板（降级）
-        #   /select  select.html    二级：综合选股（开盘倒计时组件在这里）
+        # ---- 页面路由（一级导航 + 四个二级页）----
+        #   /          index.html      一级导航页
+        #   /fund      dashboard.html  二级：A 股资金流实时看板（降级）
+        #   /select    select.html     二级：综合选股（开盘倒计时组件在这里）
+        #   /watch     watch.html      二级：自选监控
+        #   /backtest  backtest.html   二级：策略回测（页面骨架，内容待补充）
         if route == "/" or route == "/index.html":
             self._serve_file("index.html", "text/html; charset=utf-8")
         elif route == "/fund" or route == "/dashboard.html":
@@ -3070,6 +3072,8 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_file("select.html", "text/html; charset=utf-8")
         elif route == "/watch" or route == "/watch.html":
             self._serve_file("watch.html", "text/html; charset=utf-8")
+        elif route == "/backtest" or route == "/backtest.html":
+            self._serve_file("backtest.html", "text/html; charset=utf-8")
         elif route == "/api/data":
             self._serve_json()
         elif route == "/api/history":
@@ -3147,6 +3151,7 @@ class Handler(BaseHTTPRequestHandler):
                 "index.html": "text/html; charset=utf-8",
                 "select.html": "text/html; charset=utf-8",
                 "watch.html": "text/html; charset=utf-8",
+                "backtest.html": "text/html; charset=utf-8",
                 "common.css": "text/css; charset=utf-8",
                 "common.js": "application/javascript; charset=utf-8",
                 "clock.js": "application/javascript; charset=utf-8",

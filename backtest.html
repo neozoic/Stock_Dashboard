@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>策略回测</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  /* ============ 页面专属样式 ============
+     通用件（.card / .sec-title / .btn / .field / .empty / .wrap / .topnav）
+     已在 common.css 里定义。本页为二级「策略回测」页，具体内容待补充。 */
+
+  .wrap { max-width: 1560px; }
+
+  .bt-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: var(--s-4);
+  }
+  .placeholder {
+    border: 1px dashed var(--line-2); border-radius: var(--radius);
+    padding: 44px 24px; text-align: center; color: var(--ink-3);
+    font-size: var(--t-12); line-height: 1.9;
+    background: rgba(255, 255, 255, .012);
+  }
+  .placeholder b { color: var(--ink-1); font-weight: 600; }
+  .bt-slot {
+    display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 6px;
+  }
+  .bt-slot .tag {
+    display: inline-block; margin-top: 8px; padding: 2px 10px;
+    border-radius: var(--r-pill); border: 1px solid var(--line-1);
+    font-size: var(--t-10); letter-spacing: .08em; color: var(--ink-4);
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <span class="logo"></span>
+    <h1>策略回测</h1>
+    <span class="brand-sub">Backtest</span>
+  </div>
+  <div class="status">
+    <nav class="topnav">
+      <a class="topnav-link" href="/">首页</a>
+      <a class="topnav-link" href="/fund">资金流看板</a>
+      <a class="topnav-link" href="/select">综合选股</a>
+      <a class="topnav-link" href="/watch">自选监控</a>
+      <a class="topnav-link" href="/backtest" aria-current="page">策略回测</a>
+    </nav>
+    <span class="clock-groups"></span>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="sec-title">策略回测</div>
+  <div class="card">
+    <h2>策略回测 <span class="meta" id="bt-meta">页面骨架已就绪 · 待接入回测内容</span></h2>
+    <div class="placeholder bt-slot">
+      <div><b>策略回测</b>二级页面已就绪</div>
+      <div>具体回测参数、数据源与结果展示稍后补充后接入。</div>
+      <span class="tag">COMING SOON</span>
+    </div>
+  </div>
+
+  <div class="sec-title">预留区域</div>
+  <div class="bt-grid">
+    <div class="card">
+      <h2>回测配置 <span class="meta">待补充</span></h2>
+      <div class="placeholder bt-slot">策略参数 / 标的范围 / 时间区间</div>
+    </div>
+    <div class="card">
+      <h2>绩效结果 <span class="meta">待补充</span></h2>
+      <div class="placeholder bt-slot">净值曲线 / 回撤 / 绩效指标</div>
+    </div>
+    <div class="card">
+      <h2>交易明细 <span class="meta">待补充</span></h2>
+      <div class="placeholder bt-slot">信号与成交记录</div>
+    </div>
+  </div>
+</main>
+
+<script src="common.js"></script>
+<script src="clock.js"></script>
+</body>
+</html>
