@@ -2069,7 +2069,7 @@ _THS_JS_LOCK = threading.Lock()
 _THS_JS_ENGINE = None
 
 
-def _ths_signed_headers():
+def _ths_signed_headers(referer=None):
     """生成同花顺 hexin-v 签名请求头（复用 akshare 内置 ths.js）。"""
     global _THS_JS_ENGINE
     from akshare.stock_feature.stock_fund_flow import _get_file_content_ths, py_mini_racer
@@ -2082,11 +2082,90 @@ def _ths_signed_headers():
         "Accept": "text/html, */*; q=0.01",
         "hexin-v": hexin_v,
         "Host": "data.10jqka.com.cn",
-        "Referer": "http://data.10jqka.com.cn/funds/hyzjl/",
+        "Referer": referer or "http://data.10jqka.com.cn/funds/hyzjl/",
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                       "Chrome/90.0.4430.85 Safari/537.36",
         "X-Requested-With": "XMLHttpRequest",
     }
+
+
+def _ths_page_num(session, url, referer=None, attempts=3):
+    """请求同花顺列表页并解析「1/N」总页数。
+
+    ⚠️ 被限流/反爬时同花顺返回的是验证页（没有 span.page_info），
+    以前直接 `.text` 会抛 AttributeError: 'NoneType' object has no attribute 'text'
+    （2026-12-16 实测：AKShare 的 stock_fund_flow_concept / industry 同款写法也会炸）。
+    这里每次重试都重新签发 hexin-v，最终失败给出带 status/长度的明确错误。
+    """
+    from bs4 import BeautifulSoup
+    last_status, last_len, last_exc = None, 0, None
+    for attempt in range(attempts):
+        try:
+            r = session.get(url, headers=_ths_signed_headers(referer), timeout=15)
+            last_status, last_len = r.status_code, len(r.text)
+            soup = BeautifulSoup(r.text, features="lxml")
+            span = soup.find(name="span", attrs={"class": "page_info"})
+            if span is not None:
+                parts = (span.text or "").strip().split("/")
+                if len(parts) == 2:
+                    try:
+                        n = int(parts[1].strip())
+                        if n > 0:
+                            return n
+                    except ValueError:
+                        pass
+            last_exc = None
+        except Exception as e:  # 网络抖动也重试
+            last_exc = e
+        if attempt < attempts - 1:
+            time.sleep(0.6 * (attempt + 1))
+    if last_exc is not None:
+        raise RuntimeError("同花顺页面请求失败: %s" % last_exc)
+    raise RuntimeError(
+        "同花顺页面未返回 page_info（可能被限流/反爬，status=%s, len=%s）"
+        % (last_status, last_len))
+
+
+def _ths_fetch_table(session, page_url, col_names, page_num, label,
+                     referer=None, strip_pct_cols=None):
+    """抓取同花顺分页表格：逐页校验列数、跳过脏页、单页失败重试一次。"""
+    import pandas as pd
+    from io import StringIO
+
+    frames = []
+    bad_pages = 0
+    for page in range(1, page_num + 1):
+        got = None
+        for attempt in range(2):          # 单页失败重试一次（重签 hexin-v）
+            try:
+                r = session.get(page_url.format(page),
+                                headers=_ths_signed_headers(referer), timeout=15)
+                dfs = pd.read_html(StringIO(r.text))
+                if dfs and not dfs[0].empty and dfs[0].shape[1] >= len(col_names):
+                    got = dfs[0].iloc[:, :len(col_names)]
+                    break
+            except Exception:
+                pass
+            if attempt == 0:
+                time.sleep(0.3)
+        if got is None:
+            bad_pages += 1
+        else:
+            frames.append(got)
+    if bad_pages:
+        logger.warning("%s：跳过 %d/%d 个脏页", label, bad_pages, page_num)
+    if not frames:
+        raise RuntimeError("%s：%d 个页面全部拉取失败" % (label, page_num))
+    big_df = pd.concat(frames, ignore_index=True)
+    big_df.columns = col_names
+    if strip_pct_cols:
+        for c in strip_pct_cols:
+            if c in big_df.columns:
+                big_df[c] = pd.to_numeric(
+                    big_df[c].astype(str).str.strip().str.rstrip("%"), errors="coerce")
+    if "序号" in big_df.columns:
+        big_df = big_df.drop(columns=["序号"])
+    return big_df
 
 
 def fetch_ths_fund_flow_individual(symbol="即时"):
@@ -2096,46 +2175,73 @@ def fetch_ths_fund_flow_individual(symbol="即时"):
     返回 DataFrame；全部页面失败时抛异常（由调用方记入 *_error）。
     """
     import requests
-    import pandas as pd
-    from io import StringIO
-    from bs4 import BeautifulSoup
 
     if symbol == "即时":
+        first_url = "http://data.10jqka.com.cn/funds/ggzjl/field/code/order/desc/ajax/1/free/1/"
         page_url = "http://data.10jqka.com.cn/funds/ggzjl/field/zdf/order/desc/page/{}/ajax/1/free/1/"
         col_names = _THS_INDIVIDUAL_COLS
     else:
         board = {"3日排行": 3, "5日排行": 5, "10日排行": 10, "20日排行": 20}.get(symbol)
         if board is None:
             raise ValueError(f"未知 symbol: {symbol}")
+        first_url = "http://data.10jqka.com.cn/funds/ggzjl/field/code/order/desc/ajax/1/free/1/"
         page_url = f"http://data.10jqka.com.cn/funds/ggzjl/board/{board}/field/zdf/order/desc/page/{{}}/ajax/1/free/1/"
         col_names = _THS_PERIOD_COLS
 
     session = requests.Session()  # 复用 TCP 连接，逐页重连太浪费
-    r = session.get("http://data.10jqka.com.cn/funds/ggzjl/field/code/order/desc/ajax/1/free/1/",
-                    headers=_ths_signed_headers(), timeout=15)
-    soup = BeautifulSoup(r.text, features="lxml")
-    page_num = int(soup.find(name="span", attrs={"class": "page_info"}).text.split("/")[1])
+    referer = "http://data.10jqka.com.cn/funds/ggzjl/"
+    page_num = _ths_page_num(session, first_url, referer=referer)
+    return _ths_fetch_table(session, page_url, col_names, page_num,
+                            "同花顺个股资金流(%s)" % symbol, referer=referer)
 
-    frames = []
-    bad_pages = 0
-    for page in range(1, page_num + 1):
-        try:
-            r = session.get(page_url.format(page), headers=_ths_signed_headers(), timeout=15)
-            dfs = pd.read_html(StringIO(r.text))
-        except Exception:
-            bad_pages += 1
-            continue
-        if not dfs or dfs[0].empty or dfs[0].shape[1] < len(col_names):
-            bad_pages += 1
-            continue
-        frames.append(dfs[0].iloc[:, :len(col_names)])
-    if bad_pages:
-        logger.warning("同花顺个股资金流(%s)：跳过 %d/%d 个脏页", symbol, bad_pages, page_num)
-    if not frames:
-        raise RuntimeError(f"同花顺个股资金流({symbol})：{page_num} 个页面全部拉取失败")
-    big_df = pd.concat(frames, ignore_index=True)
-    big_df.columns = col_names
-    return big_df.drop(columns=["序号"])
+
+# 同花顺行业 / 概念资金流页面列名（与 AKShare 的输出列名对齐，前端按名取数）
+_THS_BOARD_COLS = ["序号", "行业", "行业指数", "行业-涨跌幅", "流入资金", "流出资金",
+                   "净额", "公司家数", "领涨股", "领涨股-涨跌幅", "当前价"]
+_THS_BOARD_PERIOD_COLS = ["序号", "行业", "公司家数", "行业指数", "阶段涨跌幅",
+                          "流入资金", "流出资金", "净额"]
+_THS_BOARD_PATHS = {
+    "industry": ("hyzjl", "http://data.10jqka.com.cn/funds/hyzjl/", "行业"),
+    "concept": ("gnzjl", "http://data.10jqka.com.cn/funds/gnzjl/", "概念"),
+}
+
+
+def fetch_ths_fund_flow_board(kind="industry", symbol="即时"):
+    """同花顺行业 / 概念资金流排行（替代 ak.stock_fund_flow_industry / concept）。
+
+    AKShare 官方实现的问题（2026-12-16 报错 "akshare concept: 'NoneType' object
+    has no attribute 'text'" 的根源）：
+      1. 首页被限流时 `soup.find(..., class_="page_info")` 返回 None，紧接着
+         取 `.text` 抛 AttributeError；
+      2. 每翻一页都新建 MiniRacer 引擎重跑 ths.js，且请求没有 timeout。
+    这里与 fetch_ths_fund_flow_individual 共用同一套签名 / 重试 / 脏页跳过逻辑，
+    列名与 AKShare 保持一致（前端用「行业」「行业-涨跌幅」「净额」）。
+    """
+    import requests
+
+    cfg = _THS_BOARD_PATHS.get(kind)
+    if not cfg:
+        raise ValueError(f"未知板块类型: {kind}")
+    path, referer, label_cn = cfg
+    if symbol == "即时":
+        first_url = f"http://data.10jqka.com.cn/funds/{path}/field/tradezdf/order/desc/ajax/1/free/1/"
+        page_url = f"http://data.10jqka.com.cn/funds/{path}/field/tradezdf/order/desc/page/{{}}/ajax/1/free/1/"
+        col_names = _THS_BOARD_COLS
+        strip_pct_cols = ["行业-涨跌幅", "领涨股-涨跌幅"]
+    else:
+        board = {"3日排行": 3, "5日排行": 5, "10日排行": 10, "20日排行": 20}.get(symbol)
+        if board is None:
+            raise ValueError(f"未知 symbol: {symbol}")
+        first_url = f"http://data.10jqka.com.cn/funds/{path}/field/tradezdf/order/desc/ajax/1/free/1/"
+        page_url = f"http://data.10jqka.com.cn/funds/{path}/board/{board}/field/tradezdf/order/desc/page/{{}}/ajax/1/free/1/"
+        col_names = _THS_BOARD_PERIOD_COLS
+        strip_pct_cols = None
+
+    session = requests.Session()
+    page_num = _ths_page_num(session, first_url, referer=referer)
+    return _ths_fetch_table(session, page_url, col_names, page_num,
+                            "同花顺%s资金流(%s)" % (label_cn, symbol),
+                            referer=referer, strip_pct_cols=strip_pct_cols)
 
 
 def fetch_akshare_fallback():
@@ -2160,7 +2266,7 @@ def fetch_akshare_fallback():
         snap["stock_error"] = str(e)
 
     try:
-        df = ak.stock_fund_flow_industry(symbol="即时")
+        df = fetch_ths_fund_flow_board("industry", "即时")
         if df is not None and not df.empty:
             df = df.drop_duplicates(subset=["行业"], keep="first")
             top = sort_by_money(df, "净额", ascending=False).head(20)
@@ -2171,7 +2277,7 @@ def fetch_akshare_fallback():
         snap["industry_error"] = str(e)
 
     try:
-        df = ak.stock_fund_flow_concept(symbol="即时")
+        df = fetch_ths_fund_flow_board("concept", "即时")
         if df is not None and not df.empty:
             df = df.drop_duplicates(subset=["行业"], keep="first")
             top = sort_by_money(df, "净额", ascending=False).head(15)

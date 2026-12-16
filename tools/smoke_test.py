@@ -2200,6 +2200,27 @@ def main() -> int:
     else:
         check("知行MACD 相关文件存在", False, "")
 
+    # ---------- 同花顺行业/概念资金流：不依赖 akshare 的裸 .text ----------
+    # 2026-12-16 修：akshare 的 stock_fund_flow_concept/industry 在被限流时
+    # soup.find(page_info) 返回 None → AttributeError: 'NoneType' object has no attribute 'text'
+    if os.path.exists(_f_sd):
+        try:
+            _sd_th = _rd(_f_sd)
+            _i_pn = _sd_th.find("def _ths_page_num(")
+            _pn_body = _sd_th[_i_pn:_sd_th.find("\ndef ", _i_pn + 1)] if _i_pn >= 0 else ""
+            check("同花顺抓取有 page_info 空值防护（不再裸取 .text）",
+                  "span is not None" in _pn_body and "未返回 page_info" in _pn_body, "")
+            check("行业/概念资金流走自有抓取（fetch_ths_fund_flow_board）",
+                  "def fetch_ths_fund_flow_board(" in _sd_th
+                  and 'fetch_ths_fund_flow_board("industry"' in _sd_th
+                  and 'fetch_ths_fund_flow_board("concept"' in _sd_th
+                  and "ak.stock_fund_flow_concept(" not in _sd_th
+                  and "ak.stock_fund_flow_industry(" not in _sd_th, "")
+            check("同花顺个股资金流首页请求有重试（_ths_page_num）",
+                  "page_num = _ths_page_num(" in _sd_th, "")
+        except Exception as e:
+            check("同花顺资金流源码检查", False, str(e)[:120])
+
 
     # ---------- 20. 「知砖型图短期」副图 ----------
     _f_bc = os.path.join(PROJECT_DIR, "brick_calc.py")
