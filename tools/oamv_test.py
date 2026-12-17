@@ -93,6 +93,7 @@ def _simulate_schedule():
     orig = {
         "now": O._now, "trading": O._is_trading_day, "fetch": O._start_fetch,
         "state": O.STATE_FILE, "snap": O.INTRADAY_SNAPSHOT,
+        "session": O.SESSION_FILE, "cde": O._close_from_cde,
         "market": F.notify_market, "system": F.notify_system,
     }
 
@@ -173,12 +174,65 @@ def _simulate_schedule():
         for name, cond in checks2:
             print("  [%s] %s" % ("OK" if cond else "**FAIL**", name))
             ok_all = ok_all and cond
+
+        print()
+        print("  --- 场景 C：单次启动会话持有期间，收盘推送等 cde（精确收盘）---")
+        events.clear()
+        if os.path.exists(state_file):
+            os.remove(state_file)
+        _write_snap(20261208)
+        session_file = os.path.join(tmpdir, "session.json")
+        O.SESSION_FILE = session_file
+        cde_state = {"ready": False}
+        O._close_from_cde = lambda: (
+            {"value": 143600.0, "date": 20261208, "source": "cde",
+             "last_time_text": "15:00:00"} if cde_state["ready"] else None)
+
+        def _write_session(hh, mm, holding=True, phase="waiting_daily"):
+            with open(session_file, "w", encoding="utf-8") as f:
+                json.dump({"date": "20261208", "phase": phase,
+                           "holding": holding,
+                           "updated_at": "2026-12-08 %02d:%02d:00" % (hh, mm)},
+                          f, ensure_ascii=False)
+
+        # 会话还持有指南针（等日线就绪/同步中）→ 15:15 到点也不推（cde 还没写出）
+        # 预置状态：今天已开始取数、14:45 实时卡已推过，只剩收盘卡待推
+        with open(state_file, "w", encoding="utf-8") as f:
+            json.dump({"day": "2026-12-08", "fetch_started": True,
+                       "fetch_started_ok": True, "pushed_intraday": True},
+                      f, ensure_ascii=False)
+        _write_session(15, 15)
+        tick_at(15, 15)
+        _write_session(15, 16)
+        tick_at(15, 16)
+        _write_session(15, 30)
+        tick_at(15, 30)
+        mid = list(events)
+        # 会话同步完成、优雅退出写出 cde（holding=false）→ 下一轮 _tick 推收盘卡
+        cde_state["ready"] = True
+        _write_session(15, 46, holding=False, phase="synced")
+        tick_at(15, 46)
+        seq3 = list(events)
+        print("  事件序列:", seq3)
+        checks3 = [
+            ("会话持有期间（15:15~15:30）不推收盘卡（cde 还没写出）",
+             len(mid) == 0),
+            ("cde 写出后 15:46 推了收盘卡",
+             len(seq3) == 1
+             and seq3[0].startswith("push_market:📊 活跃市值 · 当日收盘")),
+            ("没有误报失败卡", not any(x.startswith("push_system") for x in seq3)),
+        ]
+        for name, cond in checks3:
+            print("  [%s] %s" % ("OK" if cond else "**FAIL**", name))
+            ok_all = ok_all and cond
     finally:
         O._now = orig["now"]
         O._is_trading_day = orig["trading"]
         O._start_fetch = orig["fetch"]
         O.STATE_FILE = orig["state"]
         O.INTRADAY_SNAPSHOT = orig["snap"]
+        O.SESSION_FILE = orig["session"]
+        O._close_from_cde = orig["cde"]
         F.notify_market = orig["market"]
         F.notify_system = orig["system"]
         try:

@@ -1996,6 +1996,37 @@ def main() -> int:
             check("intraday_0amv.py 会强制刷新视图（fde 不会自动更新）",
                   "_force_refresh_view" in _src_i
                   and "refresh_interval" in _src_i, "")
+            # ⭐ 2026-12-17 用户要求：指南针每天只启动一次，保持一段时间后关闭。
+            #    单次启动会话：intraday_0amv --hold-for-daily 到 --until 后不退出，
+            #    持有指南针等当日日线就绪 → 原地 daily_0amv --from-session 同步 →
+            #    优雅退出写 cde。看板收盘推送在会话持有期间等 cde 再推。
+            check("单次启动会话：intraday_0amv 支持 --hold-for-daily 并原地触发日线同步",
+                  "--hold-for-daily" in _src_i
+                  and "daily_0amv.py" in _src_i
+                  and "--from-session" in _src_i
+                  and "0amv_session.json" in _src_i
+                  and "hold_for_daily_sync" in _src_i
+                  and "vdat_stat()" in _src_i, "")
+            try:
+                with open(os.path.join(PROJECT_DIR, "oamv_push.py"), encoding="utf-8") as _f_op:
+                    _src_op = _f_op.read()
+                check("oamv_push 拉起取数带 --hold-for-daily",
+                      '"--hold-for-daily"' in _src_op, "")
+                check("oamv_push 收盘推送在会话持有期间等 cde（close_wait_until）",
+                      "_session_holding" in _src_op
+                      and "_cde_today_ready" in _src_op
+                      and "close_wait_until" in _src_op
+                      and "DEFAULT_CLOSE_WAIT_UNTIL" in _src_op, "")
+            except Exception as e:
+                check("oamv_push 单会话源码检查", False, str(e)[:120])
+            _p_daily_s = os.path.join(_c0, "daily_0amv.py")
+            if os.path.exists(_p_daily_s):
+                with open(_p_daily_s, encoding="utf-8") as f:
+                    _src_d0 = f.read()
+                check("daily_0amv 支持 --from-session 且会话占用时跳过（不二次拉起指南针）",
+                      "--from-session" in _src_d0
+                      and "_session_active()" in _src_d0
+                      and "0amv_session.json" in _src_d0, "")
             # 2026-12-14 用户拍板：指南针不用一直开着 —— 只在收盘前短时开启，
             # 取完收盘涨跌幅即关（日线同步完也关），次日再开，不再常驻。
             _p_daily = os.path.join(_c0, "daily_0amv.py")

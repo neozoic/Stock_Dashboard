@@ -78,6 +78,8 @@ OAMV_CN_NAME = "活跃市值"
 
 # 取数脚本产出的分时快照
 INTRADAY_SNAPSHOT = os.path.join(COMPASS_0AMV_DIR, "logs", "0amv_intraday_latest.json")
+# 单次启动会话状态（intraday_0amv.py --hold-for-daily 写）
+SESSION_FILE = os.path.join(COMPASS_0AMV_DIR, "logs", "0amv_session.json")
 # 指南针每日任务落的日线快照（day.vdat 被锁时的兜底）
 DAILY_SNAPSHOT = os.path.join(COMPASS_0AMV_DIR, "snapshots",
                               "snapshot_%s.json" % OAMV_CODE)
@@ -87,6 +89,10 @@ DAILY_CSV = os.path.join(COMPASS_0AMV_DIR, "%s_%s.csv" % (OAMV_CODE, OAMV_CN_NAM
 DEFAULT_FETCH_START_AT = "14:30"
 DEFAULT_INTRADAY_AT = "14:45"
 DEFAULT_CLOSE_AT = "15:15"
+# 单次启动会话（--hold-for-daily）会一直持有指南针到日线同步完才优雅退出（~15:45），
+# 只有那时客户端才写出今天的 .cde（精确收盘）。会话持有期间收盘推送**等 cde**，
+# 最多等到这个时刻还是拿不到再退回 fde 兜底。必须晚于日线通常就绪时间(15:41)+同步(~3min)。
+DEFAULT_CLOSE_WAIT_UNTIL = "17:15"
 # 取数脚本的结束时间（它退出时会**优雅退出指南针** → 客户端写出 `.cde`，
 # 而 cde 的末点就是当天的精确收盘价）。
 # ⚠️ **必须早于 15:15 的收盘推送** —— 原来定 15:20，导致推送时 cde 还没写出来，
@@ -117,6 +123,7 @@ def _cfg():
         "intraday_at": _t("OAMV_PUSH_INTRADAY_AT", DEFAULT_INTRADAY_AT),
         "close_at": _t("OAMV_PUSH_CLOSE_AT", DEFAULT_CLOSE_AT),
         "fetch_end_at": _t("OAMV_FETCH_END_AT", DEFAULT_FETCH_END_AT),
+        "close_wait_until": _t("OAMV_PUSH_CLOSE_WAIT_UNTIL", DEFAULT_CLOSE_WAIT_UNTIL),
         "grace_sec": max(0, grace),
         "retry": max(0, retry),
     }
@@ -377,6 +384,44 @@ def resolve_today_close(today_int=None):
     return None
 
 
+def _cde_today_ready():
+    """今天（北京）的精确收盘 `.cde` 是否已经写出（客户端优雅退出后才有）。"""
+    cde = _close_from_cde()
+    if not cde:
+        return False
+    try:
+        return int(cde.get("date")) == int(_today_int())
+    except (TypeError, ValueError):
+        return False
+
+
+def _session_holding(now=None):
+    """指南针单次启动会话（intraday --hold-for-daily）是否还在持有客户端。
+
+    会话在盘中取数后不退出，继续持有指南针等当日日线就绪并同步（~15:45），
+    期间客户端不写 cde。会话每 ~15s 刷新 updated_at；文件过期（进程崩了）
+    就当作不再持有，让收盘推送按普通逻辑兜底。
+    """
+    now = now or _now()
+    try:
+        with open(SESSION_FILE, "r", encoding="utf-8") as f:
+            s = json.load(f)
+    except Exception:
+        return False
+    if not isinstance(s, dict) or not s.get("holding"):
+        return False
+    if str(s.get("date") or "") != now.strftime("%Y%m%d"):
+        return False
+    try:
+        upd = datetime.strptime(s.get("updated_at") or "",
+                                "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return False
+    age = (now - upd).total_seconds()
+    lim = 960 if s.get("phase") == "syncing" else 120  # 同步阶段 ~3 分钟不刷 updated_at
+    return -5 <= age <= lim
+
+
 def _after_close(now=None):
     """现在是否已过 A 股收盘（北京时间 15:00）"""
     now = now or _now()
@@ -617,7 +662,11 @@ def _start_fetch(cfg):
         return False
     cmd = [sys.executable, script,
            "--until", cfg["fetch_end_at"],
-           "--interval", "15"]
+           "--interval", "15",
+           # ⭐ 单次启动会话（2026-12-17）：14:30 启动后一直持有指南针，
+           #    盘中取数到 fetch_end_at 后不退出，等当日日线就绪 → 原地完成
+           #    日线同步 → 优雅退出（写 cde）。一天只启动指南针一次。
+           "--hold-for-daily"]
     try:
         os.makedirs(LOG_DIR, exist_ok=True)
         err = open(FETCH_STDERR_LOG, "ab")
@@ -709,6 +758,15 @@ def _maybe_push(now, cfg, st, kind):
         if not ready:
             return False   # 还没到点交付 —— 下一轮再试
 
+    # ⭐ 单次启动会话（2026-12-17）：指南针从 14:30 一直持有到日线同步完（~15:45）
+    # 才优雅退出，只有那时客户端才写出当天的 .cde（精确收盘）。会话还持有客户端、
+    # cde 尚未写出时，收盘推送**等**它退出（最多等到 close_wait_until=17:15），
+    # 避免退回到只到 14:58:59 的 fde 口径。拿不到 cde 或会话已结束/过期则照常推。
+    if kind == "close" and not _cde_today_ready():
+        wait_until = _at(cfg["close_wait_until"], now)
+        if _session_holding(now) and wait_until and now < wait_until:
+            return False
+
     fn = push_intraday if kind == "intraday" else push_close
     ok, msg = fn(st)
     st["pushed_%s" % kind] = True
@@ -756,6 +814,7 @@ def status():
             "intraday_at": cfg["intraday_at"],
             "close_at": cfg["close_at"],
             "fetch_end_at": cfg["fetch_end_at"],
+            "close_wait_until": cfg["close_wait_until"],
             "grace_sec": cfg["grace_sec"],
         },
         "day": st.get("day"),
@@ -774,6 +833,8 @@ def status():
             "last_value": (snap or {}).get("last_value"),
             "updated_at": (snap or {}).get("updated_at"),
         } if snap else None,
+        "session_holding": _session_holding(),
+        "cde_today_ready": _cde_today_ready(),
         "snapshot_file": INTRADAY_SNAPSHOT,
         "state_file": STATE_FILE,
     }
