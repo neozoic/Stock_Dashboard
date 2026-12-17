@@ -1168,19 +1168,21 @@
         if (opId) removeOp(opId);
       });
     }
-    // 支持 ?code=600519.SH[&period=minute][&date=2026-12-01] 直达某只标的
-    var qc = "", qp = "", qd = "";
+    // 支持 ?code=600519.SH[&period=minute][&date=2026-12-01][&name=贵州茅台] 直达某只标的
+    // （name 由 toast 点击跳转带入 —— 自选页没有 drSummary，不传 name 时侧栏标题会是 "--"）
+    var qc = "", qp = "", qd = "", qn = "";
     try {
       var q = new URLSearchParams(location.search);
       qc = q.get("code") || "";
       qp = q.get("period") || "";
       qd = q.get("date") || "";
+      qn = q.get("name") || "";
     } catch (e) {}
     if (qc) {
       var per = (qp && ["day", "week", "month", "minute"].indexOf(qp) >= 0) ? qp : "day";
       // 一次调用、一次请求 —— 分两次 openDrawer/loadStockChart 会让日K的响应
       // 后到并覆盖分时图
-      openDrawer(qc.toUpperCase(), "", [], [], per, qd);
+      openDrawer(qc.toUpperCase(), qn, [], [], per, qd);
       fillDrawerMeta();
     }
     // 知行趋势线的可用性要按**最终周期**同步 —— 放在深链接解析之后，

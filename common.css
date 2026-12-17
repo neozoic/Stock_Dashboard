@@ -398,6 +398,10 @@
   .toast.is-down { border-left-color: var(--down); }
   /* warn = "注意"语义（操作失败之类），**不是涨跌** —— 用橙不用红绿 */
   .toast.is-warn { border-left-color: var(--warn); }
+  /* 带标的 code 的提醒 toast 可点击 → 进入自选监控该标的详情侧栏（2026-12-17） */
+  .toast.is-clickable { cursor: pointer; }
+  .toast.is-clickable:hover { background: var(--surface-2); }
+  .toast.is-clickable:focus-visible { outline: 2px solid var(--info); outline-offset: 1px; }
   .toast.is-out {
     opacity: 0;
     transform: translateX(12px);

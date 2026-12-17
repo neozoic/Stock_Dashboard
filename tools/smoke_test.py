@@ -2356,6 +2356,28 @@ def main() -> int:
     # ---------- 17. 加密货币（BTCUSDT） ----------
     crypto_group(base)
 
+    # ---------- 23. 提醒 toast 点击进入自选监控详情侧栏（2026-12-17） ----------
+    print("\n[23] 提醒 toast 点击跳转自选详情侧栏")
+    try:
+        with open(os.path.join(PROJECT_DIR, "common.js"), encoding="utf-8") as f:
+            _cj = f.read()
+        with open(os.path.join(PROJECT_DIR, "common.css"), encoding="utf-8") as f:
+            _cc = f.read()
+        with open(os.path.join(PROJECT_DIR, "drawer.js"), encoding="utf-8") as f:
+            _drj = f.read()
+        check("toast 事件带 code/name 并可点击（is-clickable）",
+              "code: ev.code" in _cj and "name: ev.name" in _cj
+              and "is-clickable" in _cj and "openSymbolDetail" in _cj, "")
+        check("点击 toast 进入自选监控该标的详情侧栏（watch 页直接开抽屉，其它页带 ?code=&name= 跳转）",
+              "watch.html?code=" in _cj and "&name=" in _cj
+              and "StockDrawer.open" in _cj and "toast-x" in _cj, "")
+        check("drawer 深链接支持 ?code=&name=（自选页侧栏标题有名称）",
+              'q.get("name")' in _drj and "openDrawer(qc.toUpperCase(), qn" in _drj, "")
+        check("可点击 toast 有指针/焦点样式",
+              ".toast.is-clickable" in _cc and "cursor: pointer" in _cc, "")
+    except Exception as e:
+        check("toast 点击跳转源码检查", False, str(e)[:120])
+
     # ---------- 汇总 ----------
     return _finish()
 

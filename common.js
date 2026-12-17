@@ -115,7 +115,29 @@
     }, 220);
   }
 
-  /** 弹一条。o = {title, detail, up, key, id}；up=true 红边 / false 绿边 / 省略 橙边 */
+  /** 点击 toast 进入「自选监控」对应标的的详情侧栏页（2026-12-17）。
+   *
+   *  - 已经在自选监控页（且侧栏已挂载）→ 直接 StockDrawer.open() 打开侧栏；
+   *  - 其它页面（index / dashboard / select / backtest）→ 跳到
+   *    watch.html?code=<code>&name=<name>，由 drawer.js 的深链接直接打开侧栏。
+   *  ⚠️ 只对带 code 的提醒事件生效（直接 show() 的操作提示没有 code → 不可点）。
+   */
+  function openSymbolDetail(code, name) {
+    if (!code) return;
+    var path = (location.pathname || "").toLowerCase();
+    var onWatch = /\/watch(\.html)?$/.test(path);
+    if (onWatch && window.StockDrawer && document.getElementById("drawer")) {
+      try {
+        window.StockDrawer.open(code, name || "", [], [], "day", "");
+        return;
+      } catch (e) { /* 侧栏未就绪 → 退回整页跳转 */ }
+    }
+    location.href = "watch.html?code=" + encodeURIComponent(code)
+      + (name ? "&name=" + encodeURIComponent(name) : "");
+  }
+
+  /** 弹一条。o = {title, detail, up, key, id, code, name}；up=true 红边 / false 绿边 / 省略 橙边
+   *  带 code 的 toast 可点击 → 进入自选监控对应标的详情侧栏（见 openSymbolDetail）。 */
   function show(o) {
     o = o || {};
     var key = o.key || "";
@@ -128,6 +150,8 @@
     // 三态：up=true 红（涨）/ up=false 绿（跌）/ kind='warn' 橙（注意，不是涨跌）
     var cls = o.kind === "warn" ? " is-warn"
             : (o.up === true ? " is-up" : (o.up === false ? " is-down" : ""));
+    var linkCode = o.code ? String(o.code) : "";
+    if (linkCode) cls += " is-clickable";
     t.className = "toast" + cls;
     if (o.id != null) t.setAttribute("data-id", String(o.id));
 
@@ -153,6 +177,28 @@
 
     t.appendChild(body);
     t.appendChild(x);
+
+    if (linkCode) {
+      // 可点击 → 进入自选监控该标的的详情侧栏。键盘也可操作（role=button + Enter/Space）。
+      t.setAttribute("role", "button");
+      t.setAttribute("tabindex", "0");
+      t.title = "点击查看 " + (o.name || linkCode) + " 详情";
+      var activate = function () {
+        openSymbolDetail(linkCode, o.name || "");
+        dismiss(t);
+      };
+      t.addEventListener("click", function (e) {
+        // 点右上角 × 只关闭，不跳转
+        if (e.target && e.target.closest && e.target.closest(".toast-x")) return;
+        activate();
+      });
+      t.addEventListener("keydown", function (e) {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          activate();
+        }
+      });
+    }
 
     // hover 暂停计时 —— 提醒内容值得读完再消失
     t.addEventListener("mouseenter", function () { clearTimeout(t.__timer); });
@@ -196,6 +242,9 @@
     return {
       id: ev.id,
       key: (ev.code || "") + "|" + (ev.type || ""),
+      // code/name 给点击跳转用：进入自选监控对应标的的详情侧栏
+      code: ev.code || "",
+      name: ev.name || "",
       title: (ev.name || ev.code || "") + " · " + (ev.title || ev.type || ""),
       detail: ev.detail || "",
       up: ev.up
@@ -267,7 +316,8 @@
     });
   }
 
-  window.StockToast = { show: show, dismiss: dismiss, start: start, poll: poll };
+  window.StockToast = { show: show, dismiss: dismiss, start: start, poll: poll,
+                        openSymbol: openSymbolDetail };
 
   if (document.body) start();
   else document.addEventListener("DOMContentLoaded", start);
