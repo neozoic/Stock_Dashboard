@@ -1164,13 +1164,17 @@ def _spot_bar_today(code):
     except Exception:
         return None
     code_u = (code or "").strip().upper()
+    vol_src = ""
     try:
         # 腾讯优先（含今开/最高/最低/成交量），新浪兜底
         spot = _ws._tx_quotes([code_u]) or {}
         rec = spot.get(code_u)
+        if rec:
+            vol_src = "tx"
         if not rec or not rec.get("open") and not rec.get("high"):
             spot = _ws._sina_a_quotes([code_u]) or {}
             rec = spot.get(code_u)
+            vol_src = "sina"
     except Exception as e:
         logger.debug("拼当天K线取快照失败(%s): %s", code, type(e).__name__)
         return None
@@ -1189,9 +1193,25 @@ def _spot_bar_today(code):
         hi = max(op, last)
     if not lo:
         lo = min(op, last)
+    # ⚠️ 成交量单位必须与历史日线一致（=「股」）：
+    #    腾讯 A 股字段 [6] 的**单位随板块不同**（2026-12-18 实测）：
+    #      · 科创板（688/689）：已是「股」—— sh688981 额/量=120.7≈价
+    #      · 其余（沪/深主板、创业板、北交所、ETF）：是「手」——
+    #        sh603986 额/(量×100)=227≈价
+    #    TDX / 新浪日线的 volume 是「股」—— 不 ×100 的话当天量柱只有
+    #    历史柱的 1/100，图上几乎看不见（用户反馈"看不到今天的成交量"）。
+    #    新浪 _sina_a_quotes 的 volume（字段 [8]）本来就是「股」，不换算。
+    vol = rec.get("volume") or 0.0
+    if vol_src == "tx":
+        try:
+            _num = code_u.split(".")[0]
+            if not _num.startswith(("688", "689")):
+                vol = float(vol) * 100.0
+        except (TypeError, ValueError):
+            vol = 0.0
     return {"date": bj.strftime("%Y-%m-%d"),
             "open": op, "high": hi, "low": lo, "close": last,
-            "volume": rec.get("volume") or 0.0}
+            "volume": vol}
 
 
 def _hk_spot_bar_today(code):

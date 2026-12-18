@@ -2378,6 +2378,19 @@ def main() -> int:
     except Exception as e:
         check("toast 点击跳转源码检查", False, str(e)[:120])
 
+    # ---------- 24. 当日实时根成交量单位（腾讯手 → 历史股，2026-12-18） ----------
+    print("\n[24] 当日实时根成交量单位（手→股）")
+    try:
+        with open(os.path.join(PROJECT_DIR, "stock_dashboard.py"), encoding="utf-8") as f:
+            _dst = f.read()
+        _i = _dst.find("def _spot_bar_today(")
+        _seg = _dst[_i:_i + 5000] if _i >= 0 else ""
+        check("_spot_bar_today：腾讯快照成交量单位换算（非科创板手×100，科创板已是股）",
+              'vol_src == "tx"' in _seg and "* 100.0" in _seg
+              and '"688", "689"' in _seg, "")
+    except Exception as e:
+        check("当日成交量单位源码检查", False, str(e)[:120])
+
     # ---------- 汇总 ----------
     return _finish()
 
