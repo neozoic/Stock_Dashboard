@@ -737,6 +737,15 @@ def run_command_download(period="1d", dry_run=False):
     if fail:
         print("  ⚠️ %d 批失败" % fail)
         return False, "%d/%d 批成功" % (ok_batches, len(batches))
+    # ⚠️ 批次 HTTP 成功 != 拿到当日数据（2026-12-18 实测）：
+    #    16:30 跑时 101 批全返回 success，但服务端当日日线还没出 →
+    #    .day 末根仍停在昨天。原来只看批次成功就报「成功」，导致计划任务
+    #    **不重试**、当天数据一直缺（看板只能靠新浪补尾）。必须按末根日期判定。
+    tgt = int(target_date())
+    if after and after < tgt:
+        print("  ⚠️ 末根 %s 仍早于目标 %s —— 服务端当日日线可能还没出/没下下来，"
+              "按失败处理（触发重试）" % (fmt_date(after), fmt_date(tgt)))
+        return False, "末根停在 %s（目标 %s）" % (fmt_date(after), fmt_date(tgt))
     return True, "全部 %d 批完成，末根 %s" % (ok_batches, fmt_date(after))
 
 
@@ -941,12 +950,28 @@ def wait_download(pid, before_date, timeout=2400):
 
 
 def target_date():
-    """今天该有的日线日期（YYYYMMDD）。周末往前推；节假日不特殊处理。"""
+    """今天该有的日线日期（YYYYMMDD）。
+
+    周末/法定节假日往前推到最近一个交易日：优先用 alert_monitor 的交易日历，
+    拿不到（导入失败/日历不可用）就降级为只跳过周末。
+    """
     import datetime
     d = bj_now().date()
-    while d.weekday() >= 5:
-        d -= datetime.timedelta(days=1)
-    return d.strftime("%Y%m%d")
+    try:
+        if PROJECT_DIR not in sys.path:
+            sys.path.insert(0, PROJECT_DIR)
+        import alert_monitor as _am
+        for _ in range(20):
+            dt = datetime.datetime(d.year, d.month, d.day, 12, 0,
+                                   tzinfo=bj_now().tzinfo)
+            if _am.is_trading_day(dt):
+                return d.strftime("%Y%m%d")
+            d -= datetime.timedelta(days=1)
+        return d.strftime("%Y%m%d")
+    except Exception:
+        while d.weekday() >= 5:
+            d -= datetime.timedelta(days=1)
+        return d.strftime("%Y%m%d")
 
 
 def do_download(pid, allow_restart=False, timeout=2400):
