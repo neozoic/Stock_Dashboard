@@ -340,6 +340,26 @@ def data_freshness(sample=400):
     return best, len(files), dict(dist)
 
 
+def freshness_complete(tgt=None, sample=400):
+    """本地日线是否已**基本全部**更新到目标日。返回 (是否完成, best, n, dist)。
+
+    ⚠️ 不能只看 best（最大日期）—— data_freshness 按 mtime 最新取样，
+    通达信按市场顺序下载（深市 → 沪市 → 北交所）：只下完第一批时 best 就已经是
+    目标日，但另外两个市场还是昨天（2026-12-18 实测 17:17 早退时就是这样）。
+    所以要求样本里**目标日占 ≥60%**（容忍退市/长期停牌/新股旧文件；
+    部分更新如 8/400=2% 不算完成）。
+    """
+    if tgt is None:
+        tgt = int(target_date())
+    best, n, dist = data_freshness(sample=sample)
+    if not n:
+        return False, best, n, dist
+    cnt = dist.get(int(tgt), 0)
+    ok = bool(best is not None and best >= int(tgt)
+              and cnt >= max(1, int(n * 0.6)))
+    return ok, best, n, dist
+
+
 def fmt_date(d):
     if not d:
         return "无"
@@ -742,9 +762,12 @@ def run_command_download(period="1d", dry_run=False):
     #    .day 末根仍停在昨天。原来只看批次成功就报「成功」，导致计划任务
     #    **不重试**、当天数据一直缺（看板只能靠新浪补尾）。必须按末根日期判定。
     tgt = int(target_date())
-    if after and after < tgt:
-        print("  ⚠️ 末根 %s 仍早于目标 %s —— 服务端当日日线可能还没出/没下下来，"
-              "按失败处理（触发重试）" % (fmt_date(after), fmt_date(tgt)))
+    complete = bool(after and after >= tgt
+                    and dist.get(tgt, 0) >= max(1, int(n * 0.6)))
+    if not complete:
+        print("  ⚠️ 末根 %s 仍早于目标 %s（目标日覆盖 %d/%d）—— 服务端当日日线可能"
+              "还没出/没下下来，按失败处理（触发重试）"
+              % (fmt_date(after), fmt_date(tgt), dist.get(tgt, 0), n))
         return False, "末根停在 %s（目标 %s）" % (fmt_date(after), fmt_date(tgt))
     return True, "全部 %d 批完成，末根 %s" % (ok_batches, fmt_date(after))
 
@@ -919,8 +942,13 @@ def handle_startup_dialogs(pid, click_yes=True, timeout=90):
 def wait_download(pid, before_date, timeout=2400):
     """等下载完成。返回 (成功?, 现在的末根日期)。
 
-    完成信号有两个：末根日期前进；下载进度窗出现后又消失。
+    完成判据：所有市场基本都到 target_date（freshness_complete）。
+    ⚠️ 不能只看"任意文件变新" —— 通达信按市场顺序下载（深市 → 沪市 → 北交所），
+    第一批下完时 sample 里就已经出现新日期了，提前返回会导致沪市/北交所还没下完
+    就被判定完成（2026-12-18 实测：17:17 返回成功时深市已更新、沪市/北交所还是昨天）。
+    进度窗出现并关闭是辅助信号：关闭后再确认一次新鲜度。
     """
+    tgt = int(target_date())
     seen = set(_top_windows(pid))
     progress = None
     deadline = time.time() + timeout
@@ -938,15 +966,21 @@ def wait_download(pid, before_date, timeout=2400):
                 break
         if progress is not None and not user32.IsWindowVisible(progress):
             break            # 进度窗关掉了 → 下完了
-        best, _, _ = data_freshness(sample=200)
-        if best and before_date and best > before_date:
+        complete, best, n, dist = freshness_complete(tgt, sample=400)
+        if complete:
             return True, best
         if time.time() - last_report > 60:
-            print("     ...下载中（当前末根日期 %s）" % fmt_date(best))
+            print("     ...下载中（当前末根日期 %s，目标日覆盖 %d/%d）"
+                  % (fmt_date(best), dist.get(tgt, 0), n))
             last_report = time.time()
         time.sleep(10)
-    best, _, _ = data_freshness(sample=200)
-    return (bool(best and before_date and best > before_date)), best
+    # 进度窗关闭/超时后再轮询最多 30 秒等最后几笔写盘落定
+    deadline2 = time.time() + 30
+    while True:
+        complete, best, n, dist = freshness_complete(tgt, sample=400)
+        if complete or time.time() >= deadline2:
+            return complete, best
+        time.sleep(3)
 
 
 def target_date():
@@ -976,11 +1010,11 @@ def target_date():
 
 def do_download(pid, allow_restart=False, timeout=2400):
     """触发通达信下载日线并等它下完。返回 (成功?, 说明)"""
-    before, _, _ = data_freshness()
+    complete, before, n0, dist0 = freshness_complete()
     tgt = int(target_date())
-    print("  [1/4] 当前本地日线末根: %s（目标 %s）"
-          % (fmt_date(before), fmt_date(tgt)))
-    if before and before >= tgt:
+    print("  [1/4] 当前本地日线末根: %s（目标 %s，目标日覆盖 %d/%d）"
+          % (fmt_date(before), fmt_date(tgt), dist0.get(tgt, 0), n0))
+    if complete:
         print("  [OK] 已经是 %s 的数据，无需下载" % fmt_date(before))
         return True, "已是最新"
 
@@ -1067,6 +1101,16 @@ def run_once(args):
         else:
             print("  [命令路径] TQ ReFreshCacheKLine（不碰 GUI、不重启客户端、不断 TQ）")
             ok, msg = run_command_download(period="1d", dry_run=args.dry_run)
+            # ⚠️ 命令路径可能返回 success 却没真正拿到当日数据（2026-12-18 实测：
+            #    客户端长时间运行后 ReFreshCacheKLine 全批 success 但 .day 不更新；
+            #    重启客户端后同一命令 2 秒就把文件补回来了）。
+            #    所以命令路径没拿到当日数据时 → 自动走 GUI 兜底（重启客户端 +
+            #    点启动时的「是(&Y)」下载补全），不用等下一次人工介入。
+            if not ok and not args.dry_run:
+                print("\n  [命令路径未拿到当日数据] → 自动兜底：GUI 路径"
+                      "（重启客户端 + 点「是(&Y)」）")
+                ok, msg = do_download(pid, allow_restart=True,
+                                      timeout=getattr(args, "gui_timeout", 600))
         print()
         print("  结果: %s（%s）" % ("成功" if ok else "未完成", msg))
         return (0 if ok else 1), ("" if ok else str(msg))
@@ -1087,6 +1131,9 @@ def main():
     ap.add_argument("--retry-wait", type=int, default=DEFAULT_RETRY_WAIT_MIN,
                     metavar="MIN", help="首次失败后等待多少分钟重试一次；0=不重试"
                                          "（默认 %d）" % DEFAULT_RETRY_WAIT_MIN)
+    ap.add_argument("--gui-timeout", type=int, default=600,
+                    metavar="SEC", help="命令路径失败后自动走 GUI 兜底时，"
+                                        "等下载完成的最长秒数（默认 600）")
     ap.add_argument("--no-notify", action="store_true",
                     help="最终失败时不推飞书")
     args = ap.parse_args()
