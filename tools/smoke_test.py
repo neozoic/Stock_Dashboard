@@ -1204,6 +1204,19 @@ def main() -> int:
                 cov7 = sum(1 for s in bs7 if s.get("industry"))
                 check("汇总标的的行业覆盖 ≥ 90%",
                       cov7 >= len(bs7) * 0.9, f"{cov7}/{len(bs7)}")
+            # ---- 概念配色（同一概念同色、不同概念不同色，2026-12-19 用户要求）----
+            cc7 = d7.get("concept_colors")
+            page_cpts = {c for s in bs7 for c in (s.get("concepts") or [])}
+            if sec7.get("available"):
+                check("concept_colors 覆盖本页所有概念，且色值格式合法",
+                      isinstance(cc7, dict) and all(
+                          isinstance(cc7.get(c), str) and len(cc7[c]) == 7
+                          and cc7[c].startswith("#") for c in page_cpts),
+                      f"本页概念={len(page_cpts)} 颜色表={len(cc7 or {})}")
+                check("不同概念的色值互不相同（色值层面）",
+                      isinstance(cc7, dict)
+                      and len({cc7[c] for c in page_cpts}) == len(page_cpts),
+                      f"{len({(cc7 or {}).get(c) for c in page_cpts})}/{len(page_cpts)}")
             # 前端要有这两列（只查源码字符串 —— 渲染结果由 Playwright/人工看）
             try:
                 sel_src = open(os.path.join(PROJECT_DIR, "select.html"),
@@ -1211,6 +1224,8 @@ def main() -> int:
                 check("select.html 有「行业」「概念板块」两列表头与渲染",
                       ">行业</th>" in sel_src and ">概念板块</th>" in sel_src
                       and "sel-cpt" in sel_src and "s.concepts" in sel_src, "")
+                check("select.html 概念标签按 concept_colors 查表上色",
+                      "concept_colors" in sel_src and "conceptTagStyle" in sel_src, "")
             except Exception as e:
                 check("select.html 有「行业」「概念板块」两列表头与渲染", False, str(e)[:120])
         except Exception as e:
@@ -1231,6 +1246,13 @@ def main() -> int:
         check("sector_map.lookup：未知代码返回空结构（不抛异常）",
               _r2 == {"industry": "", "industry_parent": "", "concepts": []},
               f"999999.SH → {_r2}")
+        # 概念颜色表：同一概念同色（确定性）、不同概念不同色（色值不重复）
+        _cc = sector_map.concept_colors()
+        sector_map._cache = None
+        _cc2 = sector_map.concept_colors()
+        check("sector_map.concept_colors：色值互不相同且可重复算出同一结果",
+              bool(_cc) and len(set(_cc.values())) == len(_cc) and _cc == _cc2,
+              f"{len(_cc)} 个概念 / {len(set(_cc.values()))} 种色值")
     except Exception as e:
         check("sector_map 离线自检", False, str(e)[:120])
 

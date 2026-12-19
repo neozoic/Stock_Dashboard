@@ -121,14 +121,15 @@
   /* 行业 / 概念板块列（2026-12-19 用户要求，数据来自后端 sector_map）：
      行业 = 通达信二级行业名，悬停看「一级 › 二级」；
      概念 = 全部展开（不折叠），按成分股从少到多排（越少越具体），自动换行。
-     概念用中性灰底，和右侧彩色的「命中方法」标签区分开 —— 颜色只留给方法。 */
+     概念的底色/描边由后端分配的颜色决定（conceptTagStyle 查 concept_colors，同概念同色）；
+     这里的灰底只是兜底（脚本没跑起来时）。文字用文字色，不跟着概念色走。 */
   .sel-ind { color: var(--ink-2); white-space: nowrap; }
   .sel-none { color: var(--ink-4); }
   .sel-cpts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
   .sel-cpt {
     display: inline-block; padding: 1px 7px; border-radius: var(--r-pill);
     font-size: var(--t-10); white-space: nowrap;
-    background: var(--surface-2); border: 1px solid var(--line-1); color: var(--ink-2);
+    background: var(--surface-2); border: 1px solid var(--line-1); color: var(--ink-1);
   }
   .sel-empty {
     padding: 26px 10px; text-align: center; color: var(--ink-4);
@@ -205,7 +206,8 @@
     </h2>
     <p class="hint">
       各选股方法选出的标的自动汇总在这里；<b>被多个方法同时选中的靠前显示</b>（共振）。
-      行业与概念板块取自通达信本地板块数据（概念全部展开，按板块成分股从少到多排，越少越具体）。
+      行业与概念板块取自通达信本地板块数据（概念全部展开，按板块成分股从少到多排，越少越具体）；
+      <b>同一个概念在所有标的上用同一种颜色</b>，方便一眼看出哪些标的共享同一概念。
     </p>
     <div class="ov-stats" id="sel-stats"></div>
     <div id="sel-body"></div>
@@ -928,6 +930,24 @@
       : "还没有历史归档（选股任务跑过一次就会有）";
   }
 
+  // ============ 概念板块标签配色（2026-12-19 用户要求）============
+  // 同一概念 → 同一颜色，不同概念 → 不同颜色。
+  // 颜色由**后端**按全量概念表分配（sector_map.concept_colors，随 /api/select/summary 返回）：
+  // 前端只查表，不自己算 —— 这样同一个概念在所有标的、所有日期、所有页面上永远是同一个颜色。
+  //
+  // ⚠️ 概念有 200 多个（当前页 209 个），人眼能分辨的色相只有二十来个：
+  // 后端保证的是**色值各不相同**，但必然有"色值不同、肉眼相近"的标签。
+  // 文字才是准的，颜色只帮眼睛快速归拢。
+  function conceptTagStyle(name, colors) {
+    var hex = colors && colors[name];
+    if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return "";   // 查不到就用 CSS 的灰底兜底
+    var r = parseInt(hex.substr(1, 2), 16);
+    var g = parseInt(hex.substr(3, 2), 16);
+    var b = parseInt(hex.substr(5, 2), 16);
+    return ' style="background:rgba(' + r + "," + g + "," + b + ',.30);' +
+           "border-color:rgba(" + r + "," + g + "," + b + ',.62)"';
+  }
+
   function renderSelectSummary(d) {
     var meta = document.getElementById("sel-meta");
     var stats = document.getElementById("sel-stats");
@@ -990,11 +1010,13 @@
       var indCell = s.industry
         ? '<span title="' + esc(indTitle) + '">' + esc(s.industry) + "</span>"
         : '<span class="sel-none">--</span>';
-      // 概念：后端已按"成分股越少越具体"排好序，**全部展开**，不折叠（2026-12-19 用户要求）
+      // 概念：后端已按"成分股越少越具体"排好序，**全部展开**，不折叠（2026-12-19 用户要求）；
+      // 每个概念一个固定颜色（后端 concept_colors 查表），同一概念在所有标的上同色
+      var cptColors = d.concept_colors || {};
       var cpts = s.concepts || [];
       var cptCell = cpts.length
         ? '<div class="sel-cpts">' + cpts.map(function (c) {
-            return '<span class="sel-cpt">' + esc(c) + "</span>";
+            return '<span class="sel-cpt"' + conceptTagStyle(c, cptColors) + ">" + esc(c) + "</span>";
           }).join("") + "</div>"
         : '<span class="sel-none">--</span>';
       // 行上挂 data-*：点击行 → 打开预览侧栏

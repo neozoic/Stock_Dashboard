@@ -29,6 +29,7 @@
     # {'industry': '白酒', 'industry_parent': '食品饮料', 'concepts': ['白酒概念', ...]}
     sector_map.stats()   # 数据是否可用 / 覆盖了多少 / 什么时候更新的
 """
+import math
 import os
 import threading
 import time
@@ -218,8 +219,132 @@ def stats() -> dict:
     }
 
 
+# ============================================================
+# 概念配色：同一概念同色、不同概念不同色
+# ============================================================
+# 为什么不让前端按名字哈希取色：8 位色值在"暗色明度带 + 避开红绿"的可用色域里只有几千个
+# 格子，269 个概念按生日悖论必然撞色（实测纯哈希取色 269 个里撞 13 个）。
+# 所以颜色由**全量概念表**统一分配：名字排序后按哈希落槽（线性探测，槽号互不相同），
+# 槽号 → 颜色（黄金角等低差异序列铺开，相邻槽号的颜色差得远）。
+# 同一张概念表下，同一个概念永远是同一个颜色 —— 换日期、换排序、换页面都不变；
+# 概念表增删时只影响探测链上的少数几个。
+#
+# 色相只走两段弧，**避开红与绿**（A 股红涨绿跌的语义色不参与分类色）。
+# 明度/彩度按 dataviz 校验器的暗色模式口径：L∈[0.48,0.70]、C≥0.10、与卡片表面对比度 ≥3:1。
+# ⚠️ 269 个概念 vs 人眼只能分辨二十来个色相：**色值保证各不相同，肉眼相近的必然有**。
+#    文字才是准的，颜色只帮眼睛快速归拢。
+
+_HUE_ARCS = ((40.0, 105.0), (170.0, 350.0))      # 暖（橙→琥珀→黄）与冷（青→蓝→紫→品红）
+_HUE_SPAN = sum(b - a for a, b in _HUE_ARCS)      # 245°
+# 明度顶格取 0.68（不是 0.70）：8 位取整后 0.70 会变成 0.700~0.701，被校验器判出明度带
+_L_LEVELS = (0.54, 0.57, 0.60, 0.63, 0.66, 0.68)
+_C_LEVELS = (0.11, 0.15, 0.19)        # 彩度拉得越开，肉眼能分辨的色值越多
+_CHROMA_FLOOR = 0.10
+_CONTRAST_FLOOR = 3.05               # 与卡片表面 #121722 的对比度（WCAG），留一点取整余量
+_SURFACE_RGB = (0x12, 0x17, 0x22)
+_SLOTS = 4096
+
+
+def _contrast(rgb) -> float:
+    """sRGB(0~1 float) 与卡片表面的 WCAG 对比度。"""
+    def lum(c):
+        c = min(1.0, max(0.0, c))
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    y1 = 0.2126 * lum(rgb[0]) + 0.7152 * lum(rgb[1]) + 0.0722 * lum(rgb[2])
+    y2 = 0.2126 * lum(_SURFACE_RGB[0] / 255.0) + 0.7152 * lum(_SURFACE_RGB[1] / 255.0) \
+        + 0.0722 * lum(_SURFACE_RGB[2] / 255.0)
+    return (y1 + 0.05) / (y2 + 0.05)
+
+
+def _fnv1a(s: str) -> int:
+    h = 2166136261
+    for b in s.encode("utf-8"):
+        h = ((h ^ b) * 16777619) & 0xFFFFFFFF
+    return h
+
+
+def _oklch_to_srgb(L: float, C: float, h_deg: float):
+    """OKLCH → sRGB（0~1 的 float）。落出色域就**降彩度**（色相、明度不动）。
+
+    返回 (r, g, b, 实际彩度)。
+    """
+    h = h_deg * math.pi / 180.0
+    a, b = C * math.cos(h), C * math.sin(h)
+    r = g = bl = 0.0
+    for _ in range(80):
+        l_ = L + 0.3963377774 * a + 0.2158037573 * b
+        m_ = L - 0.1055613458 * a - 0.0638541728 * b
+        s_ = L - 0.0894841775 * a - 1.2914855480 * b
+        l, m, s = l_ ** 3, m_ ** 3, s_ ** 3
+        r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s
+        g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s
+        bl = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+        if min(r, g, bl) >= -0.0005 and max(r, g, bl) <= 1.0005:
+            break
+        a *= 0.95
+        b *= 0.95
+    clamp = lambda v: min(1.0, max(0.0, v))
+    enc = lambda c: 12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055
+    return enc(clamp(r)), enc(clamp(g)), enc(clamp(bl)), (a * a + b * b) ** 0.5
+
+
+def _slot_color(slot: int, shift: float = 0.0):
+    """槽号 → (r, g, b)（0~1 float）。三个低差异序列分别铺色相 / 明度 / 彩度。"""
+    pos = (slot * 0.6180339887498949 % 1.0) * _HUE_SPAN + shift
+    pos %= _HUE_SPAN
+    hue = 0.0
+    for lo, hi in _HUE_ARCS:
+        if pos < hi - lo:
+            hue = lo + pos
+            break
+        pos -= hi - lo
+    li = int((slot * 0.7548776662466927 % 1.0) * len(_L_LEVELS))
+    ci = int((slot * 0.5698402909980532 % 1.0) * len(_C_LEVELS))
+    r = g = b = 0.0
+    for _ in range(len(_L_LEVELS)):
+        r, g, b, c_eff = _oklch_to_srgb(_L_LEVELS[li], _C_LEVELS[ci], hue)
+        if (c_eff >= _CHROMA_FLOOR and _contrast((r, g, b)) >= _CONTRAST_FLOOR) \
+                or li >= len(_L_LEVELS) - 1:
+            break
+        li += 1          # 这个明度下彩度不够 / 对比度不够 → 提一档明度再试
+    return r, g, b
+
+
+def concept_colors() -> dict:
+    """{概念名: "#rrggbb"} —— 全量概念的颜色表。
+
+    同一概念同色、不同概念不同色（色值保证不重复）。表随概念表缓存，
+    概念表（`infoharbor_block.dat`）变了才重算。
+    """
+    c = _load()
+    if not c["ok"]:
+        return {}
+    if "colors" in c:
+        return c["colors"]
+    colors, used, taken = {}, {}, set()
+    for name in sorted(c["sizes"]):
+        slot = _fnv1a(name) % _SLOTS
+        while slot in taken:
+            slot = (slot + 1) % _SLOTS
+        taken.add(slot)
+        k = 0
+        while True:
+            r, g, b = _slot_color(slot, shift=k * 0.6)   # 撞了色值就沿色相弧挪 0.6° 再试
+            hx = "#%02x%02x%02x" % (round(r * 255), round(g * 255), round(b * 255))
+            if hx not in used:
+                break
+            k += 1
+        used[hx] = name
+        colors[name] = hx
+    c["colors"] = colors
+    return colors
+
+
 if __name__ == "__main__":
     import json
     print(json.dumps(stats(), ensure_ascii=False, indent=2))
     for demo in ("600519.SH", "000001.SZ", "300750.SZ", "920961.BJ", "999999.SH"):
         print(demo, json.dumps(lookup(demo), ensure_ascii=False))
+    _colors = concept_colors()
+    print("概念颜色: %d 个，%d 种不同色值" % (len(_colors), len(set(_colors.values()))))
+    print("样例:", {k: _colors[k] for k in list(_colors)[:8]})
