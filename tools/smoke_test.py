@@ -1249,8 +1249,11 @@ def main() -> int:
                       "minmax(0, 1fr) minmax(0, 1fr)" in sel_src
                       and "max-width: 700px" in sel_src, "")
                 check("select.html 概念饼图切片用 concept_colors（与表格标签同色）",
-                      "pieSlices(cptCount, 0, conceptColors)" in sel_src
+                      "pieSlices(cptCount, 0, conceptColors" in sel_src
                       and "renderSelectPies(d.by_stock, d.concept_colors)" in sel_src, "")
+                check("select.html 饼图把占比 ≥1.5% 的类别单独成片（最多 12 片，窄屏自动收窄）",
+                      "PIE_MIN_SHARE = 0.015" in sel_src and "PIE_MAX_NAMED = 12" in sel_src
+                      and "namedCount" in sel_src and "pieMaxNamed" in sel_src, "")
                 # 计数 / 切片逻辑：从 select.html 抽出函数原文用 node 跑
                 _r_pie = subprocess.run(
                     ["node", os.path.join(PROJECT_DIR, "tools", "test_select_pies.js")],
