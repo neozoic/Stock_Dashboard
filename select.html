@@ -141,11 +141,13 @@
      面板**不铺底色** —— 切片的 2px 缝隙用的是卡片表面色（--surface-1），
      铺了底色缝隙就会比周围深一号。 */
   .sel-pies {
-    display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-3);
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--s-3); align-items: start;
     margin: 0 0 var(--s-3) 10px;
   }
   .sel-pies[hidden] { display: none; }
-  @media (max-width: 980px) { .sel-pies { grid-template-columns: 1fr; } }
+  /* 两张饼图**左右并排**（2026-12-19 用户要求）—— 只有窄到放不下两张图的手机宽度才上下排 */
+  @media (max-width: 700px) { .sel-pies { grid-template-columns: 1fr; } }
   .sel-pie {
     min-width: 0; padding: 10px 12px 4px;
     border: 1px solid var(--line-1); border-radius: var(--r-md);
@@ -160,6 +162,19 @@
     height: 300px; display: flex; align-items: center; justify-content: center;
     color: var(--ink-4); font-size: var(--t-12);
   }
+  /* 「其他」明细（2026-12-19 用户要求：灰色切片太笼统，要看到具体是哪些）：
+     把折进灰色的类别逐个列出来（名称 + 只数），按只数降序，自动换行 */
+  .sel-pie-rest { margin-top: 4px; padding: 8px 0 8px; border-top: 1px solid var(--line-1); }
+  .sel-pie-rest[hidden] { display: none; }
+  .sel-pie-rest-h { font-size: var(--t-10); color: var(--ink-3); margin-bottom: 7px; }
+  .sel-pie-chips { display: flex; flex-wrap: wrap; gap: 4px 5px; }
+  .sel-pie-chip {
+    display: inline-flex; align-items: baseline; gap: 5px;
+    padding: 1px 7px; border-radius: var(--r-pill);
+    border: 1px solid var(--line-1);
+    font-size: var(--t-10); color: var(--ink-2); white-space: nowrap;
+  }
+  .sel-pie-chip b { color: var(--ink-1); font-weight: 600; font-variant-numeric: tabular-nums; }
 
   /* ============ 选股方法卡片 ============ */
   .method-grid {
@@ -240,10 +255,12 @@
       <div class="sel-pie">
         <div class="sel-pie-h">行业分布<span class="sel-pie-sub" id="sel-pie-ind-sub"></span></div>
         <div class="sel-pie-chart" id="sel-pie-ind"></div>
+        <div class="sel-pie-rest" id="sel-pie-ind-rest" hidden></div>
       </div>
       <div class="sel-pie">
         <div class="sel-pie-h">概念板块分布<span class="sel-pie-sub" id="sel-pie-cpt-sub"></span></div>
         <div class="sel-pie-chart" id="sel-pie-cpt"></div>
+        <div class="sel-pie-rest" id="sel-pie-cpt-rest" hidden></div>
       </div>
     </div>
     <div id="sel-body"></div>
@@ -993,10 +1010,13 @@
   //   概念 —— 一只标的会同时属于多个概念，按「标签出现次数」计，
   //           各概念次数之和 = 标签总数（所以会大于标的数，不是严格互斥的占比）。
   //
-  // 切片：前 5 名各占一个分类色（SD.series.SERIES —— **数组顺序就是 CVD 安全机制**，
-  //       一字不改），其余折进中性灰「其他」（SERIES_OTHER），不造第 6 个色相。
-  //       颜色只说"这是第几块"，身份靠每个切片旁边的文字标签（文字用墨色，不染分类色）。
-  //       5 个色相相邻对已用 dataviz 校验器验过（暗色、卡片表面 #121722）：全部 PASS。
+  // 切片：前 5 名 + 其余折进中性灰「其他」（SERIES_OTHER），不造第 6 个色相。
+  //       颜色只说"这是哪一块"，身份靠每个切片旁边的文字标签（文字用墨色，不染分类色）。
+  //   行业饼图 —— 前 5 名各占一个分类色（SD.series.SERIES，**数组顺序就是 CVD 安全机制**，
+  //       一字不改）；5 个色相相邻对已用 dataviz 校验器验过（暗色、卡片表面 #121722）：全部 PASS。
+  //   概念饼图 —— 用**概念自己的固定色**（concept_colors），与汇总表里的概念标签同色
+  //       （2026-12-19 用户要求）。⚠️ 概念色有 269 个、必然有"撞脸"的，所以相邻切片**可能**肉眼看像同色；
+  //       文字标签和 2px 缝隙才是准的。
   var PIE_TOP_N = 5;
   var pieCharts = { ind: null, cpt: null };
 
@@ -1021,12 +1041,18 @@
     return { items: items, total: total };
   }
 
-  // 前 N 名各一个分类色 + 其余折进「其他」（extra = 不属于任何一类的只数，如未匹配到行业）
-  function pieSlices(counted, extra) {
+  // 前 N 名 + 其余折进「其他」（extra = 不属于任何一类的只数，如未匹配到行业）。
+  // colors 传入时（概念饼图）用概念自己的固定色 —— 与汇总表里的概念标签同色；
+  // 查不到 / 格式不对就退回分类色板。
+  function pieSlices(counted, extra, colors) {
     var top = counted.items.slice(0, PIE_TOP_N);
     var rest = counted.items.slice(PIE_TOP_N);
     var data = top.map(function (it, i) {
-      return { name: it.name, value: it.value, itemStyle: { color: SD.series.SERIES[i] } };
+      var c = colors && colors[it.name];
+      return {
+        name: it.name, value: it.value,
+        itemStyle: { color: /^#[0-9a-f]{6}$/i.test(c || "") ? c : SD.series.SERIES[i] }
+      };
     });
     var restSum = extra || 0;
     rest.forEach(function (it) { restSum += it.value; });
@@ -1039,6 +1065,29 @@
     return data;
   }
 
+  // 「其他」明细的条目：折进灰色切片的那些类别（按只数降序）；没匹配到行业的单列一项
+  function restItems(counted, extraName, extra) {
+    var items = counted.items.slice(PIE_TOP_N).map(function (it) {
+      return { name: it.name, value: it.value };
+    });
+    if (extra > 0) items.push({ name: extraName, value: extra });
+    return items;
+  }
+
+  // 把「其他」逐项列出来（名称 + 只数）—— 灰色切片只说"还有多少"，这里说"具体是哪些"
+  function renderPieRest(elId, items, unit, label) {
+    var el = document.getElementById(elId);
+    if (!el) return;
+    if (!items.length) { el.hidden = true; el.innerHTML = ""; return; }
+    var sum = items.reduce(function (s, it) { return s + it.value; }, 0);
+    el.hidden = false;
+    el.innerHTML = '<div class="sel-pie-rest-h">「其他」明细 · ' + items.length + " 个" + label +
+      " · 共 " + sum + " " + unit + "</div>" +
+      '<div class="sel-pie-chips">' + items.map(function (it) {
+        return '<span class="sel-pie-chip">' + esc(it.name) + "<b>" + it.value + "</b></span>";
+      }).join("") + "</div>";
+  }
+
   function pieOption(data, total, unit, w, h) {
     var surface = cssVar("--surface-1", "#121722");
     var ink1 = cssVar("--ink-1", "#e8ecf3");
@@ -1046,8 +1095,10 @@
     var ink3 = cssVar("--ink-3", "#8b94a7");
     function pct(v) { return total > 0 ? (v * 100 / total).toFixed(1) + "%" : "--"; }
     // 圆心 / 半径（像素）—— 必须与下面 series 的 center / radius 百分比一致，
-    // labelLayout 要用它判断标签有没有压到圆
-    var cx = w * 0.5, cy = h * 0.52, radius = Math.min(w, h) / 2 * 0.6;
+    // labelLayout 要用它判断标签有没有压到圆。
+    // 半径取"高度的 30%"与"宽度的 20%"里小的那个：面板变窄时圆跟着缩，标签才不会出画布。
+    var cx = w * 0.5, cy = h * 0.52, radius = Math.min(h * 0.3, w * 0.2);
+    var radiusPct = (radius / (Math.min(w, h) / 2) * 100).toFixed(2) + "%";
     return {
       animation: false,
       backgroundColor: "transparent",
@@ -1076,7 +1127,7 @@
       },
       series: [{
         type: "pie",
-        radius: ["0%", "60%"],
+        radius: ["0%", radiusPct],
         center: ["50%", "52%"],
         avoidLabelOverlap: true,
         // 2px 表面色缝把相邻切片分开 —— 不画描边
@@ -1130,7 +1181,7 @@
       pieOption(data, total, unit, pieCharts[key].getWidth(), pieCharts[key].getHeight()), true);
   }
 
-  function renderSelectPies(rows) {
+  function renderSelectPies(rows, conceptColors) {
     rows = rows || [];
 
     // 行业：没匹配到行业的标的折进「其他」
@@ -1145,10 +1196,13 @@
         (indMissing ? "（" + indMissing + " 只未匹配行业）" : "")
       : "暂无行业数据";
     drawPie("ind", "sel-pie-ind", indData, rows.length, "只", "暂无行业数据");
+    renderPieRest("sel-pie-ind-rest",
+                  indCount.items.length ? restItems(indCount, "未匹配行业", indMissing) : [],
+                  "只", "行业");
 
-    // 概念：按标签出现次数计
+    // 概念：按标签出现次数计；切片用概念自己的固定色（与汇总表标签同色）
     var cptCount = countDesc(rows, function (r) { return r.concepts || []; });
-    var cptData = cptCount.items.length ? pieSlices(cptCount, 0) : [];
+    var cptData = cptCount.items.length ? pieSlices(cptCount, 0, conceptColors) : [];
     var cptTop = cptData.slice(0, PIE_TOP_N).reduce(function (s, d) { return s + d.value; }, 0);
     document.getElementById("sel-pie-cpt-sub").textContent = cptCount.items.length
       ? cptCount.total + " 个标签 · " + cptCount.items.length + " 个概念 · 前 " +
@@ -1156,6 +1210,9 @@
         (cptTop * 100 / cptCount.total).toFixed(0) + "%（一只标的会同时计入多个概念）"
       : "暂无概念数据";
     drawPie("cpt", "sel-pie-cpt", cptData, cptCount.total, "只", "暂无概念数据");
+    renderPieRest("sel-pie-cpt-rest",
+                  cptCount.items.length ? restItems(cptCount, "", 0) : [],
+                  "只", "概念");
   }
 
   function renderSelectSummary(d) {
@@ -1202,7 +1259,7 @@
 
     // 行业 / 概念占比饼图：战法统计之后、汇总表之前
     if (pies) pies.hidden = false;
-    renderSelectPies(d.by_stock);
+    renderSelectPies(d.by_stock, d.concept_colors);
 
     // 表格：按"被几个方法选中"降序（后端已排好）
     var rows = (d.by_stock || []).map(function (s) {

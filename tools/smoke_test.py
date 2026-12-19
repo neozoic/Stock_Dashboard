@@ -1238,10 +1238,19 @@ def main() -> int:
                 check("select.html 行业 / 概念两张饼图都渲染",
                       'type: "pie"' in sel_src and 'id="sel-pie-ind"' in sel_src
                       and 'id="sel-pie-cpt"' in sel_src
-                      and "renderSelectPies(d.by_stock)" in sel_src, "")
+                      and "renderSelectPies(d.by_stock" in sel_src, "")
                 check("select.html 饼图用分类色板（5 色相 + 中性灰「其他」），不造新色",
                       "SD.series.SERIES" in sel_src and "SD.series.SERIES_OTHER" in sel_src
                       and "PIE_TOP_N = 5" in sel_src, "")
+                check("select.html 把「其他」展开成明细（每项名称 + 只数）",
+                      'id="sel-pie-ind-rest"' in sel_src and 'id="sel-pie-cpt-rest"' in sel_src
+                      and "renderPieRest" in sel_src and "restItems" in sel_src, "")
+                check("select.html 两张饼图左右并排（窄屏才上下排）",
+                      "minmax(0, 1fr) minmax(0, 1fr)" in sel_src
+                      and "max-width: 700px" in sel_src, "")
+                check("select.html 概念饼图切片用 concept_colors（与表格标签同色）",
+                      "pieSlices(cptCount, 0, conceptColors)" in sel_src
+                      and "renderSelectPies(d.by_stock, d.concept_colors)" in sel_src, "")
                 # 计数 / 切片逻辑：从 select.html 抽出函数原文用 node 跑
                 _r_pie = subprocess.run(
                     ["node", os.path.join(PROJECT_DIR, "tools", "test_select_pies.js")],

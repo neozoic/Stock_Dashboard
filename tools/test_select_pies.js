@@ -19,10 +19,10 @@ const SD = { series: { SERIES: ["#c1", "#c2", "#c3", "#c4", "#c5"], SERIES_OTHER
 // PIE_TOP_N 也取页面里的真实值（饼图切片函数靠它决定前几名）
 const topN = (src.match(/var PIE_TOP_N\s*=\s*(\d+)\s*;/) || [])[1];
 if (!topN) throw new Error("select.html 里找不到 PIE_TOP_N");
-const { countDesc, pieSlices } = new Function(
+const { countDesc, pieSlices, restItems } = new Function(
   "SD", "PIE_TOP_N",
-  grab("countDesc") + "\n" + grab("pieSlices") +
-  "\nreturn { countDesc: countDesc, pieSlices: pieSlices };"
+  grab("countDesc") + "\n" + grab("pieSlices") + "\n" + grab("restItems") +
+  "\nreturn { countDesc: countDesc, pieSlices: pieSlices, restItems: restItems };"
 )(SD, Number(topN));
 
 let failed = 0;
@@ -73,6 +73,23 @@ eq(s2.map((d) => d.name), ["A", "B"], "类别 ≤ 5 时不加其他");
 // 5) 未匹配行业的标的折进「其他」
 const s3 = pieSlices({ items: [{ name: "A", value: 3 }], total: 3 }, 2);
 eq(s3.map((d) => [d.name, d.value]), [["A", 3], ["其他", 2]], "未匹配的只数计入其他");
+
+// 6) 「其他」明细：与灰色切片的只数对得上，顺序与切片一致
+const r1 = restItems(many, "", 0);
+eq(r1, [{ name: "F", value: 5 }, { name: "G", value: 4 }, { name: "H", value: 3 }], "其他明细 = 第 6 名起");
+eq(r1.reduce((s, it) => s + it.value, 0), s1[5].value, "其他明细合计 = 灰色切片");
+const r2 = restItems({ items: [{ name: "A", value: 3 }], total: 3 }, "未匹配行业", 2);
+eq(r2, [{ name: "未匹配行业", value: 2 }], "未匹配行业在明细里单列一项");
+eq(r2.reduce((s, it) => s + it.value, 0), s3[1].value, "未匹配合计 = 灰色切片");
+eq(restItems({ items: "ABCDE".split("").map((n, i) => ({ name: n, value: 5 - i })), total: 15 }, "", 0), [],
+   "类别 ≤ 5 时没有其他明细");
+
+// 7) 概念饼图：切片用概念自己的固定色（与汇总表标签同色）；查不到 / 格式不对才退回分类色板
+const s4 = pieSlices(
+  { items: [{ name: "A", value: 3 }, { name: "B", value: 2 }, { name: "C", value: 1 }], total: 6 }, 0,
+  { A: "#aabbcc", B: "red", C: "#12345" });
+eq(s4.map((d) => d.itemStyle.color), ["#aabbcc", "#c2", "#c3"],
+   "概念色：命中用概念色，非法值退回分类色");
 
 if (failed) {
   console.error(failed + " 个用例失败");
