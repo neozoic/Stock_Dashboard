@@ -1217,6 +1217,19 @@ def main() -> int:
                       isinstance(cc7, dict)
                       and len({cc7[c] for c in page_cpts}) == len(page_cpts),
                       f"{len({(cc7 or {}).get(c) for c in page_cpts})}/{len(page_cpts)}")
+            # ---- 行业配色（同一行业同色、不同行业不同色，2026-12-19 用户要求）----
+            ic7 = d7.get("industry_colors")
+            page_inds = {s.get("industry") for s in bs7 if s.get("industry")}
+            if sec7.get("available"):
+                check("industry_colors 覆盖本页所有行业，且色值格式合法",
+                      isinstance(ic7, dict) and all(
+                          isinstance(ic7.get(c), str) and len(ic7[c]) == 7
+                          and ic7[c].startswith("#") for c in page_inds),
+                      f"本页行业={len(page_inds)} 颜色表={len(ic7 or {})}")
+                check("不同行业的色值互不相同（色值层面）",
+                      isinstance(ic7, dict)
+                      and len({ic7[c] for c in page_inds}) == len(page_inds),
+                      f"{len({(ic7 or {}).get(c) for c in page_inds})}/{len(page_inds)}")
             # 前端要有这两列（只查源码字符串 —— 渲染结果由 Playwright/人工看）
             try:
                 sel_src = open(os.path.join(PROJECT_DIR, "select.html"),
@@ -1225,7 +1238,7 @@ def main() -> int:
                       ">行业</th>" in sel_src and ">概念板块</th>" in sel_src
                       and "sel-cpt" in sel_src and "s.concepts" in sel_src, "")
                 check("select.html 概念标签按 concept_colors 查表上色",
-                      "concept_colors" in sel_src and "conceptTagStyle" in sel_src, "")
+                      "concept_colors" in sel_src and "tagStyle" in sel_src, "")
                 # ---- 行业 / 概念占比饼图（2026-12-19 用户要求）----
                 # 位置：战法统计（#sel-stats）之后、汇总表（#sel-body）之前
                 _i_stats = sel_src.find('id="sel-stats"')
@@ -1250,7 +1263,15 @@ def main() -> int:
                       and "max-width: 700px" in sel_src, "")
                 check("select.html 概念饼图切片用 concept_colors（与表格标签同色）",
                       "pieSlices(cptCount, 0, conceptColors" in sel_src
-                      and "renderSelectPies(d.by_stock, d.concept_colors)" in sel_src, "")
+                      and "renderSelectPies(d.by_stock, d.concept_colors" in sel_src, "")
+                check("select.html 行业列与行业饼图都用 industry_colors 上色（两处一致）",
+                      "industry_colors" in sel_src and "sel-ind-tag" in sel_src
+                      and "pieSlices(indCount, indMissing, industryColors" in sel_src
+                      and "renderSelectPies(d.by_stock, d.concept_colors, d.industry_colors)" in sel_src,
+                      "")
+                check("select.html 饼图切片按颜色差排绕圆顺序（相邻不同色）",
+                      "orderSlices" in sel_src and "findOrder" in sel_src
+                      and "MACHADO" in sel_src, "")
                 check("select.html 饼图每个类别单独成片（不用「其他」），前 12 片带标签",
                       "PIE_MAX_LABELS = 12" in sel_src and "labelCount" in sel_src
                       and "pieMaxLabels" in sel_src and "labeled: i < n" in sel_src
@@ -1290,6 +1311,15 @@ def main() -> int:
         check("sector_map.concept_colors：色值互不相同且可重复算出同一结果",
               bool(_cc) and len(set(_cc.values())) == len(_cc) and _cc == _cc2,
               f"{len(_cc)} 个概念 / {len(set(_cc.values()))} 种色值")
+        # 行业颜色表：同一行业同色（确定性）、不同行业不同色（色值不重复）、不与概念撞色值
+        _ic = sector_map.industry_colors()
+        sector_map._cache = None
+        _ic2 = sector_map.industry_colors()
+        _cc3 = sector_map.concept_colors()
+        check("sector_map.industry_colors：色值互不相同、可重复算出同一结果、且不与概念撞色值",
+              bool(_ic) and len(set(_ic.values())) == len(_ic) and _ic == _ic2
+              and not (set(_ic.values()) & set(_cc3.values())),
+              f"{len(_ic)} 个行业 / {len(set(_ic.values()))} 种色值")
     except Exception as e:
         check("sector_map 离线自检", False, str(e)[:120])
 

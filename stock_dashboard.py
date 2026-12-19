@@ -3920,6 +3920,7 @@ class Handler(BaseHTTPRequestHandler):
         # 查不到只留空，绝不让汇总页因此打不开；归档的历史日期也用**当前**的板块归属。
         sector_info = {"available": False}
         concept_colors = {}
+        industry_colors = {}
         try:
             import sector_map
             for item in merged:
@@ -3932,6 +3933,9 @@ class Handler(BaseHTTPRequestHandler):
             # 在后端按**全量概念表**统一分配 —— 前端按名字哈希取色会撞色值
             # （8 位色值在可用色域里只有几千个格子，269 个概念按生日悖论必撞）。
             concept_colors = sector_map.concept_colors()
+            # 行业配色表（全量行业）：口径同概念 —— 同一行业同色、不同行业不同色，
+            # 且与概念的颜色不撞同一个色值。前端给「行业」列和行业饼图上色用。
+            industry_colors = sector_map.industry_colors()
         except Exception as e:
             logger.warning("加载行业/概念映射失败: %s", e)
 
@@ -3945,6 +3949,8 @@ class Handler(BaseHTTPRequestHandler):
             "sectors": sector_info,
             # {概念名: "#rrggbb"} —— 前端给概念标签上色用
             "concept_colors": concept_colors,
+            # {行业名: "#rrggbb"} —— 前端给「行业」列与行业饼图上色用
+            "industry_colors": industry_colors,
             "source_dir": sel_dir,
             # 当前查看的日期（空 = 最新）
             "date": want_date,

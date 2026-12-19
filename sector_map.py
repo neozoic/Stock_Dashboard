@@ -220,18 +220,18 @@ def stats() -> dict:
 
 
 # ============================================================
-# 概念配色：同一概念同色、不同概念不同色
+# 概念 / 行业配色：同一名字同色、不同名字不同色
 # ============================================================
 # 为什么不让前端按名字哈希取色：8 位色值在"暗色明度带 + 避开红绿"的可用色域里只有几千个
 # 格子，269 个概念按生日悖论必然撞色（实测纯哈希取色 269 个里撞 13 个）。
-# 所以颜色由**全量概念表**统一分配：名字排序后按哈希落槽（线性探测，槽号互不相同），
+# 所以颜色由**全量板块表**统一分配：名字排序后按哈希落槽（线性探测，槽号互不相同），
 # 槽号 → 颜色（黄金角等低差异序列铺开，相邻槽号的颜色差得远）。
-# 同一张概念表下，同一个概念永远是同一个颜色 —— 换日期、换排序、换页面都不变；
-# 概念表增删时只影响探测链上的少数几个。
+# 同一张板块表下，同一个概念 / 行业永远是同一个颜色 —— 换日期、换排序、换页面都不变；
+# 表增删时只影响探测链上的少数几个。
 #
 # 色相只走两段弧，**避开红与绿**（A 股红涨绿跌的语义色不参与分类色）。
 # 明度/彩度按 dataviz 校验器的暗色模式口径：L∈[0.48,0.70]、C≥0.10、与卡片表面对比度 ≥3:1。
-# ⚠️ 269 个概念 vs 人眼只能分辨二十来个色相：**色值保证各不相同，肉眼相近的必然有**。
+# ⚠️ 269 个概念 + 110 个行业 vs 人眼只能分辨二十来个色相：**色值保证各不相同，肉眼相近的必然有**。
 #    文字才是准的，颜色只帮眼睛快速归拢。
 
 _HUE_ARCS = ((40.0, 105.0), (170.0, 350.0))      # 暖（橙→琥珀→黄）与冷（青→蓝→紫→品红）
@@ -310,19 +310,14 @@ def _slot_color(slot: int, shift: float = 0.0):
     return r, g, b
 
 
-def concept_colors() -> dict:
-    """{概念名: "#rrggbb"} —— 全量概念的颜色表。
+def _assign_colors(names, used: dict) -> dict:
+    """给一批名字各分配一个颜色：{名字: "#rrggbb"}，色值互不相同。
 
-    同一概念同色、不同概念不同色（色值保证不重复）。表随概念表缓存，
-    概念表（`infoharbor_block.dat`）变了才重算。
+    `used` 是**共用**的已占用色值表（{色值: 名字}）—— 概念先分配、行业后分配，
+    两张表之间也不会撞同一个色值。
     """
-    c = _load()
-    if not c["ok"]:
-        return {}
-    if "colors" in c:
-        return c["colors"]
-    colors, used, taken = {}, {}, set()
-    for name in sorted(c["sizes"]):
+    colors, taken = {}, set()
+    for name in sorted(set(names)):
         slot = _fnv1a(name) % _SLOTS
         while slot in taken:
             slot = (slot + 1) % _SLOTS
@@ -336,8 +331,49 @@ def concept_colors() -> dict:
             k += 1
         used[hx] = name
         colors[name] = hx
-    c["colors"] = colors
     return colors
+
+
+def _ensure_colors(c):
+    """概念 + 行业的颜色表，缓存在加载条目里（板块文件变了才重算）。
+
+    固定顺序：先概念、后行业 —— 两张表共用一个色值池，互不撞色值；
+    行业表变动不影响概念的颜色。
+    """
+    if "colors" in c:
+        return
+    used = {}
+    c["colors"] = _assign_colors(c["sizes"].keys(), used)
+    # 行业取**个股实际挂靠**的节点名（tdxhy.cfg 里出现过的 T 码）——
+    # 含"本身就没有子节点"的行业（层级是 0 但个股直接挂在它上面）
+    names = {c["tree"][t][0] for t in c["stock"].values() if t in c["tree"]}
+    c["ind_colors"] = _assign_colors(names, used)
+
+
+def concept_colors() -> dict:
+    """{概念名: "#rrggbb"} —— 全量概念的颜色表。
+
+    同一概念同色、不同概念不同色（色值保证不重复）。表随概念表缓存，
+    概念表（`infoharbor_block.dat`）变了才重算。
+    """
+    c = _load()
+    if not c["ok"]:
+        return {}
+    _ensure_colors(c)
+    return c["colors"]
+
+
+def industry_colors() -> dict:
+    """{行业名: "#rrggbb"} —— 全量行业的颜色表（口径同 concept_colors）。
+
+    同一行业同色、不同行业不同色，且与概念的颜色不撞同一个色值。
+    表随行业树缓存（`tdxzs.cfg` / `tdxhy.cfg` 变了才重算）。
+    """
+    c = _load()
+    if not c["ok"]:
+        return {}
+    _ensure_colors(c)
+    return c["ind_colors"]
 
 
 if __name__ == "__main__":
@@ -348,3 +384,8 @@ if __name__ == "__main__":
     _colors = concept_colors()
     print("概念颜色: %d 个，%d 种不同色值" % (len(_colors), len(set(_colors.values()))))
     print("样例:", {k: _colors[k] for k in list(_colors)[:8]})
+    _icolors = industry_colors()
+    print("行业颜色: %d 个，%d 种不同色值，与概念撞色值 %d 个" % (
+        len(_icolors), len(set(_icolors.values())),
+        len(set(_icolors.values()) & set(_colors.values()))))
+    print("样例:", {k: _icolors[k] for k in list(_icolors)[:8]})

@@ -121,12 +121,13 @@
   /* 行业 / 概念板块列（2026-12-19 用户要求，数据来自后端 sector_map）：
      行业 = 通达信二级行业名，悬停看「一级 › 二级」；
      概念 = 全部展开（不折叠），按成分股从少到多排（越少越具体），自动换行。
-     概念的底色/描边由后端分配的颜色决定（conceptTagStyle 查 concept_colors，同概念同色）；
-     这里的灰底只是兜底（脚本没跑起来时）。文字用文字色，不跟着概念色走。 */
-  .sel-ind { color: var(--ink-2); white-space: nowrap; }
+     行业标签 / 概念标签的底色与描边由后端分配的颜色决定（tagStyle 查 industry_colors / concept_colors，
+     同名同色）—— 与上面两张饼图的切片是同一套颜色；这里的灰底只是兜底（脚本没跑起来时）。
+     文字用文字色，不跟着板块色走。 */
+  .sel-ind { white-space: nowrap; }
   .sel-none { color: var(--ink-4); }
   .sel-cpts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-  .sel-cpt {
+  .sel-cpt, .sel-ind-tag {
     display: inline-block; padding: 1px 7px; border-radius: var(--r-pill);
     font-size: var(--t-10); white-space: nowrap;
     background: var(--surface-2); border: 1px solid var(--line-1); color: var(--ink-1);
@@ -247,7 +248,7 @@
     <p class="hint">
       各选股方法选出的标的自动汇总在这里；<b>被多个方法同时选中的靠前显示</b>（共振）。
       行业与概念板块取自通达信本地板块数据（概念全部展开，按板块成分股从少到多排，越少越具体）；
-      <b>同一个概念在所有标的上用同一种颜色</b>，方便一眼看出哪些标的共享同一概念。
+      <b>同一个行业、概念在所有标的上用同一种颜色</b>（饼图切片也是同一套颜色），方便一眼看出哪些标的共享同一板块。
     </p>
     <div class="ov-stats" id="sel-stats"></div>
     <!-- 行业 / 概念占比饼图：战法统计之后、汇总表之前（2026-12-19 用户要求） -->
@@ -983,15 +984,16 @@
       : "还没有历史归档（选股任务跑过一次就会有）";
   }
 
-  // ============ 概念板块标签配色（2026-12-19 用户要求）============
-  // 同一概念 → 同一颜色，不同概念 → 不同颜色。
-  // 颜色由**后端**按全量概念表分配（sector_map.concept_colors，随 /api/select/summary 返回）：
-  // 前端只查表，不自己算 —— 这样同一个概念在所有标的、所有日期、所有页面上永远是同一个颜色。
+  // ============ 行业 / 概念标签配色（2026-12-19 用户要求）============
+  // 同一行业 / 概念 → 同一颜色，不同行业 / 概念 → 不同颜色。
+  // 颜色由**后端**按全量板块表分配（sector_map.industry_colors / concept_colors，
+  // 随 /api/select/summary 返回）：前端只查表，不自己算 —— 这样同一个行业 / 概念在所有标的、
+  // 所有日期、所有页面上永远是同一个颜色，表格标签与饼图切片也是同一套颜色。
   //
-  // ⚠️ 概念有 200 多个（当前页 209 个），人眼能分辨的色相只有二十来个：
+  // ⚠️ 行业 110 个、概念 269 个，人眼能分辨的色相只有二十来个：
   // 后端保证的是**色值各不相同**，但必然有"色值不同、肉眼相近"的标签。
   // 文字才是准的，颜色只帮眼睛快速归拢。
-  function conceptTagStyle(name, colors) {
+  function tagStyle(name, colors) {
     var hex = colors && colors[name];
     if (!hex || !/^#[0-9a-f]{6}$/i.test(hex)) return "";   // 查不到就用 CSS 的灰底兜底
     var r = parseInt(hex.substr(1, 2), 16);
@@ -1014,10 +1016,10 @@
   //   **每个类别都是单独一片**，不折进「其他」。前 N 名带文字标签（N 随面板宽度收窄，最多 12），
   //   其余小切片不标标签（标不下），名字和只数在饼图下方的明细里，悬停也能看到。
   //   颜色只说"这是哪一块"，身份靠文字（标签 / 明细 / 悬停提示）。
-  //   行业饼图 —— 前 5 名各占一个分类色（SD.series.SERIES，**数组顺序就是 CVD 安全机制**，
-  //       一字不改），第 6 名起统一用中性灰；5 个色相相邻对已用 dataviz 校验器验过：全部 PASS。
+  //   行业饼图 —— 用**行业自己的固定色**（industry_colors），与汇总表「行业」列的标签同色
+  //       （2026-12-19 用户要求）；没匹配到行业的标的是中性灰。
   //   概念饼图 —— 用**概念自己的固定色**（concept_colors），与汇总表里的概念标签同色。
-  //       ⚠️ 概念色有 269 个、必然有"撞脸"的，所以相邻切片**可能**肉眼看像同色；文字才是准的。
+  //       ⚠️ 行业 110 个、概念 269 个颜色里必然有"撞脸"的，所以相邻切片**可能**肉眼看像同色；文字才是准的。
   //   ⚠️ 概念有 200 多个，最小的切片不到 0.1%（不到 1px 宽），饼图里只能看出一片"细碎的色带"，
   //       逐个是谁要看下方明细 —— 饼图表达"有多分散"，明细表达"具体是哪些"。
   var PIE_TOP_N = 5;          // 分类色只有 5 个色相：前 5 名各一个
@@ -1064,8 +1066,128 @@
     return { items: items, total: total };
   }
 
+  // ---- 切片绕圆一圈的顺序：让相邻切片的颜色差得最远 ----
+  // 颜色映射是固定的（同一行业 / 概念永远同色），但"谁挨着谁"取决于当天的排名。
+  // 行业 110 个、概念 269 个颜色里必然有肉眼相近的（实测相邻切片最差 ΔE 4.4），
+  // 挨在一起会被看成同一块 —— 所以排顺序时每一步都挑「与上一个、与第一个都差得最远」的那个。
+  // 距离口径与 dataviz 校验器一致：OKLab ΔE×100，取正常视觉 / 红绿色盲模拟三者里最小的。
+  var MACHADO = {
+    protan: [[0.152286, 1.052583, -0.204868],
+             [0.114503, 0.786281, 0.099216],
+             [-0.003882, -0.048116, 1.051998]],
+    deutan: [[0.367322, 0.860646, -0.227968],
+             [0.280085, 0.672501, 0.047413],
+             [-0.011820, 0.042940, 0.968881]]
+  };
+
+  // "#rrggbb" → [正常视觉, 红绿色盲模拟] 三组 OKLab 坐标
+  function colorLab(hex) {
+    function lin(c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+    function lab(r, g, b) {
+      var l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+      var m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+      var s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+      return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+              1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+              0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
+    }
+    function sim(M) {
+      var r = lin(parseInt(hex.substr(1, 2), 16) / 255);
+      var g = lin(parseInt(hex.substr(3, 2), 16) / 255);
+      var b = lin(parseInt(hex.substr(5, 2), 16) / 255);
+      function cl(c) { return Math.max(0, Math.min(1, c)); }
+      return lab(cl(M[0][0] * r + M[0][1] * g + M[0][2] * b),
+                 cl(M[1][0] * r + M[1][1] * g + M[1][2] * b),
+                 cl(M[2][0] * r + M[2][1] * g + M[2][2] * b));
+    }
+    return [lab(lin(parseInt(hex.substr(1, 2), 16) / 255),
+                lin(parseInt(hex.substr(3, 2), 16) / 255),
+                lin(parseInt(hex.substr(5, 2), 16) / 255)),
+            sim(MACHADO.protan), sim(MACHADO.deutan)];
+  }
+
+  // 两组坐标之间的最小 ΔE×100
+  function colorDist(A, B) {
+    var m = Infinity;
+    for (var k = 0; k < A.length; k++) {
+      var v = 100 * Math.sqrt(Math.pow(A[k][0] - B[k][0], 2) + Math.pow(A[k][1] - B[k][1], 2) +
+                              Math.pow(A[k][2] - B[k][2], 2));
+      if (v < m) m = v;
+    }
+    return m;
+  }
+
+  // 找一条"相邻颜色差都 ≥ t"的绕圆顺序：第一片固定为最大的那片，最后一片要与第一片相邻（首尾相接）。
+  // DFS +「剩余邻居最少的优先」（避免把只剩一个邻居的切片留到最后）；超过步数上限就算失败。
+  // 不约束带标签的切片排在哪 —— 实测"带标签的必须连续成扇"会把最差相邻色差从 15 压到 12。
+  function findOrder(n, D, t, limit) {
+    var visited = new Array(n), deg = new Array(n), order = [0], steps = 0, i, k;
+    for (i = 0; i < n; i++) visited[i] = false;
+    visited[0] = true;
+    // deg[v]：v 还能接上的未访问切片数（第一片也算 —— 最后要首尾相接）
+    for (k = 1; k < n; k++) {
+      var c = D[k][0] >= t ? 1 : 0;
+      for (i = 1; i < n; i++) if (i !== k && D[k][i] >= t) c++;
+      deg[k] = c;
+    }
+    function visit(v) {
+      visited[v] = true;
+      for (var q = 1; q < n; q++) if (!visited[q] && D[q][v] >= t) deg[q]--;
+    }
+    function unvisit(v) {
+      visited[v] = false;
+      for (var q = 1; q < n; q++) if (!visited[q] && D[q][v] >= t) deg[q]++;
+    }
+    function dfs() {
+      var m = order.length;
+      if (m === n) return D[order[n - 1]][0] >= t;
+      if (++steps > limit) return false;
+      var prev = order[m - 1], cands = [];
+      for (var q = 1; q < n; q++) {
+        if (visited[q] || D[prev][q] < t) continue;
+        cands.push([deg[q], q]);
+      }
+      cands.sort(function (a, b) { return a[0] - b[0]; });
+      for (var z = 0; z < cands.length; z++) {
+        var v = cands[z][1];
+        visit(v); order.push(v);
+        if (dfs()) return true;
+        order.pop(); unvisit(v);
+        if (steps > limit) return false;
+      }
+      return false;
+    }
+    return dfs() ? order : null;
+  }
+
+  // 颜色映射不变，只改绕圆一圈的先后：二分找「能排出顺序」的最大色差阈值。
+  // 排不出来（例如大量切片同色）就保持原顺序。
+  function orderSlices(data) {
+    var n = data.length;
+    if (n < 3) return data;
+    var labs = data.map(function (d) { return colorLab(d.itemStyle.color); });
+    var D = [], ts = [], i, j;
+    for (i = 0; i < n; i++) D.push(new Array(n));   // 先把每一行都建好，下面才能对称赋值
+    for (i = 0; i < n; i++) {
+      for (j = i; j < n; j++) {
+        var v = i === j ? 0 : colorDist(labs[i], labs[j]);
+        D[i][j] = v; D[j][i] = v;
+        if (j > i) ts.push(v);
+      }
+    }
+    ts.sort(function (a, b) { return a - b; });
+    var lo = 0, hi = ts.length - 1, best = null;
+    while (lo <= hi) {
+      var mid = (lo + hi) >> 1;
+      var ord = findOrder(n, D, ts[mid], 4000);
+      if (ord) { best = ord; lo = mid + 1; } else { hi = mid - 1; }
+    }
+    if (!best) return data;
+    return best.map(function (i2) { return data[i2]; });
+  }
+
   // 每个类别一片（不再折进「其他」）；前 maxLabels 片带文字标签。
-  // colors 传入时（概念饼图）用概念自己的固定色 —— 与汇总表里的概念标签同色；
+  // colors 传入时（行业 / 概念饼图）用板块自己的固定色 —— 与汇总表里的行业 / 概念标签同色；
   // 查不到 / 格式不对就退回分类色板（色板用完就落到中性灰）。
   // extra = 不属于任何一类的只数（如未匹配到行业），单列一片。
   function pieSlices(counted, extra, colors, maxLabels) {
@@ -1086,7 +1208,7 @@
         itemStyle: { color: SD.series.SERIES_OTHER }
       });
     }
-    return data;
+    return orderSlices(data);
   }
 
   // 明细的条目：饼图里**没标标签**的那些小切片（按只数降序）；没匹配到行业的单列一项
@@ -1123,14 +1245,30 @@
     // 半径取"高度的 30%"与"宽度的 20%"里小的那个：面板变窄时圆跟着缩，标签才不会出画布。
     var cx = w * 0.5, cy = h * 0.52, radius = Math.min(h * 0.3, w * 0.2);
     var radiusPct = (radius / (Math.min(w, h) / 2) * 100).toFixed(2) + "%";
-    // 起始角：让**带标签**的切片在 12 点钟两侧按个数对半分。
-    // 小切片全挤在一侧时标签排不下，ECharts 会把多出来的标签算成 NaN 直接隐藏（实测丢过 2 个）。
-    // ECharts 的 startAngle：90 = 12 点钟，数值增大 = 起点逆时针走。
-    var labeled = 0, sum = 0;
-    data.forEach(function (d) { sum += d.value; if (d.labeled) labeled++; });
-    var half = Math.ceil(labeled / 2), acc = 0;
-    for (var i = 0; i < data.length && i < half; i++) acc += data[i].value;
-    var startAngle = sum > 0 ? 90 + acc / sum * 360 : 90;
+    // 起始角：转到让**带标签**的切片在 12 点钟两侧按个数尽量对半分。
+    // 切片顺序已由 orderSlices 按颜色差排好（带标签的不再连续成扇），这里只负责转到一个标签左右均衡的角度；
+    // 标签全挤在一侧时排不下，ECharts 会把多出来的标签算成 NaN 直接隐藏（实测丢过 2 个）。
+    // ECharts 的 startAngle：90 = 12 点钟，数值增大 = 起点逆时针走（起点顺时针位置 = 90 - startAngle）。
+    var sum = 0, centers = [], acc = 0;
+    data.forEach(function (d) {
+      centers.push(sum > 0 ? (acc + d.value / 2) / sum * 360 : 0);   // 中心相对第一片起点的顺时针角度
+      acc += d.value;
+      sum += d.value;
+    });
+    var nLabeled = 0;
+    data.forEach(function (d) { if (d.labeled) nLabeled++; });
+    var bestP = 0, bestGap = Infinity;
+    for (var p = 0; p < 360; p += 0.5) {
+      var right = 0;
+      for (var i = 0; i < data.length; i++) {
+        if (!data[i].labeled) continue;
+        var c = (p + centers[i]) % 360;
+        if (c > 0 && c < 180) right++;
+      }
+      var gap = Math.abs(right - nLabeled / 2);
+      if (gap < bestGap) { bestGap = gap; bestP = p; }
+    }
+    var startAngle = 90 - bestP;
     return {
       animation: false,
       backgroundColor: "transparent",
@@ -1218,15 +1356,15 @@
       pieOption(data, total, unit, pieCharts[key].getWidth(), pieCharts[key].getHeight()), true);
   }
 
-  function renderSelectPies(rows, conceptColors) {
+  function renderSelectPies(rows, conceptColors, industryColors) {
     rows = rows || [];
-    pieLast = { rows: rows, colors: conceptColors };
+    pieLast = { rows: rows, colors: conceptColors, indColors: industryColors };
 
     // 行业：每个行业一片；没匹配到行业的标的单列一片「未匹配行业」
     var indCount = countDesc(rows, function (r) { return r.industry ? [r.industry] : []; });
     var indMissing = rows.length - indCount.total;
     var indMax = pieMaxLabels("sel-pie-ind");
-    var indData = indCount.items.length ? pieSlices(indCount, indMissing, null, indMax) : [];
+    var indData = indCount.items.length ? pieSlices(indCount, indMissing, industryColors, indMax) : [];
     document.getElementById("sel-pie-ind-sub").textContent = indCount.items.length
       ? rows.length + " 只标的 · " + indCount.items.length + " 个行业 · 标注前 " +
         labelCount(indCount, indMax) + " 名" +
@@ -1295,7 +1433,7 @@
 
     // 行业 / 概念占比饼图：战法统计之后、汇总表之前
     if (pies) pies.hidden = false;
-    renderSelectPies(d.by_stock, d.concept_colors);
+    renderSelectPies(d.by_stock, d.concept_colors, d.industry_colors);
 
     // 表格：按"被几个方法选中"降序（后端已排好）
     var rows = (d.by_stock || []).map(function (s) {
@@ -1315,10 +1453,13 @@
           esc(label) + "</span>";
       }).join("");
       var reasons = (s.reasons || []).map(esc).join("；");
-      // 行业：二级行业名；有一级行业时悬停显示「一级 › 二级」
+      // 行业：二级行业名；有一级行业时悬停显示「一级 › 二级」。
+      // 每个行业一个固定颜色（后端 industry_colors 查表），与行业饼图的切片同色（2026-12-19 用户要求）
+      var indColors = d.industry_colors || {};
       var indTitle = s.industry_parent ? s.industry_parent + " › " + s.industry : s.industry;
       var indCell = s.industry
-        ? '<span title="' + esc(indTitle) + '">' + esc(s.industry) + "</span>"
+        ? '<span class="sel-ind-tag"' + tagStyle(s.industry, indColors) +
+          ' title="' + esc(indTitle) + '">' + esc(s.industry) + "</span>"
         : '<span class="sel-none">--</span>';
       // 概念：后端已按"成分股越少越具体"排好序，**全部展开**，不折叠（2026-12-19 用户要求）；
       // 每个概念一个固定颜色（后端 concept_colors 查表），同一概念在所有标的上同色
@@ -1326,7 +1467,7 @@
       var cpts = s.concepts || [];
       var cptCell = cpts.length
         ? '<div class="sel-cpts">' + cpts.map(function (c) {
-            return '<span class="sel-cpt"' + conceptTagStyle(c, cptColors) + ">" + esc(c) + "</span>";
+            return '<span class="sel-cpt"' + tagStyle(c, cptColors) + ">" + esc(c) + "</span>";
           }).join("") + "</div>"
         : '<span class="sel-none">--</span>';
       // 行上挂 data-*：点击行 → 打开预览侧栏
@@ -1448,7 +1589,7 @@
       // 尺寸变了要**按新尺寸重画**（只 resize 的话标签会按旧尺寸避让）
       clearTimeout(pieResizeTimer);
       pieResizeTimer = setTimeout(function () {
-        if (pieLast) renderSelectPies(pieLast.rows, pieLast.colors);
+        if (pieLast) renderSelectPies(pieLast.rows, pieLast.colors, pieLast.indColors);
       }, 150);
     });
     // 深链接：/select?date=20261202 直接看那天的选股结果
