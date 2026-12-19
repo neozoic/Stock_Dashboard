@@ -120,7 +120,7 @@
   .sel-reason { color: var(--ink-3); font-size: var(--t-11); line-height: 1.65; }
   /* 行业 / 概念板块列（2026-12-19 用户要求，数据来自后端 sector_map）：
      行业 = 通达信二级行业名，悬停看「一级 › 二级」；
-     概念 = 成分股最少的 2 个 + "+N"，悬停列全部。
+     概念 = 全部展开（不折叠），按成分股从少到多排（越少越具体），自动换行。
      概念用中性灰底，和右侧彩色的「命中方法」标签区分开 —— 颜色只留给方法。 */
   .sel-ind { color: var(--ink-2); white-space: nowrap; }
   .sel-none { color: var(--ink-4); }
@@ -130,7 +130,6 @@
     font-size: var(--t-10); white-space: nowrap;
     background: var(--surface-2); border: 1px solid var(--line-1); color: var(--ink-2);
   }
-  .sel-cpt-more { font-size: var(--t-10); color: var(--ink-4); white-space: nowrap; }
   .sel-empty {
     padding: 26px 10px; text-align: center; color: var(--ink-4);
     font-size: var(--t-12); line-height: 1.9;
@@ -206,7 +205,7 @@
     </h2>
     <p class="hint">
       各选股方法选出的标的自动汇总在这里；<b>被多个方法同时选中的靠前显示</b>（共振）。
-      行业与概念板块取自通达信本地板块数据（概念只列最具体的 2 个，悬停看全部）。
+      行业与概念板块取自通达信本地板块数据（概念全部展开，按板块成分股从少到多排，越少越具体）。
     </p>
     <div class="ov-stats" id="sel-stats"></div>
     <div id="sel-body"></div>
@@ -991,20 +990,13 @@
       var indCell = s.industry
         ? '<span title="' + esc(indTitle) + '">' + esc(s.industry) + "</span>"
         : '<span class="sel-none">--</span>';
-      // 概念：后端已按"成分股越少越具体"排好序，这里只展示前 2 个，其余折成 +N（悬停看全部）
+      // 概念：后端已按"成分股越少越具体"排好序，**全部展开**，不折叠（2026-12-19 用户要求）
       var cpts = s.concepts || [];
-      var shown = cpts.slice(0, 2);
-      var cptCell;
-      if (!cpts.length) {
-        cptCell = '<span class="sel-none">--</span>';
-      } else {
-        var cptHtml = shown.map(function (c) {
-          return '<span class="sel-cpt">' + esc(c) + "</span>";
-        }).join("");
-        var more = cpts.length - shown.length;
-        if (more > 0) cptHtml += '<span class="sel-cpt-more">+' + more + "</span>";
-        cptCell = '<div class="sel-cpts" title="' + esc(cpts.join("、")) + '">' + cptHtml + "</div>";
-      }
+      var cptCell = cpts.length
+        ? '<div class="sel-cpts">' + cpts.map(function (c) {
+            return '<span class="sel-cpt">' + esc(c) + "</span>";
+          }).join("") + "</div>"
+        : '<span class="sel-none">--</span>';
       // 行上挂 data-*：点击行 → 打开预览侧栏
       return '<tr class="' + (hot ? "is-hot" : "") + '"' +
         ' data-code="' + esc(s.code) + '"' +
@@ -1022,7 +1014,7 @@
 
     body.innerHTML = '<table class="sel-table"><thead><tr>' +
       "<th style=\"width:110px\">代码</th><th style=\"width:110px\">名称</th>" +
-      "<th style=\"width:90px\">行业</th><th style=\"width:170px\">概念板块</th>" +
+      "<th style=\"width:90px\">行业</th><th style=\"width:300px\">概念板块</th>" +
       "<th style=\"width:200px\">命中方法</th><th>理由</th>" +
       "</tr></thead><tbody>" + rows + "</tbody></table>";
   }
