@@ -21,15 +21,14 @@ function constNum(name) {
 
 // 页面里的 SD.series（drawer.js 导出）—— 这里只桩掉饼图用到的那一项
 const SD = { series: { SERIES: ["#c1", "#c2", "#c3", "#c4", "#c5"], SERIES_OTHER: "#other" } };
-// 三个阈值也取页面里的真实值
+// 两个阈值也取页面里的真实值
 const topN = constNum("PIE_TOP_N");
-const minShare = constNum("PIE_MIN_SHARE");
-const maxNamed = constNum("PIE_MAX_NAMED");
-const { countDesc, namedCount, pieSlices, restItems } = new Function(
-  "SD", "PIE_TOP_N", "PIE_MIN_SHARE", "PIE_MAX_NAMED",
-  grab("countDesc") + "\n" + grab("namedCount") + "\n" + grab("pieSlices") + "\n" + grab("restItems") +
-  "\nreturn { countDesc: countDesc, namedCount: namedCount, pieSlices: pieSlices, restItems: restItems };"
-)(SD, topN, minShare, maxNamed);
+const maxLabels = constNum("PIE_MAX_LABELS");
+const { countDesc, labelCount, pieSlices, restItems } = new Function(
+  "SD", "PIE_TOP_N", "PIE_MAX_LABELS",
+  grab("countDesc") + "\n" + grab("labelCount") + "\n" + grab("pieSlices") + "\n" + grab("restItems") +
+  "\nreturn { countDesc: countDesc, labelCount: labelCount, pieSlices: pieSlices, restItems: restItems };"
+)(SD, topN, maxLabels);
 
 let failed = 0;
 function ok(cond, msg) {
@@ -63,67 +62,57 @@ eq(cpt.items, [{ name: "x", value: 2 }, { name: "y", value: 2 }, { name: "z", va
    "概念计数：同数按名称");
 eq(cpt.total, 6, "概念计数总数 = 标签总数");
 
-// 3) 切片：前 5 名各一个分类色；第 6 名起占比 ≥ 1.5% 的也单独成片（色板用完 → 中性灰），最多 12 片
+// 3) 每个类别单独一片，**没有「其他」**；前 maxLabels 片带标签；前 5 名各一个分类色，其余中性灰
 const vals = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];   // 20 个类别，合计 60
-const many = { items: vals.map((v, i) => ({ name: "N" + (i + 1), value: v })), total: 60 };
+const many = { items: vals.map((v, i) => ({ name: "N" + (i + 1), value: v })),
+               total: vals.reduce((a, b) => a + b, 0) };
 const s1 = pieSlices(many, 0);
-eq(namedCount(many), 12, "第 6 名起占比 ≥ 1.5% 的单独成片，最多 12 片");
-eq(s1.map((d) => d.name),
-   ["N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "N12", "其他"],
-   "切片顺序：单独成片的在前，其他在最后");
-eq(s1.map((d) => d.value), [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 1, 1, 8], "其他 = 剩下 8 个之和");
-eq(s1.map((d) => d.itemStyle.color), ["#c1", "#c2", "#c3", "#c4", "#c5"].concat(Array(8).fill("#other")),
+eq(s1.length, 20, "每个类别一片");
+ok(!s1.some((d) => d.name === "其他"), "不出现「其他」");
+eq(s1.map((d) => d.value), vals, "顺序与计数一致（降序）");
+eq(s1.map((d) => d.labeled), Array(12).fill(true).concat(Array(8).fill(false)), "前 12 片带标签");
+eq(s1.map((d) => d.itemStyle.color), ["#c1", "#c2", "#c3", "#c4", "#c5"].concat(Array(15).fill("#other")),
    "颜色：5 色相按序，第 6 名起中性灰");
-eq(s1[12].restCount, 8, "其他里折了几个类别");
+eq(s1.reduce((s, d) => s + d.value, 0), many.total, "合计 = 总数");
 
-// 4) 第 6 名起占比不到 1.5% 的不单独成片（再小就看不清扇形了）
-const flat = {
-  items: [5, 5, 5, 5, 5].concat(Array(175).fill(1)).map((v, i) => ({ name: "F" + (i + 1), value: v })),
-  total: 200
-};
-const s2 = pieSlices(flat, 0);
-eq(s2.map((d) => d.name), ["F1", "F2", "F3", "F4", "F5", "其他"], "占比 < 1.5% 的留在其他");
-eq(s2[5].value, 175, "其他 = 剩下 175 个之和");
-eq(s2[5].restCount, 175, "其他里折了几个类别");
-
-// 5) 不超过 5 个类别：没有「其他」
+// 4) 类别少时全部带标签
 const s3 = pieSlices({ items: [{ name: "A", value: 3 }, { name: "B", value: 1 }], total: 4 }, 0);
-eq(s3.map((d) => d.name), ["A", "B"], "类别 ≤ 5 时不加其他");
+eq(s3.map((d) => d.name), ["A", "B"], "类别少时没有多余切片");
+ok(s3.every((d) => d.labeled), "类别少时全部带标签");
 
-// 6) 未匹配行业的标的折进「其他」
+// 5) 未匹配行业的标的单列一片
 const s4 = pieSlices({ items: [{ name: "A", value: 3 }], total: 3 }, 2);
-eq(s4.map((d) => [d.name, d.value]), [["A", 3], ["其他", 2]], "未匹配的只数计入其他");
+eq(s4.map((d) => [d.name, d.value, d.labeled]), [["A", 3, true], ["未匹配行业", 2, false]],
+   "未匹配行业单独成片");
 
-// 7) 「其他」明细：与灰色切片的只数对得上，顺序与切片一致
+// 6) 明细 = 没标标签的那些；与切片对得上
 const r1 = restItems(many, "", 0);
-eq(r1, many.items.slice(12), "其他明细 = 没单独成片的那些（第 13 名起）");
-eq(r1.reduce((s, it) => s + it.value, 0), s1[12].value, "其他明细合计 = 灰色切片");
+eq(r1, many.items.slice(12), "明细 = 没标标签的那些（第 13 名起）");
 const r2 = restItems({ items: [{ name: "A", value: 3 }], total: 3 }, "未匹配行业", 2);
 eq(r2, [{ name: "未匹配行业", value: 2 }], "未匹配行业在明细里单列一项");
-eq(r2.reduce((s, it) => s + it.value, 0), s4[1].value, "未匹配合计 = 灰色切片");
 eq(restItems({ items: "ABCDE".split("").map((n, i) => ({ name: n, value: 5 - i })), total: 15 }, "", 0), [],
-   "类别 ≤ 5 时没有其他明细");
+   "全部带标签时没有明细");
 
-// 8) 概念饼图：切片用概念自己的固定色（与汇总表标签同色）；查不到 / 格式不对才退回分类色板
+// 7) 概念饼图：切片用概念自己的固定色（与汇总表标签同色）；查不到 / 格式不对才退回分类色板
 const s5 = pieSlices(
   { items: [{ name: "A", value: 3 }, { name: "B", value: 2 }, { name: "C", value: 1 }], total: 6 }, 0,
   { A: "#aabbcc", B: "red", C: "#12345" });
 eq(s5.map((d) => d.itemStyle.color), ["#aabbcc", "#c2", "#c3"],
    "概念色：命中用概念色，非法值退回分类色");
-// 第 6 名起展开的切片同样用概念色；没有概念色的落到中性灰
+// 第 6 名起同样用概念色；没有概念色的落到中性灰
 const s6 = pieSlices(
   { items: [5, 4, 3, 2, 1.5, 1, 1].map((v, i) => ({ name: "M" + (i + 1), value: v })), total: 17.5 }, 0,
   { M6: "#00ff00" });
 eq(s6.map((d) => d.itemStyle.color), ["#c1", "#c2", "#c3", "#c4", "#c5", "#00ff00", "#other"],
-   "展开的切片：有概念色用概念色，没有就用中性灰");
+   "第 6 名起：有概念色用概念色，没有就用中性灰");
 
-// 9) 面板窄时上限收窄：maxNamed 传几就最多画几片，明细跟着收窄
-eq(namedCount(many, 8), 8, "maxNamed 收窄单独成片的数量");
+// 8) 面板窄时标签数收窄：maxLabels 传几就最多标几片（切片数不变）
+eq(labelCount(many, 8), 8, "maxLabels 收窄标签数");
 const s7 = pieSlices(many, 0, null, 8);
-eq(s7.length, 9, "8 片 + 其他");
-eq(s7[8].value, 13, "其他 = 剩下 12 个之和（2 + 11 个 1）");
-eq(restItems(many, "", 0, 8).length, 12, "明细跟着收窄");
-eq(namedCount(many, 2), topN, "上限再窄也至少画前 5 名");
+eq(s7.length, 20, "切片数不变（仍然每类一片）");
+eq(s7.filter((d) => d.labeled).length, 8, "只标前 8 片");
+eq(restItems(many, "", 0, 8).length, 12, "明细跟着变宽");
+eq(labelCount(many, 2), topN, "再窄也至少标前 5 名");
 
 if (failed) {
   console.error(failed + " 个用例失败");

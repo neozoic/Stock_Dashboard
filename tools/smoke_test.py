@@ -1242,7 +1242,7 @@ def main() -> int:
                 check("select.html 饼图用分类色板（5 色相 + 中性灰「其他」），不造新色",
                       "SD.series.SERIES" in sel_src and "SD.series.SERIES_OTHER" in sel_src
                       and "PIE_TOP_N = 5" in sel_src, "")
-                check("select.html 把「其他」展开成明细（每项名称 + 只数）",
+                check("select.html 列出没标标签的小切片明细（每项名称 + 只数）",
                       'id="sel-pie-ind-rest"' in sel_src and 'id="sel-pie-cpt-rest"' in sel_src
                       and "renderPieRest" in sel_src and "restItems" in sel_src, "")
                 check("select.html 两张饼图左右并排（窄屏才上下排）",
@@ -1251,9 +1251,10 @@ def main() -> int:
                 check("select.html 概念饼图切片用 concept_colors（与表格标签同色）",
                       "pieSlices(cptCount, 0, conceptColors" in sel_src
                       and "renderSelectPies(d.by_stock, d.concept_colors)" in sel_src, "")
-                check("select.html 饼图把占比 ≥1.5% 的类别单独成片（最多 12 片，窄屏自动收窄）",
-                      "PIE_MIN_SHARE = 0.015" in sel_src and "PIE_MAX_NAMED = 12" in sel_src
-                      and "namedCount" in sel_src and "pieMaxNamed" in sel_src, "")
+                check("select.html 饼图每个类别单独成片（不用「其他」），前 12 片带标签",
+                      "PIE_MAX_LABELS = 12" in sel_src and "labelCount" in sel_src
+                      and "pieMaxLabels" in sel_src and "labeled: i < n" in sel_src
+                      and 'name: "其他"' not in sel_src, "")
                 # 计数 / 切片逻辑：从 select.html 抽出函数原文用 node 跑
                 _r_pie = subprocess.run(
                     ["node", os.path.join(PROJECT_DIR, "tools", "test_select_pies.js")],

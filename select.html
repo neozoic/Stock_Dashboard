@@ -162,8 +162,8 @@
     height: 360px; display: flex; align-items: center; justify-content: center;
     color: var(--ink-4); font-size: var(--t-12);
   }
-  /* 「其他」明细（2026-12-19 用户要求：灰色切片太笼统，要看到具体是哪些）：
-     把折进灰色的类别逐个列出来（名称 + 只数），按只数降序，自动换行 */
+  /* 小切片明细（2026-12-19 用户要求：不要「其他」，要看详细的内容）：
+     饼图里每个类别都是单独一片，标不下标签的小切片在这里逐个列出（名称 + 只数），按只数降序，自动换行 */
   .sel-pie-rest { margin-top: 4px; padding: 8px 0 8px; border-top: 1px solid var(--line-1); }
   .sel-pie-rest[hidden] { display: none; }
   .sel-pie-rest-h { font-size: var(--t-10); color: var(--ink-3); margin-bottom: 7px; }
@@ -1010,38 +1010,37 @@
   //   概念 —— 一只标的会同时属于多个概念，按「标签出现次数」计，
   //           各概念次数之和 = 标签总数（所以会大于标的数，不是严格互斥的占比）。
   //
-  // 切片（2026-12-19 用户要求：饼图里的「其他」也要展开）：
-  //   前 5 名必画；第 6 名起，占比 ≥ 1.5%（约 5°，再小就看不清扇形了）的也单独成片，最多 12 片；
-  //   其余仍折进中性灰「其他」（SERIES_OTHER）。完整名单在饼图下方的「其他」明细里。
-  //   颜色只说"这是哪一块"，身份靠每个切片旁边的文字标签（文字用墨色，不染分类色）。
+  // 切片（2026-12-19 用户要求：不要「其他」，要看详细的内容）：
+  //   **每个类别都是单独一片**，不折进「其他」。前 N 名带文字标签（N 随面板宽度收窄，最多 12），
+  //   其余小切片不标标签（标不下），名字和只数在饼图下方的明细里，悬停也能看到。
+  //   颜色只说"这是哪一块"，身份靠文字（标签 / 明细 / 悬停提示）。
   //   行业饼图 —— 前 5 名各占一个分类色（SD.series.SERIES，**数组顺序就是 CVD 安全机制**，
   //       一字不改），第 6 名起统一用中性灰；5 个色相相邻对已用 dataviz 校验器验过：全部 PASS。
   //   概念饼图 —— 用**概念自己的固定色**（concept_colors），与汇总表里的概念标签同色。
-  //       ⚠️ 概念色有 269 个、必然有"撞脸"的，所以相邻切片**可能**肉眼看像同色；文字标签和 2px 缝隙才是准的。
+  //       ⚠️ 概念色有 269 个、必然有"撞脸"的，所以相邻切片**可能**肉眼看像同色；文字才是准的。
+  //   ⚠️ 概念有 200 多个，最小的切片不到 0.1%（不到 1px 宽），饼图里只能看出一片"细碎的色带"，
+  //       逐个是谁要看下方明细 —— 饼图表达"有多分散"，明细表达"具体是哪些"。
   var PIE_TOP_N = 5;          // 分类色只有 5 个色相：前 5 名各一个
-  var PIE_MIN_SHARE = 0.015;  // 第 6 名起单独成片的最低占比
-  var PIE_MAX_NAMED = 12;     // 单独成片的上限（再多标签排不下）
+  var PIE_MAX_LABELS = 12;    // 带文字标签的切片上限（再多标签排不下）
   var pieCharts = { ind: null, cpt: null };
   var pieLast = null;          // 上次画饼图用的数据（窗口尺寸变了要按新尺寸重画）
   var pieResizeTimer = null;
 
-  // 饼图单独画几片（maxNamed = 当前面板宽度下排得下的上限，见 pieMaxNamed）
-  function namedCount(counted, maxNamed) {
-    var items = counted.items, n = Math.min(PIE_TOP_N, items.length);
-    var cap = Math.max(PIE_TOP_N, Math.min(PIE_MAX_NAMED, maxNamed || PIE_MAX_NAMED));
-    while (n < items.length && n < cap && items[n].value >= counted.total * PIE_MIN_SHARE) n++;
-    return n;
+  // 带文字标签的切片数（maxLabels = 当前面板宽度下排得下的上限，见 pieMaxLabels）
+  function labelCount(counted, maxLabels) {
+    var cap = Math.max(PIE_TOP_N, Math.min(PIE_MAX_LABELS, maxLabels || PIE_MAX_LABELS));
+    return Math.min(cap, counted.items.length);
   }
 
-  // 单独成片的上限：标签是竖着排的，一侧能排几个取决于圆的竖向高度（2r）。
+  // 标签数的上限：标签是竖着排的，一侧能排几个取决于圆的竖向高度（2r）。
   // 排不下时 ECharts 会把多出来的标签算成 NaN **直接隐藏**（实测 11 个标签挤在一侧时丢了 2 个），
-  // 所以面板越窄、圆越小，上限自动收窄。切片在 12 点钟两侧对半分（见 pieOption 的起始角），
-  // 一侧最多 ceil(n/2) 个 + 「其他」1 个 → n ≤ 2 × 每侧容量 − 2。
-  function pieMaxNamed(elId) {
+  // 所以面板越窄、圆越小，上限自动收窄。带标签的切片在 12 点钟两侧对半分（见 pieOption 的起始角），
+  // 一侧最多 ceil(n/2) 个 → n ≤ 2 × 每侧容量。
+  function pieMaxLabels(elId) {
     var el = document.getElementById(elId);
     var w = (el && el.clientWidth) || 706, h = (el && el.clientHeight) || 360;
     var perSide = Math.floor(Math.min(h * 0.3, w * 0.2) * 2 / 28);   // 一侧能排几个两行标签
-    return Math.max(PIE_TOP_N, Math.min(PIE_MAX_NAMED, perSide * 2 - 2));
+    return Math.max(PIE_TOP_N, Math.min(PIE_MAX_LABELS, perSide * 2));
   }
 
   // 画布（ECharts）读不到 CSS 变量，这里先取出来再传进去
@@ -1065,51 +1064,48 @@
     return { items: items, total: total };
   }
 
-  // 单独成片的各占一个颜色 + 其余折进「其他」（extra = 不属于任何一类的只数，如未匹配到行业）。
+  // 每个类别一片（不再折进「其他」）；前 maxLabels 片带文字标签。
   // colors 传入时（概念饼图）用概念自己的固定色 —— 与汇总表里的概念标签同色；
   // 查不到 / 格式不对就退回分类色板（色板用完就落到中性灰）。
-  function pieSlices(counted, extra, colors, maxNamed) {
-    var n = namedCount(counted, maxNamed);
-    var top = counted.items.slice(0, n);
-    var rest = counted.items.slice(n);
-    var data = top.map(function (it, i) {
+  // extra = 不属于任何一类的只数（如未匹配到行业），单列一片。
+  function pieSlices(counted, extra, colors, maxLabels) {
+    var n = labelCount(counted, maxLabels);
+    var data = counted.items.map(function (it, i) {
       var c = colors && colors[it.name];
       return {
-        name: it.name, value: it.value,
+        name: it.name, value: it.value, labeled: i < n,
         itemStyle: {
           color: /^#[0-9a-f]{6}$/i.test(c || "") ? c
                : (SD.series.SERIES[i] || SD.series.SERIES_OTHER)
         }
       };
     });
-    var restSum = extra || 0;
-    rest.forEach(function (it) { restSum += it.value; });
-    if (restSum > 0) {
+    if (extra > 0) {
       data.push({
-        name: "其他", value: restSum, restCount: rest.length,
+        name: "未匹配行业", value: extra, labeled: false,
         itemStyle: { color: SD.series.SERIES_OTHER }
       });
     }
     return data;
   }
 
-  // 「其他」明细的条目：折进灰色切片的那些类别（按只数降序）；没匹配到行业的单列一项
-  function restItems(counted, extraName, extra, maxNamed) {
-    var items = counted.items.slice(namedCount(counted, maxNamed)).map(function (it) {
+  // 明细的条目：饼图里**没标标签**的那些小切片（按只数降序）；没匹配到行业的单列一项
+  function restItems(counted, extraName, extra, maxLabels) {
+    var items = counted.items.slice(labelCount(counted, maxLabels)).map(function (it) {
       return { name: it.name, value: it.value };
     });
     if (extra > 0) items.push({ name: extraName, value: extra });
     return items;
   }
 
-  // 把「其他」逐项列出来（名称 + 只数）—— 灰色切片只说"还有多少"，这里说"具体是哪些"
+  // 把没标标签的小切片逐个列出来（名称 + 只数）—— 饼图里看得出"有多碎"，这里说"具体是哪些"
   function renderPieRest(elId, items, unit, label) {
     var el = document.getElementById(elId);
     if (!el) return;
     if (!items.length) { el.hidden = true; el.innerHTML = ""; return; }
     var sum = items.reduce(function (s, it) { return s + it.value; }, 0);
     el.hidden = false;
-    el.innerHTML = '<div class="sel-pie-rest-h">「其他」明细 · ' + items.length + " 个" + label +
+    el.innerHTML = '<div class="sel-pie-rest-h">未标注的小切片 · ' + items.length + " 个" + label +
       " · 共 " + sum + " " + unit + "</div>" +
       '<div class="sel-pie-chips">' + items.map(function (it) {
         return '<span class="sel-pie-chip">' + esc(it.name) + "<b>" + it.value + "</b></span>";
@@ -1127,12 +1123,12 @@
     // 半径取"高度的 30%"与"宽度的 20%"里小的那个：面板变窄时圆跟着缩，标签才不会出画布。
     var cx = w * 0.5, cy = h * 0.52, radius = Math.min(h * 0.3, w * 0.2);
     var radiusPct = (radius / (Math.min(w, h) / 2) * 100).toFixed(2) + "%";
-    // 起始角：让单独成片的切片在 12 点钟两侧**按个数对半分**。
+    // 起始角：让**带标签**的切片在 12 点钟两侧按个数对半分。
     // 小切片全挤在一侧时标签排不下，ECharts 会把多出来的标签算成 NaN 直接隐藏（实测丢过 2 个）。
     // ECharts 的 startAngle：90 = 12 点钟，数值增大 = 起点逆时针走。
-    var named = 0, sum = 0;
-    data.forEach(function (d) { sum += d.value; if (d.name !== "其他") named++; });
-    var half = Math.ceil(named / 2), acc = 0;
+    var labeled = 0, sum = 0;
+    data.forEach(function (d) { sum += d.value; if (d.labeled) labeled++; });
+    var half = Math.ceil(labeled / 2), acc = 0;
     for (var i = 0; i < data.length && i < half; i++) acc += data[i].value;
     var startAngle = sum > 0 ? 90 + acc / sum * 360 : 90;
     return {
@@ -1154,10 +1150,6 @@
                      esc(p.name) + "</div>" +
                      '<div style="font-weight:600">' + d.value + " " + unit + " · " +
                      pct(d.value) + "</div>";
-          if (d.restCount) {
-            html += '<div style="font-size:11px;color:' + ink3 + ';margin-top:3px">含其余 ' +
-                    d.restCount + " 个</div>";
-          }
           return html;
         }
       },
@@ -1198,7 +1190,15 @@
           return r.x + r.width > maxX ? { x: maxX } : {};
         },
         emphasis: { scale: true, scaleSize: 4 },
-        data: data
+        // 每个类别一片；太窄的切片画不下 2px 缝（会被缝整个盖掉）：
+        // 外缘弧长 ≥ 6px 用 2px 缝，≥ 3px 用 1px，再窄就不画缝
+        data: data.map(function (d) {
+          var arc = total > 0 ? d.value / total * 2 * Math.PI * radius : 0;
+          d.itemStyle.borderWidth = arc >= 6 ? 2 : (arc >= 3 ? 1 : 0);
+          d.label = { show: !!d.labeled };
+          d.labelLine = { show: !!d.labeled };
+          return d;
+        })
       }]
     };
   }
@@ -1222,16 +1222,14 @@
     rows = rows || [];
     pieLast = { rows: rows, colors: conceptColors };
 
-    // 行业：没匹配到行业的标的折进「其他」
+    // 行业：每个行业一片；没匹配到行业的标的单列一片「未匹配行业」
     var indCount = countDesc(rows, function (r) { return r.industry ? [r.industry] : []; });
     var indMissing = rows.length - indCount.total;
-    var indMax = pieMaxNamed("sel-pie-ind");
+    var indMax = pieMaxLabels("sel-pie-ind");
     var indData = indCount.items.length ? pieSlices(indCount, indMissing, null, indMax) : [];
-    var indNamed = namedCount(indCount, indMax);
-    var indTop = indCount.items.slice(0, indNamed).reduce(function (s, it) { return s + it.value; }, 0);
     document.getElementById("sel-pie-ind-sub").textContent = indCount.items.length
-      ? rows.length + " 只标的 · " + indCount.items.length + " 个行业 · 前 " +
-        indNamed + " 名占 " + (indTop * 100 / rows.length).toFixed(0) + "%" +
+      ? rows.length + " 只标的 · " + indCount.items.length + " 个行业 · 标注前 " +
+        labelCount(indCount, indMax) + " 名" +
         (indMissing ? "（" + indMissing + " 只未匹配行业）" : "")
       : "暂无行业数据";
     drawPie("ind", "sel-pie-ind", indData, rows.length, "只", "暂无行业数据");
@@ -1239,16 +1237,13 @@
                   indCount.items.length ? restItems(indCount, "未匹配行业", indMissing, indMax) : [],
                   "只", "行业");
 
-    // 概念：按标签出现次数计；切片用概念自己的固定色（与汇总表标签同色）
+    // 概念：按标签出现次数计，每个概念一片；切片用概念自己的固定色（与汇总表标签同色）
     var cptCount = countDesc(rows, function (r) { return r.concepts || []; });
-    var cptMax = pieMaxNamed("sel-pie-cpt");
+    var cptMax = pieMaxLabels("sel-pie-cpt");
     var cptData = cptCount.items.length ? pieSlices(cptCount, 0, conceptColors, cptMax) : [];
-    var cptNamed = namedCount(cptCount, cptMax);
-    var cptTop = cptCount.items.slice(0, cptNamed).reduce(function (s, it) { return s + it.value; }, 0);
     document.getElementById("sel-pie-cpt-sub").textContent = cptCount.items.length
-      ? cptCount.total + " 个标签 · " + cptCount.items.length + " 个概念 · 前 " +
-        cptNamed + " 名占 " + (cptTop * 100 / cptCount.total).toFixed(0) +
-        "%（一只标的会同时计入多个概念）"
+      ? cptCount.total + " 个标签 · " + cptCount.items.length + " 个概念 · 标注前 " +
+        labelCount(cptCount, cptMax) + " 名（一只标的会同时计入多个概念）"
       : "暂无概念数据";
     drawPie("cpt", "sel-pie-cpt", cptData, cptCount.total, "只", "暂无概念数据");
     renderPieRest("sel-pie-cpt-rest",
