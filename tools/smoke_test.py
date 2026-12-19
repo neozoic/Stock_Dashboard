@@ -1187,8 +1187,52 @@ def main() -> int:
                       f"date={d8.get('date')} 标的={d8.get('stock_count')}")
             else:
                 check("按 date 取当天结果（无归档日期，跳过）", True, "暂无归档")
+
+            # ---- 行业 / 概念板块列（2026-12-19 用户要求）----
+            bs7 = d7.get("by_stock") or []
+            check("选股汇总每行都带 industry / industry_parent / concepts",
+                  all(isinstance(s.get("industry"), str)
+                      and isinstance(s.get("industry_parent"), str)
+                      and isinstance(s.get("concepts"), list) for s in bs7),
+                  f"标的={len(bs7)}")
+            sec7 = d7.get("sectors") or {}
+            check("行业/概念映射可用（通达信本地板块数据）",
+                  bool(sec7.get("available")),
+                  f"行业节点={sec7.get('industry_nodes')} 概念={sec7.get('concept_count')} "
+                  f"更新={sec7.get('updated')} {sec7.get('error') or ''}")
+            if sec7.get("available") and bs7:
+                cov7 = sum(1 for s in bs7 if s.get("industry"))
+                check("汇总标的的行业覆盖 ≥ 90%",
+                      cov7 >= len(bs7) * 0.9, f"{cov7}/{len(bs7)}")
+            # 前端要有这两列（只查源码字符串 —— 渲染结果由 Playwright/人工看）
+            try:
+                sel_src = open(os.path.join(PROJECT_DIR, "select.html"),
+                               encoding="utf-8").read()
+                check("select.html 有「行业」「概念板块」两列表头与渲染",
+                      ">行业</th>" in sel_src and ">概念板块</th>" in sel_src
+                      and "sel-cpt" in sel_src and "s.concepts" in sel_src, "")
+            except Exception as e:
+                check("select.html 有「行业」「概念板块」两列表头与渲染", False, str(e)[:120])
         except Exception as e:
             check("/api/select/summary 可解析", False, str(e)[:120])
+
+    # sector_map 本身：纯文件模块（不碰 TQ、不起线程），可以直接 import 做离线自检。
+    # 放在 if st7 == 200 之外 —— 接口挂了也要能单独验证映射模块。
+    try:
+        if PROJECT_DIR not in sys.path:
+            sys.path.insert(0, PROJECT_DIR)
+        import sector_map
+        _stm = sector_map.stats()
+        _r1 = sector_map.lookup("600519.SH")
+        _r2 = sector_map.lookup("999999.SH")
+        check("sector_map.lookup：已知标的返回行业与概念",
+              _stm.get("available") and bool(_r1["industry"]) and isinstance(_r1["concepts"], list),
+              f"600519.SH → {_r1['industry']} / {len(_r1['concepts'])} 个概念")
+        check("sector_map.lookup：未知代码返回空结构（不抛异常）",
+              _r2 == {"industry": "", "industry_parent": "", "concepts": []},
+              f"999999.SH → {_r2}")
+    except Exception as e:
+        check("sector_map 离线自检", False, str(e)[:120])
 
     # ---------- 13. 开盘指示器时段逻辑 ----------
     print("\n[13] 开盘指示器（美股 23/5 时段）")

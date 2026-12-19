@@ -3895,6 +3895,11 @@ class Handler(BaseHTTPRequestHandler):
                     "name": s.get("name") or "",
                     "methods": [],
                     "reasons": [],
+                    # 行业 / 概念板块（2026-12-19 用户要求）：下面统一用 sector_map 补，
+                    # 这里先占位，保证字段形状稳定 —— 映射不可用时也是空值而不是缺键。
+                    "industry": "",
+                    "industry_parent": "",
+                    "concepts": [],
                 })
                 if not hit["name"] and s.get("name"):
                     hit["name"] = s["name"]
@@ -3911,12 +3916,28 @@ class Handler(BaseHTTPRequestHandler):
         merged = sorted(by_stock.values(),
                         key=lambda x: (-len(x["methods"]), x["code"]))
 
+        # 行业 / 概念板块：读通达信本地缓存（sector_map，纯文件、不占 TQ 槽位）。
+        # 查不到只留空，绝不让汇总页因此打不开；归档的历史日期也用**当前**的板块归属。
+        sector_info = {"available": False}
+        try:
+            import sector_map
+            for item in merged:
+                sec = sector_map.lookup(item["code"])
+                item["industry"] = sec["industry"]
+                item["industry_parent"] = sec["industry_parent"]
+                item["concepts"] = sec["concepts"]
+            sector_info = sector_map.stats()
+        except Exception as e:
+            logger.warning("加载行业/概念映射失败: %s", e)
+
         self._send_json_response(200, {
             "ok": True,
             "method_count": len(methods),
             "stock_count": len(merged),
             "methods": methods,
             "by_stock": merged,
+            # 行业 / 概念映射的可用性与覆盖情况（前端不用，排查与冒烟测试看）
+            "sectors": sector_info,
             "source_dir": sel_dir,
             # 当前查看的日期（空 = 最新）
             "date": want_date,

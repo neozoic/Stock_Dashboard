@@ -162,6 +162,13 @@ python stock_dashboard.py
 （选股任务每次跑完会把当天结果归档到 `logs/selection/archive/<YYYYMMDD>/`，
 默认保留 60 天）。也可以直接访问 `/select?date=20261202`。
 
+**行业 / 概念板块两列**（2026-12-19）：汇总表在「名称」后面多了「行业」和「概念板块」。
+数据来自 `sector_map.py` —— 只读通达信本地缓存 `T0002/hq_cache/`（`tdxhy.cfg` 个股→行业 T 码、
+`tdxzs.cfg` 行业树、`infoharbor_block.dat` 的 `#GN_` 概念成分），**不占 TQ 槽位、不联网**，
+按文件 mtime 自动重读。行业显示二级行业名（悬停看「一级 › 二级」）；概念按**成分股数量升序**
+（越小的板块越具体）取前 2 个，其余折成 `+N`，悬停列全部。
+历史归档日期也用**当前**的板块归属；查不到就显示 `--`，不影响汇总页。
+
 **已注册的方法**（注册表在 `tools/selection/strategies.json`）：
 
 | ID | 名称 | 引擎 | 通达信公式 | 状态 |
