@@ -136,6 +136,31 @@
     font-size: var(--t-12); line-height: 1.9;
   }
 
+  /* ============ 行业 / 概念占比饼图（2026-12-19 用户要求）============
+     位置：战法统计条（#sel-stats）之后、汇总表（#sel-body）之前。
+     面板**不铺底色** —— 切片的 2px 缝隙用的是卡片表面色（--surface-1），
+     铺了底色缝隙就会比周围深一号。 */
+  .sel-pies {
+    display: grid; grid-template-columns: 1fr 1fr; gap: var(--s-3);
+    margin: 0 0 var(--s-3) 10px;
+  }
+  .sel-pies[hidden] { display: none; }
+  @media (max-width: 980px) { .sel-pies { grid-template-columns: 1fr; } }
+  .sel-pie {
+    min-width: 0; padding: 10px 12px 4px;
+    border: 1px solid var(--line-1); border-radius: var(--r-md);
+  }
+  .sel-pie-h {
+    display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px;
+    font-size: var(--t-12); color: var(--ink-1); font-weight: 600;
+  }
+  .sel-pie-sub { font-size: var(--t-10); color: var(--ink-3); font-weight: 400; }
+  .sel-pie-chart { width: 100%; height: 300px; }
+  .sel-pie-empty {
+    height: 300px; display: flex; align-items: center; justify-content: center;
+    color: var(--ink-4); font-size: var(--t-12);
+  }
+
   /* ============ 选股方法卡片 ============ */
   .method-grid {
     display: grid; gap: var(--s-3);
@@ -210,6 +235,17 @@
       <b>同一个概念在所有标的上用同一种颜色</b>，方便一眼看出哪些标的共享同一概念。
     </p>
     <div class="ov-stats" id="sel-stats"></div>
+    <!-- 行业 / 概念占比饼图：战法统计之后、汇总表之前（2026-12-19 用户要求） -->
+    <div class="sel-pies" id="sel-pies" hidden>
+      <div class="sel-pie">
+        <div class="sel-pie-h">行业分布<span class="sel-pie-sub" id="sel-pie-ind-sub"></span></div>
+        <div class="sel-pie-chart" id="sel-pie-ind"></div>
+      </div>
+      <div class="sel-pie">
+        <div class="sel-pie-h">概念板块分布<span class="sel-pie-sub" id="sel-pie-cpt-sub"></span></div>
+        <div class="sel-pie-chart" id="sel-pie-cpt"></div>
+      </div>
+    </div>
     <div id="sel-body"></div>
   </div>
 
@@ -948,14 +984,190 @@
            "border-color:rgba(" + r + "," + g + "," + b + ',.62)"';
   }
 
+  // ============ 行业 / 概念占比饼图（2026-12-19 用户要求）============
+  // 位置：战法统计条之后、汇总表之前（#sel-pies）。
+  //
+  // 口径：
+  //   行业 —— 每只标的只属于一个二级行业（与汇总表「行业」列同一口径），
+  //           各行业只数之和 = 标的总数；
+  //   概念 —— 一只标的会同时属于多个概念，按「标签出现次数」计，
+  //           各概念次数之和 = 标签总数（所以会大于标的数，不是严格互斥的占比）。
+  //
+  // 切片：前 5 名各占一个分类色（SD.series.SERIES —— **数组顺序就是 CVD 安全机制**，
+  //       一字不改），其余折进中性灰「其他」（SERIES_OTHER），不造第 6 个色相。
+  //       颜色只说"这是第几块"，身份靠每个切片旁边的文字标签（文字用墨色，不染分类色）。
+  //       5 个色相相邻对已用 dataviz 校验器验过（暗色、卡片表面 #121722）：全部 PASS。
+  var PIE_TOP_N = 5;
+  var pieCharts = { ind: null, cpt: null };
+
+  // 画布（ECharts）读不到 CSS 变量，这里先取出来再传进去
+  function cssVar(name, fallback) {
+    try {
+      var v = window.getComputedStyle(document.documentElement).getPropertyValue(name);
+      return (v || "").trim() || fallback;
+    } catch (e) { return fallback; }
+  }
+
+  // 计数 → 降序 [{name, value}]；同数按名称排，换日期时结果不会因为排序抖动
+  function countDesc(rows, namesOf) {
+    var m = {}, total = 0;
+    rows.forEach(function (r) {
+      (namesOf(r) || []).forEach(function (n) { m[n] = (m[n] || 0) + 1; total++; });
+    });
+    var items = Object.keys(m).map(function (k) { return { name: k, value: m[k] }; });
+    items.sort(function (a, b) {
+      return (b.value - a.value) || a.name.localeCompare(b.name, "zh-CN");
+    });
+    return { items: items, total: total };
+  }
+
+  // 前 N 名各一个分类色 + 其余折进「其他」（extra = 不属于任何一类的只数，如未匹配到行业）
+  function pieSlices(counted, extra) {
+    var top = counted.items.slice(0, PIE_TOP_N);
+    var rest = counted.items.slice(PIE_TOP_N);
+    var data = top.map(function (it, i) {
+      return { name: it.name, value: it.value, itemStyle: { color: SD.series.SERIES[i] } };
+    });
+    var restSum = extra || 0;
+    rest.forEach(function (it) { restSum += it.value; });
+    if (restSum > 0) {
+      data.push({
+        name: "其他", value: restSum, restCount: rest.length,
+        itemStyle: { color: SD.series.SERIES_OTHER }
+      });
+    }
+    return data;
+  }
+
+  function pieOption(data, total, unit, w, h) {
+    var surface = cssVar("--surface-1", "#121722");
+    var ink1 = cssVar("--ink-1", "#e8ecf3");
+    var ink2 = cssVar("--ink-2", "#aab4c6");
+    var ink3 = cssVar("--ink-3", "#8b94a7");
+    function pct(v) { return total > 0 ? (v * 100 / total).toFixed(1) + "%" : "--"; }
+    // 圆心 / 半径（像素）—— 必须与下面 series 的 center / radius 百分比一致，
+    // labelLayout 要用它判断标签有没有压到圆
+    var cx = w * 0.5, cy = h * 0.52, radius = Math.min(w, h) / 2 * 0.6;
+    return {
+      animation: false,
+      backgroundColor: "transparent",
+      textStyle: { color: ink1, fontSize: 12 },
+      aria: { enabled: true },
+      tooltip: {
+        trigger: "item",
+        confine: true,
+        backgroundColor: "rgba(18, 23, 34, .96)",
+        borderColor: "rgba(255,255,255,.1)",
+        textStyle: { color: ink1, fontSize: 12 },
+        extraCssText: "box-shadow:0 8px 24px rgba(0,0,0,.45);border-radius:8px;",
+        formatter: function (p) {
+          var d = p.data || {};
+          // 板块名是数据（来自通达信），进 HTML 前必须转义
+          var html = '<div style="font-size:11px;color:' + ink3 + ';margin-bottom:3px">' +
+                     esc(p.name) + "</div>" +
+                     '<div style="font-weight:600">' + d.value + " " + unit + " · " +
+                     pct(d.value) + "</div>";
+          if (d.restCount) {
+            html += '<div style="font-size:11px;color:' + ink3 + ';margin-top:3px">含其余 ' +
+                    d.restCount + " 个</div>";
+          }
+          return html;
+        }
+      },
+      series: [{
+        type: "pie",
+        radius: ["0%", "60%"],
+        center: ["50%", "52%"],
+        avoidLabelOverlap: true,
+        // 2px 表面色缝把相邻切片分开 —— 不画描边
+        itemStyle: { borderColor: surface, borderWidth: 2 },
+        label: {
+          show: true,
+          formatter: function (p) {
+            return "{n|" + p.name + "}\n{v|" + p.value + " " + unit + " · " + pct(p.value) + "}";
+          },
+          rich: {
+            n: { color: ink1, fontSize: 11, lineHeight: 16, align: "left" },
+            v: { color: ink2, fontSize: 10, lineHeight: 14, align: "left" }
+          }
+        },
+        labelLine: { length: 10, length2: 12, lineStyle: { color: "rgba(255,255,255,.2)" } },
+        // ECharts 避让标签**只沿 y 轴挪**：小切片扎堆时，标签会被挪到圆的中段，
+        // 而圆的右缘正好在最宽处 —— 实测「DeepSeek」压进灰饼约 10px。
+        // 这里把压到圆的标签沿 x 轴往外推到离圆 8px；引线由 ECharts 按新位置重算。
+        labelLayout: function (params) {
+          var r = params.labelRect;
+          if (!r) return {};
+          // 标签 y 范围内离圆心最近的一行 → 圆在这一行的半宽
+          var yc = Math.max(r.y, Math.min(cy, r.y + r.height));
+          var dy = yc - cy;
+          var half = Math.abs(dy) < radius ? Math.sqrt(radius * radius - dy * dy) : 0;
+          if (r.x + r.width / 2 >= cx) {            // 右侧标签：锚点在文字框左上角
+            var minX = cx + half + 8;
+            return r.x < minX ? { x: minX } : {};
+          }
+          var maxX = cx - half - 8;                 // 左侧标签：锚点在文字框右上角
+          return r.x + r.width > maxX ? { x: maxX } : {};
+        },
+        emphasis: { scale: true, scaleSize: 4 },
+        data: data
+      }]
+    };
+  }
+
+  function drawPie(key, elId, data, total, unit, emptyText) {
+    var el = document.getElementById(elId);
+    if (!el) return;
+    if (!data.length) {
+      // 没数据：拆掉图表实例（否则下次 init 会报"已有实例"），显示占位
+      if (pieCharts[key]) { pieCharts[key].dispose(); pieCharts[key] = null; }
+      el.innerHTML = '<div class="sel-pie-empty">' + esc(emptyText) + "</div>";
+      return;
+    }
+    if (el.firstChild && el.firstChild.className === "sel-pie-empty") el.innerHTML = "";
+    if (!pieCharts[key]) pieCharts[key] = echarts.init(el);
+    pieCharts[key].setOption(
+      pieOption(data, total, unit, pieCharts[key].getWidth(), pieCharts[key].getHeight()), true);
+  }
+
+  function renderSelectPies(rows) {
+    rows = rows || [];
+
+    // 行业：没匹配到行业的标的折进「其他」
+    var indCount = countDesc(rows, function (r) { return r.industry ? [r.industry] : []; });
+    var indMissing = rows.length - indCount.total;
+    var indData = indCount.items.length ? pieSlices(indCount, indMissing) : [];
+    var indTop = indData.slice(0, PIE_TOP_N).reduce(function (s, d) { return s + d.value; }, 0);
+    document.getElementById("sel-pie-ind-sub").textContent = indCount.items.length
+      ? rows.length + " 只标的 · " + indCount.items.length + " 个行业 · 前 " +
+        Math.min(PIE_TOP_N, indCount.items.length) + " 名占 " +
+        (indTop * 100 / rows.length).toFixed(0) + "%" +
+        (indMissing ? "（" + indMissing + " 只未匹配行业）" : "")
+      : "暂无行业数据";
+    drawPie("ind", "sel-pie-ind", indData, rows.length, "只", "暂无行业数据");
+
+    // 概念：按标签出现次数计
+    var cptCount = countDesc(rows, function (r) { return r.concepts || []; });
+    var cptData = cptCount.items.length ? pieSlices(cptCount, 0) : [];
+    var cptTop = cptData.slice(0, PIE_TOP_N).reduce(function (s, d) { return s + d.value; }, 0);
+    document.getElementById("sel-pie-cpt-sub").textContent = cptCount.items.length
+      ? cptCount.total + " 个标签 · " + cptCount.items.length + " 个概念 · 前 " +
+        Math.min(PIE_TOP_N, cptCount.items.length) + " 名占 " +
+        (cptTop * 100 / cptCount.total).toFixed(0) + "%（一只标的会同时计入多个概念）"
+      : "暂无概念数据";
+    drawPie("cpt", "sel-pie-cpt", cptData, cptCount.total, "只", "暂无概念数据");
+  }
+
   function renderSelectSummary(d) {
     var meta = document.getElementById("sel-meta");
     var stats = document.getElementById("sel-stats");
+    var pies = document.getElementById("sel-pies");
     var body = document.getElementById("sel-body");
     renderDateOptions(d);
     if (!d || !d.ok) {
       meta.textContent = "加载失败";
       body.innerHTML = '<div class="sel-empty">选股汇总加载失败</div>';
+      if (pies) pies.hidden = true;
       renderMethodCards(null);
       return;
     }
@@ -967,6 +1179,7 @@
     if (!d.stock_count) {
       meta.textContent = (d.date ? d.date + " · " : "") + "暂无结果";
       stats.innerHTML = "";
+      if (pies) pies.hidden = true;
       body.innerHTML = '<div class="sel-empty">' +
         "暂无选股结果<br>各选股方法运行后会自动汇总到这里" +
         (d.method_count ? "" : "（当前还没有任何方法输出）") +
@@ -986,6 +1199,10 @@
                  '</span><span class="v mute">' + m.count + " 只</span></div>");
     });
     stats.innerHTML = items.join("");
+
+    // 行业 / 概念占比饼图：战法统计之后、汇总表之前
+    if (pies) pies.hidden = false;
+    renderSelectPies(d.by_stock);
 
     // 表格：按"被几个方法选中"降序（后端已排好）
     var rows = (d.by_stock || []).map(function (s) {
@@ -1134,6 +1351,9 @@
     window.addEventListener("resize", function () {
       chart.resize({ silent: true });
       applyKlineZoomLimit();
+      ["ind", "cpt"].forEach(function (k) {
+        if (pieCharts[k]) pieCharts[k].resize({ silent: true });
+      });
     });
     // 深链接：/select?date=20261202 直接看那天的选股结果
     try {

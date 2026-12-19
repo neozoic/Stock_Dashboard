@@ -1226,6 +1226,30 @@ def main() -> int:
                       and "sel-cpt" in sel_src and "s.concepts" in sel_src, "")
                 check("select.html 概念标签按 concept_colors 查表上色",
                       "concept_colors" in sel_src and "conceptTagStyle" in sel_src, "")
+                # ---- 行业 / 概念占比饼图（2026-12-19 用户要求）----
+                # 位置：战法统计（#sel-stats）之后、汇总表（#sel-body）之前
+                _i_stats = sel_src.find('id="sel-stats"')
+                _i_pies = sel_src.find('id="sel-pies"')
+                _i_body = sel_src.find('id="sel-body"')
+                check("select.html 饼图容器在战法统计之后、汇总表之前",
+                      -1 not in (_i_stats, _i_pies, _i_body)
+                      and _i_stats < _i_pies < _i_body,
+                      f"位置 {_i_stats} < {_i_pies} < {_i_body}")
+                check("select.html 行业 / 概念两张饼图都渲染",
+                      'type: "pie"' in sel_src and 'id="sel-pie-ind"' in sel_src
+                      and 'id="sel-pie-cpt"' in sel_src
+                      and "renderSelectPies(d.by_stock)" in sel_src, "")
+                check("select.html 饼图用分类色板（5 色相 + 中性灰「其他」），不造新色",
+                      "SD.series.SERIES" in sel_src and "SD.series.SERIES_OTHER" in sel_src
+                      and "PIE_TOP_N = 5" in sel_src, "")
+                # 计数 / 切片逻辑：从 select.html 抽出函数原文用 node 跑
+                _r_pie = subprocess.run(
+                    ["node", os.path.join(PROJECT_DIR, "tools", "test_select_pies.js")],
+                    capture_output=True, text=True, encoding="utf-8", errors="replace",
+                    timeout=60)
+                _pie_out = (_r_pie.stdout or _r_pie.stderr).strip()
+                check("饼图计数 / 切片逻辑用例全过", _r_pie.returncode == 0,
+                      _pie_out.splitlines()[-1][:100] if _pie_out else "")
             except Exception as e:
                 check("select.html 有「行业」「概念板块」两列表头与渲染", False, str(e)[:120])
         except Exception as e:
