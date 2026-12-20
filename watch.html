@@ -214,6 +214,27 @@
     <div class="wl-dyn-chart" id="wl-dyn-chart"></div>
   </div>
 
+  <!-- 自选标的的主力资金连续曲线（2026-12-20 用户要求）：紧跟在自选动态下面；每日净额 / 累计净额：
+       两张图共用一份图例，同一只标的在两张图里同色 -->
+  <div class="sec-title">自选主力资金</div>
+  <div class="card" id="wl-flow">
+    <h2>自选标的 · 主力资金连续曲线 · 每日净额与累计净额 <span class="meta" id="wl-flow-meta">加载中…</span></h2>
+    <p class="hint">自选清单里的 A 股各一条线：<b>每日净额</b>是当日主力净流入（超大单 + 大单，东方财富口径），
+      <b>累计净额</b>从窗口第一天起逐日累加。每只一个固定颜色，两张图共用下面一份图例；
+      悬停图例时两张图里的同一条线一起高亮。港股、加密货币、场外基金没有主力资金数据，不画。</p>
+    <div class="sf-pair">
+      <div class="sf-col">
+        <div class="sf-cap">每日净额</div>
+        <div class="wl-flow-chart" id="wl-flow-daily"></div>
+      </div>
+      <div class="sf-col">
+        <div class="sf-cap">累计净额（逐日累加）</div>
+        <div class="wl-flow-chart" id="wl-flow-cum"></div>
+      </div>
+    </div>
+    <div class="sf-legend" id="wl-flow-legend"></div>
+  </div>
+
   <div class="sec-title">添加自选</div>
   <div class="card">
     <h2>查找标的 <span class="meta" id="wl-meta">输入代码或名称</span></h2>
@@ -237,26 +258,6 @@
     </h2>
     <div class="ov-stats" id="wl-stats"></div>
     <div id="wl-body"></div>
-  </div>
-
-  <!-- 自选标的的主力资金连续曲线（2026-12-20 用户要求）：每日净额 / 累计净额 -->
-  <div class="sec-title">自选主力资金</div>
-  <div class="card" id="wl-flow">
-    <h2>自选标的 · 主力资金连续曲线 · 每日净额与累计净额 <span class="meta" id="wl-flow-meta">加载中…</span></h2>
-    <p class="hint">自选清单里的 A 股各一条线：<b>每日净额</b>是当日主力净流入（超大单 + 大单，东方财富口径），
-      <b>累计净额</b>从窗口第一天起逐日累加。每只一个固定颜色，两张图共用下面一份图例；
-      悬停图例时两张图里的同一条线一起高亮。港股、加密货币、场外基金没有主力资金数据，不画。</p>
-    <div class="sf-pair">
-      <div class="sf-col">
-        <div class="sf-cap">每日净额</div>
-        <div class="wl-flow-chart" id="wl-flow-daily"></div>
-      </div>
-      <div class="sf-col">
-        <div class="sf-cap">累计净额（逐日累加）</div>
-        <div class="wl-flow-chart" id="wl-flow-cum"></div>
-      </div>
-    </div>
-    <div class="sf-legend" id="wl-flow-legend"></div>
   </div>
 </main>
 
