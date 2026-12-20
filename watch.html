@@ -220,8 +220,10 @@
   <div class="card" id="wl-flow">
     <h2>自选标的 · 主力资金连续曲线 · 每日净额与累计净额 <span class="meta" id="wl-flow-meta">加载中…</span></h2>
     <p class="hint">自选清单里的 A 股各一条线：<b>每日净额</b>是当日主力净流入（超大单 + 大单，东方财富口径），
-      <b>累计净额</b>从窗口第一天起逐日累加。每只一个固定颜色，两张图共用下面一份图例；
-      悬停图例时两张图里的同一条线一起高亮。港股、加密货币、场外基金没有主力资金数据，不画。</p>
+      <b>累计净额</b>从窗口第一天起逐日累加。配色与上面「自选动态」一致：
+      <b>红系 = 最新一天（Day0）净流入 / 绿系 = 最新一天净流出</b>，同一侧用色相 + 明度错开；
+      两张图共用下面一份图例，同一只标的在两张图里同色，悬停图例时同一条线一起高亮。
+      港股、加密货币、场外基金没有主力资金数据，不画。</p>
     <div class="sf-pair">
       <div class="sf-col">
         <div class="sf-cap">每日净额</div>
@@ -513,7 +515,7 @@
         var stocks = d.stocks || [];
         var cmap = {};
         stocks.forEach(function (b) { cmap[b.code] = b.color; });
-        // 颜色表交给侧栏：侧栏里打开同一只时用同一个颜色
+        // 颜色表交给侧栏（颜色本身由 stock_flow.js 按"参考当日分时涨跌幅"的配色算）
         window.StockFlow.setColors(cmap);
         window.StockFlow.drawPair({
           dailyId: "wl-flow-daily", cumId: "wl-flow-cum", legendId: "wl-flow-legend",

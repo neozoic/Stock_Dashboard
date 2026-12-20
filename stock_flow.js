@@ -2,14 +2,14 @@
    自选标的的主力资金连续曲线（每日净额 / 累计净额）
    ============================================================
    自选监控页底部与标的详情侧栏共用（drawer.js 注入的侧栏里也有一份）。
-   画法与资金流看板的板块曲线一致：每只一条线、固定颜色、两张图并排、
-   共用图例、悬停时离鼠标最近的那条线加粗、其余压暗。
+   画法与资金流看板的板块曲线一致：每只一条线、两张图并排、共用图例、
+   悬停时离鼠标最近的那条线加粗、其余压暗。
+   配色参考「自选动态 · 当日分时涨跌幅」：红系 = Day0 净流入，绿系 = Day0 净流出，
+   同一侧用色相 + 明度错开（见 palette / colorItems）。
    数据来自 GET /api/em/stock-daily?codes=...（东财日线资金流，按只取、带缓存）。
 
    用法：
-     StockFlow.drawPair({ dailyId, cumId, legendId?, dates, items: [{name, color, values}] });
-     StockFlow.setColors({ "600519.SH": "#xxxxxx", ... });   // 自选页算好的全表
-     StockFlow.colorOf("600519.SH");                          // 侧栏优先用它，保证两处同色
+     StockFlow.drawPair({ dailyId, cumId, legendId?, dates, items: [{name, values}] });
      StockFlow.clear(dailyId, cumId);                         // 换标的时先清掉上一只
      StockFlow.resize();                                      // 窗口尺寸变了
    ============================================================ */
@@ -20,7 +20,7 @@
   var AXIS = "rgba(255,255,255,.10)", GRID = "rgba(255,255,255,.05)";
   var TOOLTIP_BG = "rgba(18,23,34,.94)";
   var charts = {};     // 容器 id -> ECharts 实例
-  var colorMap = {};   // 代码 -> 颜色（自选页算好的全表）
+  var colorMap = {};   // 代码 -> 颜色（自选页的颜色表，侧栏优先用它）
 
   function esc(s) {
     return String(s === null || s === undefined ? "" : s)
@@ -48,7 +48,7 @@
     var n = dates.length;
     var single = items.length < 2;      // 侧栏里只有一只：线粗一点、不透明
     var series = items.map(function (b, i) {
-      var color = /^#[0-9a-f]{6}$/i.test(b.color || "") ? b.color : MUTED;
+      var color = b.color || MUTED;   // "#rrggbb" 或 palette 给的 "hsl(...)" 都直接可用
       return {
         name: b.name, type: "line", data: valuesOf(b, i), connectNulls: true,
         showSymbol: false, smooth: false, animation: false,
@@ -168,7 +168,7 @@
     if (!lg) return;
     var chs = chartIds.map(function (id) { return getChart(id); }).filter(Boolean);
     lg.innerHTML = items.map(function (b, i) {
-      var c = /^#[0-9a-f]{6}$/i.test(b.color || "") ? b.color : MUTED;
+      var c = b.color || MUTED;
       return '<span class="sf-chip" data-i="' + i + '"><i style="background:' + c +
         '"></i>' + esc(b.name) + "</span>";
     }).join("");
@@ -195,11 +195,42 @@
     }
   }
 
+  // 配色参考「自选动态 · 当日分时涨跌幅」的配色（watch_dyn.js 的 palette）：
+  // 红系 = 最新一天（Day0）净流入，绿系 = 最新一天净流出；同一侧用色相 + 明度错开。
+  // 同一只标的在每日 / 累计两张图、图例里同色（两张图共用一份配色）。
+  function palette(side, n) {
+    var out = [];
+    for (var i = 0; i < n; i++) {
+      var t = n > 1 ? i / (n - 1) : 0;
+      var h = side === "in" ? (330 + t * 90) % 360 : 125 + t * 145;
+      var l = 62 - (i % 2) * 15 - (i % 3 === 2 ? 7 : 0);
+      out.push("hsl(" + Math.round(h) + ",80%," + l + "%)");
+    }
+    return out;
+  }
+  // 这条线的"最新"值（Day0；末尾是空就往前找）
+  function lastVal(b) {
+    for (var i = b.values.length - 1; i >= 0; i--) {
+      if (b.values[i] !== null && b.values[i] !== undefined) return b.values[i];
+    }
+    return 0;
+  }
+  // 按 Day0 净额正负分两侧上色（items 已按 Day0 从大到小排，与自选动态图的口径一致）
+  function colorItems(items) {
+    var up = items.filter(function (b) { return lastVal(b) >= 0; });
+    var dn = items.filter(function (b) { return lastVal(b) < 0; });
+    var cUp = palette("in", up.length), cDn = palette("out", dn.length);
+    return items.map(function (b) {
+      return { name: b.name, values: b.values,
+               color: lastVal(b) >= 0 ? cUp[up.indexOf(b)] : cDn[dn.indexOf(b)] };
+    });
+  }
+
   // 画一对图：每日净额 + 累计净额（从窗口第一天起逐日累加），可选共用图例
-  // cfg: { dailyId, cumId, legendId?, dates, items: [{name, color, values}] }
+  // cfg: { dailyId, cumId, legendId?, dates, items: [{name, values}] }
   function drawPair(cfg) {
     var dates = cfg.dates || [];
-    var items = cfg.items || [];
+    var items = colorItems(cfg.items || []);
     var cums = items.map(function (b) {
       var acc = 0;
       return b.values.map(function (v) { acc += v || 0; return acc; });

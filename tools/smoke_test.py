@@ -1569,10 +1569,12 @@ def main() -> int:
                   'id="wl-q"' in wh and 'id="wl-body"' in wh, "")
             check("watch.html 引用 drawer.js 与 drawer.css",
                   'src="drawer.js"' in wh and 'href="drawer.css"' in wh, "")
-            check("watch.html 底部有自选主力资金连续曲线（每日 / 累计两张图 + 共用图例）",
+            check("watch.html 有自选主力资金连续曲线（在自选动态之后、每日 / 累计两张图 + 共用图例）",
                   'id="wl-flow"' in wh and 'id="wl-flow-daily"' in wh and 'id="wl-flow-cum"' in wh
                   and 'id="wl-flow-legend"' in wh and 'src="stock_flow.js"' in wh
-                  and 'href="stock_flow.css"' in wh, "")
+                  and 'href="stock_flow.css"' in wh
+                  and 0 <= wh.find('id="wl-dyn"') < wh.find('id="wl-flow"') < wh.find('id="wl-q"'),
+                  "")
             check("watch.html 含八列表头",
                   all(x in wh for x in ("标的名称", "标的代码", "盈亏", "盈亏比",
                                         "现价", "成本", "数量", "提醒")), "")
