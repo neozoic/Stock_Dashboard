@@ -30,7 +30,14 @@
 .em-sub .meta { margin-left: auto; }
 
 /* ---------- 每日净额连续曲线的图例（2026-12-19 用户要求）----------
-   全部板块逐项列出（色点 + 名称），自动换行；悬停图例高亮对应曲线 */
+   每日 / 累计两张图并排放在一起，下面共用一份图例（窄屏才上下排） */
+.em-bd-pair {
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--s-4);
+}
+@media (max-width: 980px) { .em-bd-pair { grid-template-columns: 1fr; } }
+.em-bd-col { min-width: 0; }
+.em-bd-cap { font-size: var(--t-10); color: var(--ink-3); margin: 0 0 2px; }
+/* 全部板块逐项列出（色点 + 名称），自动换行；悬停图例时两张图里的同一条线一起高亮 */
 .em-bd-legend { display: flex; flex-wrap: wrap; gap: 4px 5px; margin: 6px 0 6px; }
 .em-bd-chip {
   display: inline-flex; align-items: center; gap: 5px;

@@ -986,6 +986,9 @@ def board_daily_series(days=160):
                     vals.append(None)
             if any(v is not None for v in vals):
                 out[kind].append({"code": code, "name": name or code, "values": vals})
+        # 按 Day0（最新一天）的每日净额从大到小排 —— 图例与曲线的顺序都跟着它（2026-12-19 用户要求）；
+        # Day0 没有数据的排最后，同数按名称
+        out[kind].sort(key=lambda b: (b["values"][-1] is None, -(b["values"][-1] or 0), b["name"]))
     # 每个板块一个固定颜色（按名字分配：同名永远同色、换日期不变；行业与概念共用色值池、互不撞色值）。
     # 分配算法在 sector_map（纯函数、不读文件、不碰 TQ）；色相避开红绿两个涨跌语义色。
     import sector_map

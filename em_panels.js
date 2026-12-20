@@ -464,24 +464,18 @@
   // ---------- 板块每日净额 / 累计净额连续曲线（2026-12-19 用户要求）----------
   // 每个板块一条线，**全部画、不做突出**；**每个板块一个固定颜色**（后端按名字分配，同名永远同色；
   // 色相避开红绿两个涨跌语义色）；悬停时最近的一条线加粗、其余压暗，提示里点名它。
-  // 每类板块两张图：每日净额、累计净额（从窗口第一天起逐日累加），各自带图例。
+  // 每类板块两张图**并排放在一起**：每日净额、累计净额（从窗口第一天起逐日累加），下面共用一份图例。
   // 数据是本地归档（收盘后更新），所以按 boardmulti 的节奏轮询。
   var BD_CHART = {
     industry: { daily: "em-bd-industry", cum: "em-bd-industry-cum" },
     concept: { daily: "em-bd-concept", cum: "em-bd-concept-cum" }
   };
-  var BD_META = {
-    industry: { daily: "em-bd-industry-meta", cum: "em-bd-industry-cum-meta" },
-    concept: { daily: "em-bd-concept-meta", cum: "em-bd-concept-cum-meta" }
-  };
-  var BD_LEGEND = {
-    industry: { daily: "em-bd-industry-legend", cum: "em-bd-industry-cum-legend" },
-    concept: { daily: "em-bd-concept-legend", cum: "em-bd-concept-cum-legend" }
-  };
+  var BD_META = { industry: "em-bd-industry-meta", concept: "em-bd-concept-meta" };
+  var BD_LEGEND = { industry: "em-bd-industry-legend", concept: "em-bd-concept-legend" };
 
-  // 画一张"全部板块各一条线"的图 + 图下的图例。valuesOf(board, i) 返回这条线的数据；
-  // tipLabels = [流入榜标题, 流出榜标题]（每日图与累计图用词不同）。
-  function drawBoardLines(chartId, legendId, boards, dates, valuesOf, tipLabels) {
+  // 画一张"全部板块各一条线"的图。valuesOf(board, i) 返回这条线的数据；
+  // tipLabels = [流入榜标题, 流出榜标题]（每日图与累计图用词不同）。图例由 renderBoardLegend 单独画。
+  function drawBoardLines(chartId, boards, dates, valuesOf, tipLabels) {
     var ch = getChart(chartId);
     if (!ch) return;
     var n = dates.length;
@@ -597,32 +591,40 @@
         if (hoverIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: hoverIdx });
         hoverIdx = -1;
       });
-      // 图例：全部板块逐项列出（色点 + 名称）；悬停图例高亮对应曲线（2026-12-19 用户要求）
-      var lg = $(legendId);
-      if (lg) {
-        lg.innerHTML = boards.map(function (b, i) {
-          var c = /^#[0-9a-f]{6}$/i.test(b.color || "") ? b.color : MUTED;
-          return '<span class="em-bd-chip" data-i="' + i + '"><i style="background:' + c +
-            '"></i>' + esc(b.name) + "</span>";
-        }).join("");
-        if (!lg._bdBound) {
-          lg._bdBound = true;
-          var lgIdx = -1;
-          lg.addEventListener("mouseover", function (e) {
-            var t = e.target && e.target.closest ? e.target.closest(".em-bd-chip") : null;
-            if (!t) return;
-            var i = parseInt(t.getAttribute("data-i"), 10);
-            if (isNaN(i) || i === lgIdx) return;
-            if (lgIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: lgIdx });
-            lgIdx = i;
-            ch.dispatchAction({ type: "highlight", seriesIndex: i });
-          });
-          lg.addEventListener("mouseleave", function () {
-            if (lgIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: lgIdx });
-            lgIdx = -1;
-          });
+  }
+
+  // 图例：全部板块逐项列出（色点 + 名称）。每日 / 累计两张图**共用一份**；
+  // 悬停图例时两张图里的同一条线一起高亮（2026-12-19 用户要求）
+  function renderBoardLegend(legendId, boards, chartIds) {
+    var lg = $(legendId);
+    if (!lg) return;
+    var chs = chartIds.map(function (id) { return getChart(id); }).filter(Boolean);
+    lg.innerHTML = boards.map(function (b, i) {
+      var c = /^#[0-9a-f]{6}$/i.test(b.color || "") ? b.color : MUTED;
+      return '<span class="em-bd-chip" data-i="' + i + '"><i style="background:' + c +
+        '"></i>' + esc(b.name) + "</span>";
+    }).join("");
+    if (!lg._bdBound) {
+      lg._bdBound = true;
+      var lgIdx = -1;
+      var setHi = function (i) {
+        if (i === lgIdx) return;
+        if (lgIdx >= 0) {
+          chs.forEach(function (ch) { ch.dispatchAction({ type: "downplay", seriesIndex: lgIdx }); });
         }
-      }
+        lgIdx = i;
+        if (i >= 0) {
+          chs.forEach(function (ch) { ch.dispatchAction({ type: "highlight", seriesIndex: i }); });
+        }
+      };
+      lg.addEventListener("mouseover", function (e) {
+        var t = e.target && e.target.closest ? e.target.closest(".em-bd-chip") : null;
+        if (!t) return;
+        var i = parseInt(t.getAttribute("data-i"), 10);
+        if (!isNaN(i)) setHi(i);
+      });
+      lg.addEventListener("mouseleave", function () { setHi(-1); });
+    }
   }
 
   function renderBoardDaily(d) {
@@ -633,23 +635,24 @@
       var boards = d[kind] || [];
       totalBoards += boards.length;
       // 每日净额
-      drawBoardLines(BD_CHART[kind].daily, BD_LEGEND[kind].daily, boards, dates,
+      drawBoardLines(BD_CHART[kind].daily, boards, dates,
                      function (b) { return b.values; }, ["当日流入最多", "当日流出最多"]);
-      setMeta(BD_META[kind].daily, boards.length + " 个板块 · 每个板块一个固定颜色");
       // 累计净额：从窗口第一天起逐日累加（缺数据的日子按 0 计入，线不断）
       var cums = boards.map(function (b) {
         var acc = 0;
         return b.values.map(function (v) { acc += v || 0; return acc; });
       });
-      drawBoardLines(BD_CHART[kind].cum, BD_LEGEND[kind].cum, boards, dates,
+      drawBoardLines(BD_CHART[kind].cum, boards, dates,
                      function (b, i) { return cums[i]; }, ["累计流入最多", "累计流出最多"]);
+      // 两张图共用一份图例（同一个板块在两张图里是同一个颜色）
+      renderBoardLegend(BD_LEGEND[kind], boards, [BD_CHART[kind].daily, BD_CHART[kind].cum]);
       var inN = 0, outN = 0;
       cums.forEach(function (c) {
         var last = c.length ? c[c.length - 1] : 0;
         if (last > 0) inN++; else if (last < 0) outN++;
       });
-      setMeta(BD_META[kind].cum, boards.length + " 个板块 · 期末累计净流入 " + inN +
-        " / 净流出 " + outN);
+      setMeta(BD_META[kind], boards.length + " 个板块 · 每个板块一个固定颜色 · 期末累计净流入 " +
+        inN + " / 净流出 " + outN);
     });
     setMeta("em-bd-meta",
       (dates.length ? dates[dates.length - 1] : "--") + " · " + n + " 个交易日（Day0 ~ Day" +

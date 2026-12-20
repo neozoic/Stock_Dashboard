@@ -2993,6 +2993,13 @@ def em_flow_group(base):
                   and b["color"].startswith("#") for b in _all_b)
               and len({b["color"] for b in _all_b}) == len(_all_b),
               f"{len({b.get('color') for b in _all_b})}/{len(_all_b)} 种色值")
+        check("board-daily 按 Day0（最新一天）每日净额从大到小排（图例顺序）",
+              all((bs[i]["values"][-1] is None) or (bs[i + 1]["values"][-1] is None)
+                  or bs[i]["values"][-1] >= bs[i + 1]["values"][-1]
+                  for k in ("industry", "concept")
+                  for bs in [(dd.get(k) or [])]
+                  for i in range(len(bs) - 1)),
+              "行业前 3: " + "、".join(b["name"] for b in (dd.get("industry") or [])[:3]))
     else:
         check("GET /api/em/board-daily：板块名单未生成时返回 502 并带原因",
               st == 502 and d.get("ok") is False and bool(d.get("message")),
@@ -3048,7 +3055,8 @@ def em_flow_group(base):
               and 'id="em-bd-industry"' in dh and 'id="em-bd-concept"' in dh
               and 'id="em-bd-industry-legend"' in dh and 'id="em-bd-concept-legend"' in dh
               and 'id="em-bd-industry-cum"' in dh and 'id="em-bd-concept-cum"' in dh
-              and 'id="em-bd-industry-cum-legend"' in dh and 'id="em-bd-concept-cum-legend"' in dh,
+              and dh.count('class="em-bd-pair"') == 2
+              and 'id="em-bd-industry-cum-legend"' not in dh,
               "")
     else:
         check("dashboard.html 存在", False, "")
@@ -3088,7 +3096,7 @@ def em_flow_group(base):
               and 'trigger: "axis"' in js, "")
         check("em_panels.js 给连续曲线画图例（全部板块：色点 + 名称，悬停高亮）",
               '"em-bd-industry-legend"' in js and '"em-bd-concept-legend"' in js
-              and "em-bd-chip" in js, "")
+              and "em-bd-chip" in js and "renderBoardLegend" in js, "")
         check("em_panels.js 每日净额之外再画累计净额（逐日累加，两张图共用同一套画法）",
               "function drawBoardLines(" in js and '"em-bd-industry-cum"' in js
               and '"em-bd-concept-cum"' in js and "acc += v || 0" in js, "")
