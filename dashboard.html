@@ -263,6 +263,23 @@
     <div class="em-chart" id="em-board-concept"></div>
   </div>
 
+  <!-- 行业 / 概念板块每日主力净额连续曲线（2026-12-19 用户要求）：
+       紧跟在 Top20 实时动态下面；数据是本地归档里每个板块的**当日**主力净额 -->
+  <div class="card chart" id="em-board-daily">
+    <h2>行业 / 概念板块主力资金连续曲线 · 每日净额 <span class="meta" id="em-bd-meta">加载中…</span></h2>
+    <p class="hint">每个板块一条线，画的是<b>当日主力净流入</b>（超大单 + 大单，东方财富口径，<b>不是累计</b>）；
+      <b>该类全部板块都画</b>，不做突出，<b>每个板块一个固定颜色</b>（同名板块始终同色，颜色避开红绿两个涨跌语义色）。
+      悬停时离鼠标最近的那条线会加粗、其余压暗，提示里点名它，并列出当日流入 / 流出各前 3。
+      横轴从左到右是由远到近的交易日，提示里同时给出 Day N（距今 N 个交易日，Day0 = 最新）。
+      个别板块某些日子没有数据，线会直接连过去。</p>
+    <p class="em-sub"><span class="in">行业板块</span> · 全部板块，每个板块一条线
+      <span class="meta" id="em-bd-industry-meta">加载中…</span></p>
+    <div class="em-chart" id="em-bd-industry"></div>
+    <p class="em-sub"><span class="out">概念板块</span> · 全部板块，每个板块一条线
+      <span class="meta" id="em-bd-concept-meta">加载中…</span></p>
+    <div class="em-chart" id="em-bd-concept"></div>
+  </div>
+
   <!-- 行业 / 概念板块多周期：每个周期单独排名（收盘后构建快照） -->
   <div class="card chart" id="em-board-multi">
     <h2><span id="em-bm-title">行业 / 概念板块多周期 Top20 资金流向（3日 / 5日 / 10日 / 30日 / 60日 / 120日）</span>

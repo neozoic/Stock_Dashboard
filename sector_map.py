@@ -334,6 +334,17 @@ def _assign_colors(names, used: dict) -> dict:
     return colors
 
 
+def assign_colors(names, used=None) -> dict:
+    """给一批名字各分配一个固定颜色：{名字: "#rrggbb"}，色值互不相同。
+
+    同一组名字（不管顺序）永远得到同一张表 —— 同名同色、换日期不变。
+    `used` 传入时与里面已占用的色值不重复（概念先分配、行业后分配就是这么用的）；
+    不传就只在这批名字内部互不相同。**不读任何文件**，可以给任意名字用
+    （资金流看板的东财板块也用它）。
+    """
+    return _assign_colors(names, used if used is not None else {})
+
+
 def _ensure_colors(c):
     """概念 + 行业的颜色表，缓存在加载条目里（板块文件变了才重算）。
 

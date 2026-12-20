@@ -20,7 +20,7 @@
   var TOOLTIP_BG = "rgba(18,23,34,.94)";
 
   // 各面板的刷新下限（秒）= 服务端缓存 TTL
-  var FLOOR = { ranking: 5, top20: 30, board: 60, multi: 60, boardmulti: 900 };
+  var FLOOR = { ranking: 5, top20: 30, board: 60, multi: 60, boardmulti: 900, boarddaily: 900 };
   var OFF_HOURS_SLOWDOWN = 10;      // 非交易时段降频倍数
   var DEFAULT_REFRESH = 10;
   // 排行数据比现在旧多少秒以内算「盘中」。延迟分片的数据落后约 15 分钟，
@@ -31,6 +31,7 @@
     ranking: null, top20: null, multi: null,
     board: { industry: null, concept: null },   // 板块 Top20（行业 / 概念）
     boardmulti: null,               // 板块多周期（收盘后快照）
+    boarddaily: null,               // 板块每日净额连续曲线（本地归档）
     selected: null,                 // 选中的 6 位代码
     isTrading: false,
     filter: "",
@@ -38,9 +39,9 @@
     lastErr: {}                     // key -> 最近一次失败原因
   };
   var charts = {};
-  var due = { ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0 };
+  var due = { ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0, boarddaily: 0 };
   var busy = { ranking: false, top20: false, board: false, multi: false,
-               boardmulti: false };
+               boardmulti: false, boarddaily: false };
   var rankQuery = { order: "desc", n: 50, sort: "f62" };
 
   function $(id) { return document.getElementById(id); }
@@ -460,6 +461,141 @@
       (periods.indexOf(180) >= 0 ? "（已上线）" : "（积累中）"), false);
   }
 
+  // ---------- 板块每日净额连续曲线（2026-12-19 用户要求）----------
+  // 每个板块一条线，**全部画、不做突出**；**每个板块一个固定颜色**（后端按名字分配，同名永远同色；
+  // 色相避开红绿两个涨跌语义色）；悬停时最近的一条线加粗、其余压暗，提示里点名它。
+  // 数据是本地归档（收盘后更新），所以按 boardmulti 的节奏轮询。
+  var BD_CHART = { industry: "em-bd-industry", concept: "em-bd-concept" };
+  var BD_META = { industry: "em-bd-industry-meta", concept: "em-bd-concept-meta" };
+
+  function renderBoardDaily(d) {
+    var dates = d.dates || [];
+    var n = dates.length;
+    var totalBoards = 0;
+    ["industry", "concept"].forEach(function (kind) {
+      var ch = getChart(BD_CHART[kind]);
+      if (!ch) return;
+      var boards = d[kind] || [];
+      var series = boards.map(function (b) {
+        // 每个板块一个固定颜色（后端按名字分配，同名永远同色）；查不到就用中性灰
+        var color = /^#[0-9a-f]{6}$/i.test(b.color || "") ? b.color : MUTED;
+        return {
+          name: b.name, type: "line", data: b.values, connectNulls: true,
+          showSymbol: false, smooth: false, animation: false,
+          lineStyle: { width: 1, color: color, opacity: 0.3 },
+          itemStyle: { color: color },
+          // 悬停时把这一条加粗、其余压暗 —— 500 多条线里靠这个认出是谁
+          emphasis: { focus: "series", lineStyle: { width: 2, opacity: 1 } },
+          blur: { lineStyle: { opacity: 0.05 } }
+        };
+      });
+      var hoverIdx = -1;   // 当前高亮的那条线
+      var el = ch.getDom();
+      if (!el._bdMouse) {
+        // 鼠标的纵向位置（相对画布）—— ECharts 的 updateAxisPointer 事件**不带**鼠标坐标（实测过）
+        el._bdMouse = { y: null };
+        el.addEventListener("mousemove", function (e) { el._bdMouse.y = e.offsetY; });
+        el.addEventListener("mouseleave", function () { el._bdMouse.y = null; });
+      }
+      var mouse = el._bdMouse;
+      // 第 x 天里，离鼠标最近的那条线（没有鼠标位置时返回 -1）
+      function nearest(x) {
+        if (mouse.y === null || mouse.y === undefined) return -1;
+        var best = -1, bestD = Infinity;
+        for (var q = 0; q < series.length; q++) {
+          var v = series[q].data[x];
+          if (v === null || v === undefined) continue;
+          var dist = Math.abs(ch.convertToPixel({ yAxisIndex: 0 }, v) - mouse.y);
+          if (dist < bestD) { bestD = dist; best = q; }
+        }
+        return best;
+      }
+      ch.setOption({
+        animation: false,
+        backgroundColor: "transparent",
+        grid: { left: 62, right: 16, top: 14, bottom: 26 },
+        tooltip: {
+          // 类目轴触发：一次拿到当天**全部**板块的值，再在 formatter 里挑
+          // 「离鼠标最近的那条」+ 当日流入 / 流出各前 3
+          //（item 触发在没有 symbol 的线上不工作，实测过）
+          trigger: "axis", confine: true,
+          axisPointer: { type: "line", lineStyle: { color: "rgba(255,255,255,.35)", width: 1 } },
+          backgroundColor: TOOLTIP_BG, borderColor: AXIS,
+          textStyle: { color: "#e8ecf3", fontSize: 12 },
+          formatter: function (ps) {
+            if (!ps || !ps.length) return "";
+            var i = ps[0].dataIndex;
+            var rows = [];
+            ps.forEach(function (p) {
+              if (p.value !== null && p.value !== undefined) {
+                rows.push({ name: p.seriesName, v: p.value, idx: p.seriesIndex });
+              }
+            });
+            var html = '<div style="font-size:11px;color:' + MUTED + ';margin-bottom:4px">' +
+              esc(dates[i] || "") + " · Day " + (n - 1 - i) + " · " + rows.length +
+              " 个板块有数据</div>";
+            var near = null, best = nearest(i);
+            rows.forEach(function (r) { if (r.idx === best) near = r; });
+            if (near) {
+              html += '<div style="font-weight:600;margin-bottom:5px">' + esc(near.name) +
+                "　" + fmtMoney(near.v) + "</div>";
+            }
+            var ins = rows.filter(function (r) { return r.v > 0; })
+              .sort(function (a, b) { return b.v - a.v; }).slice(0, 3);
+            var outs = rows.filter(function (r) { return r.v < 0; })
+              .sort(function (a, b) { return a.v - b.v; }).slice(0, 3);
+            html += '<div style="font-size:11px;color:' + UP + '">当日流入最多</div>';
+            ins.forEach(function (r) {
+              html += '<div style="font-size:11px">' + esc(r.name) + "　" + fmtMoney(r.v) + "</div>";
+            });
+            html += '<div style="font-size:11px;color:' + DOWN + ';margin-top:3px">当日流出最多</div>';
+            outs.forEach(function (r) {
+              html += '<div style="font-size:11px">' + esc(r.name) + "　" + fmtMoney(r.v) + "</div>";
+            });
+            return html;
+          }
+        },
+        xAxis: {
+          type: "category", data: dates, boundaryGap: false,
+          axisLine: { lineStyle: { color: AXIS } },
+          axisTick: { show: false },
+          axisLabel: {
+            color: MUTED, fontSize: 10,
+            interval: Math.max(0, Math.floor(n / 8) - 1),
+            formatter: function (v) { return v.slice(5); }
+          }
+        },
+        yAxis: {
+          type: "value",
+          axisLabel: { color: MUTED, fontSize: 10, formatter: fmtMoney },
+          splitLine: { lineStyle: { color: GRID } }
+        },
+        series: series
+      }, true);
+      // 悬停：把离鼠标最近的那条线加粗、其余压暗 —— 500 多条线里靠这个认出是谁
+      ch.off("updateAxisPointer");
+      ch.off("globalout");
+      ch.on("updateAxisPointer", function (ev) {
+        var info = ev.axesInfo && ev.axesInfo[0];
+        if (!info) return;
+        var best = nearest(info.value);
+        if (best === hoverIdx) return;
+        if (hoverIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: hoverIdx });
+        hoverIdx = best;
+        if (hoverIdx >= 0) ch.dispatchAction({ type: "highlight", seriesIndex: hoverIdx });
+      });
+      ch.on("globalout", function () {
+        if (hoverIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: hoverIdx });
+        hoverIdx = -1;
+      });
+      totalBoards += boards.length;
+      setMeta(BD_META[kind], boards.length + " 个板块 · 每个板块一个固定颜色");
+    });
+    setMeta("em-bd-meta",
+      (dates.length ? dates[dates.length - 1] : "--") + " · " + n + " 个交易日（Day0 ~ Day" +
+      Math.max(0, n - 1) + "）· 共 " + totalBoards + " 条线", false);
+  }
+
   // ============================================================
   // 3) 全市场主力资金排行
   // ============================================================
@@ -616,9 +752,9 @@
   function intervalFor(key) {
     var c = cadence();
     if (!c) return 0;
-    // 板块多周期读的是收盘后生成的静态快照：休市降频反而会错过当天新快照，
-    // 所以它不乘 OFF_HOURS_SLOWDOWN（15 分钟轮询一次文件，成本可忽略）。
-    if (key === "boardmulti") return Math.max(c, FLOOR[key]);
+    // 板块多周期 / 每日净额读的是收盘后生成的静态文件：休市降频反而会错过当天新快照，
+    // 所以它们不乘 OFF_HOURS_SLOWDOWN（15 分钟轮询一次文件，成本可忽略）。
+    if (key === "boardmulti" || key === "boarddaily") return Math.max(c, FLOOR[key]);
     return Math.max(c, FLOOR[key]) * (state.isTrading ? 1 : OFF_HOURS_SLOWDOWN);
   }
   function schedule(key) {
@@ -772,8 +908,27 @@
     });
   }
 
+  function loadBoardDaily() {
+    if (busy.boarddaily) return;
+    busy.boarddaily = true;
+    fetchJson("/api/em/board-daily").then(function (o) {
+      if (o.s !== 200 || !o.d || o.d.ok !== true) throw reject(o);
+      state.boarddaily = o.d.data;
+      renderBoardDaily(o.d.data);
+      markOk("boarddaily");
+    }).catch(function (e) {
+      markErr("boarddaily", e);
+      setMeta("em-bd-meta",
+        "刷新失败：" + state.lastErr.boarddaily + "（图为上次成功数据）", true);
+    }).then(function () {
+      busy.boarddaily = false;
+      schedule("boarddaily");
+    });
+  }
+
   var LOADER = { ranking: loadRanking, top20: loadTop20, board: loadBoard,
-                 multi: loadMulti, boardmulti: loadBoardMulti };
+                 multi: loadMulti, boardmulti: loadBoardMulti,
+                 boarddaily: loadBoardDaily };
 
   function tick() {
     if (!cadence()) return;
@@ -784,12 +939,13 @@
   }
 
   function refreshAll() {
-    due = { ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0 };
+    due = { ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0, boarddaily: 0 };
     loadRanking();
     loadTop20();
     loadBoard();
     loadMulti();
     loadBoardMulti();
+    loadBoardDaily();
   }
 
   // ============================================================
@@ -805,7 +961,7 @@
       sel.value = String(DEFAULT_REFRESH);
       sel.addEventListener("change", function () {
         // 换了节奏 → 立刻按新节奏重排（关掉就停掉全部三块）
-        due = { ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0 };
+        due = { ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0, boarddaily: 0 };
         updateStatus();
         if (cadence()) refreshAll();
       });

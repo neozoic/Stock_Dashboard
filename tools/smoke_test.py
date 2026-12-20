@@ -2972,6 +2972,32 @@ def em_flow_group(base):
             check("board-multi：归档不足 180 天时不下发 180 日",
                   180 not in (dd.get("periods") or []), "")
 
+    # ---- 行业 / 概念板块每日净额连续曲线（2026-12-19）----
+    st, d = _em_get("/api/em/board-daily")
+    dd = d.get("data") or {}
+    _dates = dd.get("dates") or []
+    if st == 200 and d.get("ok") is True:
+        check("GET /api/em/board-daily：交易日序列 + 行业/概念全部板块，值长度与天数一致",
+              len(_dates) >= 60 and len(dd.get("industry") or []) > 100
+              and len(dd.get("concept") or []) > 100
+              and all(len(b.get("values") or []) == len(_dates)
+                      for k in ("industry", "concept") for b in (dd.get(k) or [])),
+              f"status={st} 交易日={len(_dates)} 行业={len(dd.get('industry') or [])} "
+              f"概念={len(dd.get('concept') or [])}")
+        check("board-daily 每个板块一条线（没有「其他」这类汇总项）",
+              all(b.get("name") != "其他"
+                  for k in ("industry", "concept") for b in (dd.get(k) or [])), "")
+        _all_b = [b for k in ("industry", "concept") for b in (dd.get(k) or [])]
+        check("board-daily 每个板块一个固定颜色（色值格式合法且互不相同）",
+              all(isinstance(b.get("color"), str) and len(b["color"]) == 7
+                  and b["color"].startswith("#") for b in _all_b)
+              and len({b["color"] for b in _all_b}) == len(_all_b),
+              f"{len({b.get('color') for b in _all_b})}/{len(_all_b)} 种色值")
+    else:
+        check("GET /api/em/board-daily：板块名单未生成时返回 502 并带原因",
+              st == 502 and d.get("ok") is False and bool(d.get("message")),
+              f"status={st} {d.get('message') or ''}")
+
     st, d = _em_get("/api/em/search?q=600519")
     check("GET /api/em/search?q=600519 命中贵州茅台",
           st == 200 and any(x.get("code") == "600519" for x in (d.get("data") or {}).get("items") or []),
@@ -3015,6 +3041,11 @@ def em_flow_group(base):
               and 'id="em-bm-industry"' in dh and 'id="em-bm-concept"' in dh, "")
         check("dashboard.html 引用 drawer.js（排行表行可点开 K 线）",
               'src="drawer.js"' in dh and 'href="drawer.css"' in dh, "")
+        check("板块每日净额连续曲线面板在板块 Top20 之后、板块多周期之前",
+              'id="em-board-daily"' in dh
+              and 0 <= dh.find('id="em-top20-board"') < dh.find('id="em-board-daily"')
+              < dh.find('id="em-board-multi"')
+              and 'id="em-bd-industry"' in dh and 'id="em-bd-concept"' in dh, "")
     else:
         check("dashboard.html 存在", False, "")
     if os.path.exists(_js):
@@ -3047,6 +3078,10 @@ def em_flow_group(base):
               and "boardmulti" in js
               and "function renderMultiPeriod(chartId, n, per)" in js, "")
         check("em_panels.js 有休市降频（非交易时段 ×10）", "10" in js and "isTrading" in js, "")
+        check("em_panels.js 有板块每日净额连续曲线的渲染与刷新（全部板块、不做突出）",
+              "renderBoardDaily" in js and "loadBoardDaily" in js and "boarddaily" in js
+              and '"em-bd-industry"' in js and '"em-bd-concept"' in js
+              and 'trigger: "axis"' in js, "")
         node = shutil.which("node")
         if node:
             r = subprocess.run([node, "--check", _js], capture_output=True, text=True,

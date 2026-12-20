@@ -49,6 +49,7 @@ __all__ = [
     "day_flow", "top20_flow", "top20_board_flow", "top20_multi", "search",
     "BOARD_MULTI_PERIODS", "board_universe", "rank_board_period",
     "build_board_multi", "load_board_multi_snapshot",
+    "load_board_universe", "board_daily_series",
 ]
 
 UT = "b2884a393a59ad64002292a3e90d46a5"          # 东财页面同款 token
@@ -673,6 +674,9 @@ ARCHIVE_KEEP_DAYS = 260          # 归档保留的交易日文件数（180 + 余
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ARCHIVE_DIR = os.path.join(BASE_DIR, "logs", "em_board_archive")
 SNAPSHOT_FILE = os.path.join(BASE_DIR, "logs", "em_board_multi.json")
+# 板块名单（代码 → 名称，行业 / 概念分开）：归档里只有代码，分不出行业和概念，
+# 所以每次构建快照时顺手落盘一份，给「每日净额连续曲线」用
+BOARD_UNIVERSE_FILE = os.path.join(BASE_DIR, "logs", "em_board_universe.json")
 
 
 def board_universe(kind):
@@ -833,11 +837,13 @@ def build_board_multi():
     # 只有这样，60 个交易日后归档里最老的 60 天才会滚出上游窗口，
     # 与上游 120 天拼成完整的 180 天。只写当天的话要等 180 个交易日。
     daily_rows = {}
+    uni_map = {}
 
     for kind in ("industry", "concept"):
         universe = board_universe(kind)
         if not universe:
             raise EmFlowError("板块列表为空: %s" % kind)
+        uni_map[kind] = {x["code"]: x["name"] for x in universe}
         res = _batch(lambda s: day_flow(s, 120), [x["secid"] for x in universe])
         boards = []
         date_counter = Counter()
@@ -888,6 +894,13 @@ def build_board_multi():
     for kind, periods_data in kind_data.items():
         snapshot[kind] = {"d%d" % n: periods_data[n] for n in periods}
     _write_json_atomic(SNAPSHOT_FILE, snapshot)
+    # 板块名单：归档（logs/em_board_archive）里只有代码，名称与行业/概念归类靠这份名单
+    _write_json_atomic(BOARD_UNIVERSE_FILE, {
+        "updated": int(time.time()),
+        "data_date": snapshot["data_date"],
+        "industry": uni_map.get("industry", {}),
+        "concept": uni_map.get("concept", {}),
+    })
     logger.info("板块多周期快照完成: %s，周期 %s，用时 %.1fs",
                 snapshot["data_date"], periods, snapshot["elapsed_sec"])
     return snapshot
@@ -903,3 +916,83 @@ def load_board_multi_snapshot():
     if not isinstance(snap, dict) or not snap.get("periods"):
         return None
     return snap
+
+
+def load_board_universe():
+    """读板块名单（代码 → 名称，行业 / 概念分开）；没有 / 损坏 → None。"""
+    try:
+        with open(BOARD_UNIVERSE_FILE, encoding="utf-8") as f:
+            uni = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(uni, dict) or not uni.get("industry") or not uni.get("concept"):
+        return None
+    return uni
+
+
+_daily_cache = {"sig": None, "data": None}
+
+
+def board_daily_series(days=160):
+    """最近 `days` 个交易日的板块**当日**主力净额（本地归档，只读，不走上游）。
+
+    返回 `{"dates": [...], "industry": [{code, name, values}], "concept": [...], "updated": ...}`。
+    `values[i]` 是该板块在 `dates[i]` 当日的主力净额（元，取整）；当天没有数据就是 `None`（前端断线）。
+    按文件 mtime 缓存 —— 归档每天只追加一篇，重算只在收盘后发生一次。
+    """
+    global _daily_cache
+    uni = load_board_universe()
+    if not uni:
+        raise EmFlowError("板块名单尚未生成（收盘后构建快照时自动落盘）")
+    try:
+        names = sorted(n for n in os.listdir(ARCHIVE_DIR)
+                       if len(n) == 15 and n.endswith(".json"))
+    except OSError:
+        raise EmFlowError("板块日线归档目录不存在")
+    if not names:
+        raise EmFlowError("板块日线归档为空")
+    sig = tuple((n, os.path.getmtime(os.path.join(ARCHIVE_DIR, n))) for n in names) + \
+          (os.path.getmtime(BOARD_UNIVERSE_FILE),)
+    if _daily_cache["sig"] == sig and _daily_cache["data"]:
+        return _daily_cache["data"]
+    # 名单总数：用来剔除"几乎没板块"的无效日（归档里 2026-03 ~ 04 有 31 天每天只有 1 个板块，
+    # 是早先留下的残缺文件；上游只给 120 天，补不回来）
+    uni_total = sum(len(uni.get(k) or {}) for k in ("industry", "concept"))
+    floor = max(50, int(uni_total * 0.3))
+    daily, dates = [], []
+    for n in names:
+        try:
+            with open(os.path.join(ARCHIVE_DIR, n), encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {}
+        if not isinstance(d, dict) or len(d) < floor:
+            continue
+        daily.append(d)
+        dates.append(n[:10])
+    daily, dates = daily[-max(1, int(days)):], dates[-max(1, int(days)):]
+    if not dates:
+        raise EmFlowError("板块日线归档里没有有效的交易日")
+    out = {"dates": dates, "updated": uni.get("updated") or 0,
+           "industry": [], "concept": []}
+    for kind in ("industry", "concept"):
+        for code, name in (uni.get(kind) or {}).items():
+            vals = []
+            for d in daily:
+                v = d.get(code)
+                try:
+                    vals.append(None if v is None else int(round(float(v))))
+                except (TypeError, ValueError):
+                    vals.append(None)
+            if any(v is not None for v in vals):
+                out[kind].append({"code": code, "name": name or code, "values": vals})
+    # 每个板块一个固定颜色（按名字分配：同名永远同色、换日期不变；行业与概念共用色值池、互不撞色值）。
+    # 分配算法在 sector_map（纯函数、不读文件、不碰 TQ）；色相避开红绿两个涨跌语义色。
+    import sector_map
+    used = {}
+    for kind in ("industry", "concept"):
+        cmap = sector_map.assign_colors([b["name"] for b in out[kind]], used)
+        for b in out[kind]:
+            b["color"] = cmap.get(b["name"], "")
+    _daily_cache = {"sig": sig, "data": out}
+    return out
