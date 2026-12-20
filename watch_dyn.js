@@ -32,6 +32,30 @@
   var LUNCH_INDEX = 120;   // 11:30
 
   var chart = null, lastFetch = 0, busy = false;
+  var lastCodes = [];   // 各条线对应的标的代码（与 series 前几项一一对应）
+  var hoverSubs = [];   // 光标悬停回调 fn(code | null)（自选页表格行联动用）
+  var lastHover = null;
+
+  function notifyHover(code) {
+    if (code === lastHover) return;
+    lastHover = code;
+    hoverSubs.forEach(function (fn) { try { fn(code); } catch (e) {} });
+  }
+  var curHi = -1;   // 当前高亮的系列下标（-1 = 无）
+  // 换一条高亮：只 downplay 上一次高亮的那条、highlight 新的那条
+  //（实测每次 downplay 所有其余系列会把 ECharts 的 blur 压暗状态冲掉）
+  function setHi(idx) {
+    if (!chart || idx === curHi) return;
+    if (curHi >= 0) chart.dispatchAction({ type: "downplay", seriesIndex: curHi });
+    curHi = idx;
+    if (curHi >= 0) chart.dispatchAction({ type: "highlight", seriesIndex: curHi });
+  }
+  // 外部（自选清单表格行）悬停时调用：高亮这只标的的线、其余压暗（code 为空 → 全部恢复）
+  function highlightDyn(code) {
+    var target = -1;
+    if (code) lastCodes.forEach(function (c, i) { if (c === code && target < 0) target = i; });
+    setHi(target);
+  }
 
   function $(id) { return document.getElementById(id); }
   function esc(s) {
@@ -177,6 +201,36 @@
       },
       series: series
     }, true);
+    // 光标悬停在图上 → 找离鼠标最近的那条线加粗、其余压暗，并通知外部（表格行联动）
+    lastCodes = items.map(function (it) { return it.code; });
+    var dom = chart.getDom();
+    if (!dom._dynMouse) {
+      dom._dynMouse = { y: null };
+      dom.addEventListener("mousemove", function (e) { dom._dynMouse.y = e.offsetY; });
+      dom.addEventListener("mouseleave", function () {
+        dom._dynMouse.y = null;
+        highlightDyn(null);
+        notifyHover(null);
+      });
+    }
+    var mouse = dom._dynMouse;
+    curHi = -1;              // setOption 重建了系列 → 高亮状态从头来
+    chart.off("updateAxisPointer");
+    chart.on("updateAxisPointer", function (ev) {
+      var info = ev.axesInfo && ev.axesInfo[0];
+      if (!info) return;
+      if (mouse.y === null || mouse.y === undefined) return;   // 鼠标不在这张图上
+      var idx = info.value, best = -1, bestD = Infinity;
+      series.forEach(function (sr, si) {
+        if (sr.name === "__mark") return;
+        var v = sr.data[idx];
+        if (v === null || v === undefined) return;
+        var d = Math.abs(chart.convertToPixel({ yAxisIndex: 0 }, v) - mouse.y);
+        if (d < bestD) { bestD = d; best = si; }
+      });
+      setHi(best);
+      notifyHover(best >= 0 ? lastCodes[best] : null);
+    });
     var skipped = (d.skipped || []).length;
     setMeta("共 " + items.length + " 只 · " + total + " 点　交易日 " + (d.date || "--") +
       "　数据至 " + (last || "--") + " · 抓取 " + fmtClock(d.fetched_at) +
@@ -204,7 +258,13 @@
       .then(function () { busy = false; lastFetch = Date.now(); });
   }
 
-  window.WatchDyn = { refresh: function (force) { loadDyn(!!force); } };
+  window.WatchDyn = {
+    refresh: function (force) { loadDyn(!!force); },
+    // 外部（自选清单表格行）悬停时调用：高亮这只标的的线、其余压暗；传 null 恢复
+    highlight: function (code) { highlightDyn(code || null); },
+    // 光标悬停在曲线时说一声：fn(code | null)
+    onHover: function (fn) { if (typeof fn === "function") hoverSubs.push(fn); }
+  };
 
   function start() {
     if (!$("wl-dyn")) return;

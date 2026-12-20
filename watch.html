@@ -95,6 +95,9 @@
   }
   .wl-table tbody tr { cursor: pointer; }
   .wl-table tbody tr:hover td { background: rgba(255, 255, 255, .028); }
+  /* 光标联动：图表里高亮某只标的时，清单里对应的行也亮起来（2026-12-20 用户要求） */
+  .wl-table tbody tr.is-hl td { background: rgba(255, 255, 255, .06); }
+  .wl-table tbody tr.is-hl td:first-child { box-shadow: inset 2px 0 0 var(--info); }
   /* 数值列右对齐 + 等宽数字（抄 dashboard.html 的 .num） */
   .wl-table .num {
     text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap;
@@ -521,7 +524,7 @@
           dailyId: "wl-flow-daily", cumId: "wl-flow-cum", legendId: "wl-flow-legend",
           dates: d.dates || [],
           items: stocks.map(function (b) {
-            return { name: nameOf[b.code] || b.code, color: b.color, values: b.values };
+            return { code: b.code, name: nameOf[b.code] || b.code, values: b.values };
           })
         });
         var skipped = (d.skipped || []).length;
@@ -791,6 +794,30 @@
       onRemindChanged: function () { loadList(); }
     });
     bind();
+    // ============ 表格行 ⇄ 图表光标联动（2026-12-20 用户要求）============
+    // 悬停清单某一行 → 两张图里这只标的的线高亮、其余压暗；
+    // 悬停图表曲线 / 图例 → 清单里对应的行亮起来（.is-hl）。
+    var hlRowCode = "";
+    function setRowHl(code) {
+      var rows = document.querySelectorAll("#wl-body tr[data-code]");
+      for (var i = 0; i < rows.length; i++) {
+        rows[i].classList.toggle("is-hl", !!code && rows[i].getAttribute("data-code") === code);
+      }
+    }
+    function hlFromRow(code) {
+      if (code === hlRowCode) return;
+      hlRowCode = code;
+      if (window.StockFlow && window.StockFlow.highlight) window.StockFlow.highlight(code);
+      if (window.WatchDyn && window.WatchDyn.highlight) window.WatchDyn.highlight(code);
+    }
+    var _wlBody = document.getElementById("wl-body");
+    _wlBody.addEventListener("mouseover", function (e) {
+      var tr = e.target && e.target.closest ? e.target.closest("tr[data-code]") : null;
+      if (tr) hlFromRow(tr.getAttribute("data-code"));
+    });
+    _wlBody.addEventListener("mouseleave", function () { hlFromRow(null); });
+    if (window.StockFlow && window.StockFlow.onHover) window.StockFlow.onHover(setRowHl);
+    if (window.WatchDyn && window.WatchDyn.onHover) window.WatchDyn.onHover(setRowHl);
     // 先拉提醒类型元数据（徽章要 short/title），再拉清单 —— 否则第一屏徽章是裸 type
     loadRemindTypes().then(function () {
       loadList();

@@ -21,6 +21,50 @@
   var TOOLTIP_BG = "rgba(18,23,34,.94)";
   var charts = {};     // 容器 id -> ECharts 实例
   var colorMap = {};   // 代码 -> 颜色（自选页的颜色表，侧栏优先用它）
+  var chartItems = {}; // 容器 id -> items（按 code / name 找系列）
+  var hoverCodes = {}; // 容器 id -> 当前离鼠标最近的标的（code 或 name）
+  var hoverSubs = [];  // 光标悬停回调 fn(code | null)（自选页表格行联动用）
+  var lastHover = null;
+
+  function itemCode(b) { return b.code || b.name; }
+  function notifyHover(code) {
+    if (code === lastHover) return;
+    lastHover = code;
+    hoverSubs.forEach(function (fn) { try { fn(code); } catch (e) {} });
+  }
+  // 当前"悬停中"的标的：哪张图有非空值就取哪个
+  function refreshHover() {
+    var code = null;
+    Object.keys(hoverCodes).forEach(function (id) {
+      if (code === null && hoverCodes[id]) code = hoverCodes[id];
+    });
+    notifyHover(code);
+  }
+  var hiIdx = {};   // 容器 id -> 当前高亮的系列下标（-1 / undefined = 无）
+  // 换一张图的高亮：只 downplay 上一次高亮的那条、highlight 新的那条
+  // （不能每次都 downplay 所有其余系列 —— 实测那样会把 ECharts 的 blur 压暗状态冲掉）
+  function setChartHi(id, idx) {
+    var ch = charts[id];
+    if (!ch) return;
+    var prev = hiIdx[id] === undefined ? -1 : hiIdx[id];
+    if (prev === idx) return;
+    if (prev >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: prev });
+    hiIdx[id] = idx;
+    if (idx >= 0) ch.dispatchAction({ type: "highlight", seriesIndex: idx });
+  }
+  // 在若干净图里高亮 code 对应的那条线、其余压暗（code 为空 → 全部恢复）
+  function highlightIn(chartIds, code) {
+    chartIds.forEach(function (id) {
+      var ch = charts[id];
+      if (!ch) return;
+      var items = chartItems[id] || [];
+      var target = -1;
+      for (var i = 0; i < items.length; i++) {
+        if (code && (items[i].code === code || items[i].name === code)) { target = i; break; }
+      }
+      setChartHi(id, target);
+    });
+  }
 
   function esc(s) {
     return String(s === null || s === undefined ? "" : s)
@@ -59,13 +103,18 @@
         blur: { lineStyle: { opacity: 0.05 } }
       };
     });
-    var hoverIdx = -1;   // 当前高亮的那条线
+    chartItems[chartId] = items;
     var el = ch.getDom();
     if (!el._sfMouse) {
       // 鼠标的纵向位置（相对画布）—— ECharts 的 updateAxisPointer 事件**不带**鼠标坐标（实测过）
       el._sfMouse = { y: null };
       el.addEventListener("mousemove", function (e) { el._sfMouse.y = e.offsetY; });
-      el.addEventListener("mouseleave", function () { el._sfMouse.y = null; });
+      el.addEventListener("mouseleave", function () {
+        el._sfMouse.y = null;
+        setChartHi(chartId, -1);
+        hoverCodes[chartId] = null;
+        refreshHover();
+      });
     }
     var mouse = el._sfMouse;
     // 第 x 天里，离鼠标最近的那条线（没有鼠标位置时返回 -1）
@@ -143,55 +192,51 @@
       },
       series: series
     }, true);
-    // 悬停：把离鼠标最近的那条线加粗、其余压暗
+    // 悬停：把离鼠标最近的那条线加粗、其余压暗；同时通知外部（表格行联动）
     ch.off("updateAxisPointer");
     ch.off("globalout");
     ch.on("updateAxisPointer", function (ev) {
       var info = ev.axesInfo && ev.axesInfo[0];
       if (!info) return;
+      // 鼠标不在这张图上（另一张图被 connect 带起来的事件）→ 不动这张图的高亮 / 联动状态
+      if (mouse.y === null || mouse.y === undefined) return;
       var best = nearest(info.value);
-      if (best === hoverIdx) return;
-      if (hoverIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: hoverIdx });
-      hoverIdx = best;
-      if (hoverIdx >= 0) ch.dispatchAction({ type: "highlight", seriesIndex: hoverIdx });
+      setChartHi(chartId, best);
+      hoverCodes[chartId] = best >= 0 ? itemCode(items[best]) : null;
+      refreshHover();
     });
     ch.on("globalout", function () {
-      if (hoverIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: hoverIdx });
-      hoverIdx = -1;
+      setChartHi(chartId, -1);
+      if (mouse.y === null || mouse.y === undefined) {
+        hoverCodes[chartId] = null;
+        refreshHover();
+      }
     });
   }
 
   // 图例：全部标的逐项列出（色点 + 名称）。两张图**共用一份**；
-  // 悬停图例时两张图里的同一条线一起高亮
+  // 悬停图例时两张图里的同一条线一起高亮，并通知外部（表格行联动）
   function renderLegend(legendId, items, chartIds) {
     var lg = document.getElementById(legendId);
     if (!lg) return;
-    var chs = chartIds.map(function (id) { return getChart(id); }).filter(Boolean);
+    lg._sfCharts = chartIds;
     lg.innerHTML = items.map(function (b, i) {
       var c = b.color || MUTED;
-      return '<span class="sf-chip" data-i="' + i + '"><i style="background:' + c +
-        '"></i>' + esc(b.name) + "</span>";
+      return '<span class="sf-chip" data-i="' + i + '" data-code="' + esc(itemCode(b)) +
+        '"><i style="background:' + c + '"></i>' + esc(b.name) + "</span>";
     }).join("");
     if (!lg._sfBound) {
       lg._sfBound = true;
-      var lgIdx = -1;
-      var setHi = function (i) {
-        if (i === lgIdx) return;
-        if (lgIdx >= 0) {
-          chs.forEach(function (ch) { ch.dispatchAction({ type: "downplay", seriesIndex: lgIdx }); });
-        }
-        lgIdx = i;
-        if (i >= 0) {
-          chs.forEach(function (ch) { ch.dispatchAction({ type: "highlight", seriesIndex: i }); });
-        }
+      var setHi = function (code) {
+        highlightIn(lg._sfCharts || [], code);
+        notifyHover(code || null);
       };
       lg.addEventListener("mouseover", function (e) {
         var t = e.target && e.target.closest ? e.target.closest(".sf-chip") : null;
         if (!t) return;
-        var i = parseInt(t.getAttribute("data-i"), 10);
-        if (!isNaN(i)) setHi(i);
+        setHi(t.getAttribute("data-code"));
       });
-      lg.addEventListener("mouseleave", function () { setHi(-1); });
+      lg.addEventListener("mouseleave", function () { setHi(null); });
     }
   }
 
@@ -221,7 +266,7 @@
     var dn = items.filter(function (b) { return lastVal(b) < 0; });
     var cUp = palette("in", up.length), cDn = palette("out", dn.length);
     return items.map(function (b) {
-      return { name: b.name, values: b.values,
+      return { code: b.code, name: b.name, values: b.values,
                color: lastVal(b) >= 0 ? cUp[up.indexOf(b)] : cDn[dn.indexOf(b)] };
     });
   }
@@ -273,6 +318,10 @@
     drawPair: drawPair,
     clear: clear,
     resize: resize,
+    // 外部（自选清单表格行）悬停时调用：高亮这只标的的线、其余压暗；传 null 恢复
+    highlight: function (code) { highlightIn(Object.keys(chartItems), code || null); },
+    // 光标悬停在曲线 / 图例 / 表格行时说一声：fn(code | null)
+    onHover: function (fn) { if (typeof fn === "function") hoverSubs.push(fn); },
     setColors: function (m) { colorMap = m || {}; },
     colorOf: function (code) { return colorMap[code] || ""; }
   };
