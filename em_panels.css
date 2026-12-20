@@ -29,6 +29,18 @@
 .em-sub .out { color: var(--down-ink); font-weight: 600; }
 .em-sub .meta { margin-left: auto; }
 
+/* ---------- 每日净额连续曲线的图例（2026-12-19 用户要求）----------
+   全部板块逐项列出（色点 + 名称），自动换行；悬停图例高亮对应曲线 */
+.em-bd-legend { display: flex; flex-wrap: wrap; gap: 4px 5px; margin: 6px 0 6px; }
+.em-bd-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 1px 7px; border-radius: var(--r-pill);
+  border: 1px solid var(--line-1);
+  font-size: var(--t-10); color: var(--ink-2); white-space: nowrap; cursor: default;
+}
+.em-bd-chip:hover { border-color: var(--line-3); color: var(--ink-1); }
+.em-bd-chip i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+
 /* ---------- 多周期：3 列，每列一张（流入 + 流出合在一起） ---------- */
 .em-multi {
   display: grid; grid-template-columns: 1fr; gap: var(--s-4);

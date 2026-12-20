@@ -467,6 +467,7 @@
   // 数据是本地归档（收盘后更新），所以按 boardmulti 的节奏轮询。
   var BD_CHART = { industry: "em-bd-industry", concept: "em-bd-concept" };
   var BD_META = { industry: "em-bd-industry-meta", concept: "em-bd-concept-meta" };
+  var BD_LEGEND = { industry: "em-bd-industry-legend", concept: "em-bd-concept-legend" };
 
   function renderBoardDaily(d) {
     var dates = d.dates || [];
@@ -588,6 +589,32 @@
         if (hoverIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: hoverIdx });
         hoverIdx = -1;
       });
+      // 图例：全部板块逐项列出（色点 + 名称）；悬停图例高亮对应曲线（2026-12-19 用户要求）
+      var lg = $(BD_LEGEND[kind]);
+      if (lg) {
+        lg.innerHTML = boards.map(function (b, i) {
+          var c = /^#[0-9a-f]{6}$/i.test(b.color || "") ? b.color : MUTED;
+          return '<span class="em-bd-chip" data-i="' + i + '"><i style="background:' + c +
+            '"></i>' + esc(b.name) + "</span>";
+        }).join("");
+        if (!lg._bdBound) {
+          lg._bdBound = true;
+          var lgIdx = -1;
+          lg.addEventListener("mouseover", function (e) {
+            var t = e.target && e.target.closest ? e.target.closest(".em-bd-chip") : null;
+            if (!t) return;
+            var i = parseInt(t.getAttribute("data-i"), 10);
+            if (isNaN(i) || i === lgIdx) return;
+            if (lgIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: lgIdx });
+            lgIdx = i;
+            ch.dispatchAction({ type: "highlight", seriesIndex: i });
+          });
+          lg.addEventListener("mouseleave", function () {
+            if (lgIdx >= 0) ch.dispatchAction({ type: "downplay", seriesIndex: lgIdx });
+            lgIdx = -1;
+          });
+        }
+      }
       totalBoards += boards.length;
       setMeta(BD_META[kind], boards.length + " 个板块 · 每个板块一个固定颜色");
     });

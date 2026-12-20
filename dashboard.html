@@ -271,13 +271,16 @@
       <b>该类全部板块都画</b>，不做突出，<b>每个板块一个固定颜色</b>（同名板块始终同色，颜色避开红绿两个涨跌语义色）。
       悬停时离鼠标最近的那条线会加粗、其余压暗，提示里点名它，并列出当日流入 / 流出各前 3。
       横轴从左到右是由远到近的交易日，提示里同时给出 Day N（距今 N 个交易日，Day0 = 最新）。
-      个别板块某些日子没有数据，线会直接连过去。</p>
+      个别板块某些日子没有数据，线会直接连过去。
+      <b>图例在每张图下面</b>：全部板块逐项列出（色点 + 名称），悬停图例可高亮对应曲线。</p>
     <p class="em-sub"><span class="in">行业板块</span> · 全部板块，每个板块一条线
       <span class="meta" id="em-bd-industry-meta">加载中…</span></p>
     <div class="em-chart" id="em-bd-industry"></div>
+    <div class="em-bd-legend" id="em-bd-industry-legend"></div>
     <p class="em-sub"><span class="out">概念板块</span> · 全部板块，每个板块一条线
       <span class="meta" id="em-bd-concept-meta">加载中…</span></p>
     <div class="em-chart" id="em-bd-concept"></div>
+    <div class="em-bd-legend" id="em-bd-concept-legend"></div>
   </div>
 
   <!-- 行业 / 概念板块多周期：每个周期单独排名（收盘后构建快照） -->
