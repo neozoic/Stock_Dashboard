@@ -226,6 +226,22 @@
     });
   }
 
+  var linked = {};   // 已建立联动的图对（同一对图只 connect 一次）
+
+  // 两张图横轴相同（同一组交易日）→ 光标联动：悬停一张时另一张的指示线、提示框一起动
+  // （ECharts 的 connect：同一 group 的图共享 axisPointer / tooltip 动作）
+  function linkCharts(idA, idB) {
+    var a = charts[idA], b = charts[idB];
+    if (!a || !b || !window.echarts || !window.echarts.connect) return;
+    var gid = "sf-" + idA + "--" + idB;
+    a.group = gid;
+    b.group = gid;
+    if (!linked[gid]) {
+      linked[gid] = true;
+      window.echarts.connect(gid);
+    }
+  }
+
   // 画一对图：每日净额 + 累计净额（从窗口第一天起逐日累加），可选共用图例
   // cfg: { dailyId, cumId, legendId?, dates, items: [{name, values}] }
   function drawPair(cfg) {
@@ -239,6 +255,7 @@
             ["当日流入最多", "当日流出最多"]);
     drawOne(cfg.cumId, items, dates, function (b, i) { return cums[i]; },
             ["累计流入最多", "累计流出最多"]);
+    linkCharts(cfg.dailyId, cfg.cumId);   // 两张图光标联动
     if (cfg.legendId) renderLegend(cfg.legendId, items, [cfg.dailyId, cfg.cumId]);
   }
 
