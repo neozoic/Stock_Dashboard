@@ -627,6 +627,22 @@
     }
   }
 
+  var bdLinked = {};   // 已建立光标联动的图对（同一对图只 connect 一次）
+
+  // 每日净额与累计净额横轴相同（同一组交易日）→ 光标联动：
+  // 悬停一张时另一张的指示线、提示框同步到同一天（2026-12-20 用户要求；ECharts 的 connect，同 group 共享动作）
+  function linkBdPair(kind) {
+    var a = getChart(BD_CHART[kind].daily), b = getChart(BD_CHART[kind].cum);
+    if (!a || !b || !window.echarts || !window.echarts.connect) return;
+    var gid = "em-bd-" + kind;
+    a.group = gid;
+    b.group = gid;
+    if (!bdLinked[gid]) {
+      bdLinked[gid] = true;
+      window.echarts.connect(gid);
+    }
+  }
+
   function renderBoardDaily(d) {
     var dates = d.dates || [];
     var n = dates.length;
@@ -644,6 +660,7 @@
       });
       drawBoardLines(BD_CHART[kind].cum, boards, dates,
                      function (b, i) { return cums[i]; }, ["累计流入最多", "累计流出最多"]);
+      linkBdPair(kind);   // 每日 ↔ 累计 两张图光标联动
       // 两张图共用一份图例（同一个板块在两张图里是同一个颜色）
       renderBoardLegend(BD_LEGEND[kind], boards, [BD_CHART[kind].daily, BD_CHART[kind].cum]);
       var inN = 0, outN = 0;
