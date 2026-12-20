@@ -3046,7 +3046,10 @@ def em_flow_group(base):
               and 0 <= dh.find('id="em-top20-board"') < dh.find('id="em-board-daily"')
               < dh.find('id="em-board-multi"')
               and 'id="em-bd-industry"' in dh and 'id="em-bd-concept"' in dh
-              and 'id="em-bd-industry-legend"' in dh and 'id="em-bd-concept-legend"' in dh, "")
+              and 'id="em-bd-industry-legend"' in dh and 'id="em-bd-concept-legend"' in dh
+              and 'id="em-bd-industry-cum"' in dh and 'id="em-bd-concept-cum"' in dh
+              and 'id="em-bd-industry-cum-legend"' in dh and 'id="em-bd-concept-cum-legend"' in dh,
+              "")
     else:
         check("dashboard.html 存在", False, "")
     if os.path.exists(_js):
@@ -3086,6 +3089,9 @@ def em_flow_group(base):
         check("em_panels.js 给连续曲线画图例（全部板块：色点 + 名称，悬停高亮）",
               '"em-bd-industry-legend"' in js and '"em-bd-concept-legend"' in js
               and "em-bd-chip" in js, "")
+        check("em_panels.js 每日净额之外再画累计净额（逐日累加，两张图共用同一套画法）",
+              "function drawBoardLines(" in js and '"em-bd-industry-cum"' in js
+              and '"em-bd-concept-cum"' in js and "acc += v || 0" in js, "")
         node = shutil.which("node")
         if node:
             r = subprocess.run([node, "--check", _js], capture_output=True, text=True,
