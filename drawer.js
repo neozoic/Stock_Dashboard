@@ -717,6 +717,19 @@
     '        <div class="dr-loading-text" id="dr-loading-text">加载中…</div>',
     '      </div>',
     '    </div>',
+    // ---- 主力资金连续曲线（每日 / 累计，2026-12-20 用户要求）----
+    // 必须是 #dr-chart 的**兄弟节点**、放在它后面：#dr-chart 的高度由 JS 按像素定（会高过面板），
+    // 这一块 flex: none，不抢它的高度。港股 / 加密货币 / 场外基金没有数据时整块隐藏。
+    '    <div class="dr-flow" id="dr-flow" hidden>',
+    '      <div class="dr-flow-h">主力资金 · 每日净额（左）与累计净额（右）',
+    '        <span class="meta" id="dr-flow-meta">加载中…</span></div>',
+    '      <div class="sf-pair">',
+    '        <div class="sf-col"><div class="sf-cap">每日净额</div>',
+    '          <div class="dr-flow-chart" id="dr-flow-daily"></div></div>',
+    '        <div class="sf-col"><div class="sf-cap">累计净额（逐日累加）</div>',
+    '          <div class="dr-flow-chart" id="dr-flow-cum"></div></div>',
+    '      </div>',
+    '    </div>',
     '    <div class="drawer-foot" id="dr-foot"></div>',
     // ---- 登记操作条 ----
     // ⚠️ 必须是 #dr-foot 的**兄弟节点** —— #dr-foot 的 innerHTML 会被 4 处
@@ -1122,6 +1135,8 @@
       var drw = document.getElementById("drawer");
       if (dr.last && drw && drw.classList.contains("open")) renderStockChart(dr.last);
       else drChart.resize({ silent: true });
+      // 侧栏里的主力资金连续曲线（每日 / 累计）也跟着窗口尺寸走
+      if (window.StockFlow) window.StockFlow.resize();
     });
 
     // ---- 登记操作条 ----
@@ -1268,8 +1283,47 @@
     drChart.resize({ silent: true });
     loadStockChart();
     loadPosition();     // 与 K 线请求并行，到达顺序不定 —— 两边都覆盖
+    loadDrFlow(code);   // 主力资金连续曲线（每日 / 累计）
     // 名称/标签可能要从汇总表补（?code= 直达时汇总还没到）
     fillDrawerMeta();
+  }
+
+  // ---------- 主力资金连续曲线（每日 / 累计，2026-12-20 用户要求）----------
+  // 只画当前这一只；颜色优先用自选页算好的全表（StockFlow.colorOf），保证与页面底部那块同色。
+  var drFlowSeq = 0;
+
+  function loadDrFlow(code) {
+    var box = document.getElementById("dr-flow");
+    if (!box) return;
+    var meta = document.getElementById("dr-flow-meta");
+    var seq = ++drFlowSeq;
+    if (!window.StockFlow) { box.hidden = true; return; }
+    // 港股 / 加密货币 / 场外基金没有东财主力资金数据
+    if (!/^\d{6}(\.(SH|SZ|BJ))?$/i.test(code || "")) { box.hidden = true; return; }
+    box.hidden = false;
+    // 换标的：先把上一只的曲线清掉，别让"新标题 + 旧图"停留
+    window.StockFlow.clear("dr-flow-daily", "dr-flow-cum");
+    meta.textContent = "加载中…";
+    fetch("/api/em/stock-daily?codes=" + encodeURIComponent(code), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (o) {
+        if (seq !== drFlowSeq) return;
+        if (!o || o.ok !== true) throw new Error((o && o.message) || "取数失败");
+        var d = o.data || {};
+        var st = (d.stocks || [])[0];
+        if (!st) { meta.textContent = "该标的无主力资金数据"; return; }
+        window.StockFlow.drawPair({
+          dailyId: "dr-flow-daily", cumId: "dr-flow-cum", dates: d.dates || [],
+          items: [{ name: dr.name, color: window.StockFlow.colorOf(code) || st.color,
+                    values: st.values }]
+        });
+        meta.textContent = (d.dates && d.dates.length ? d.dates[d.dates.length - 1] : "--") +
+          " · " + (d.dates || []).length + " 个交易日";
+      })
+      .catch(function (e) {
+        if (seq !== drFlowSeq) return;
+        meta.textContent = "加载失败：" + ((e && e.message) || "网络错误");
+      });
   }
 
   function closeDrawer() {

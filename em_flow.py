@@ -49,7 +49,7 @@ __all__ = [
     "day_flow", "top20_flow", "top20_board_flow", "top20_multi", "search",
     "BOARD_MULTI_PERIODS", "board_universe", "rank_board_period",
     "build_board_multi", "load_board_multi_snapshot",
-    "load_board_universe", "board_daily_series",
+    "load_board_universe", "board_daily_series", "stock_daily_series",
 ]
 
 UT = "b2884a393a59ad64002292a3e90d46a5"          # 东财页面同款 token
@@ -999,3 +999,59 @@ def board_daily_series(days=160):
             b["color"] = cmap.get(b["name"], "")
     _daily_cache = {"sig": sig, "data": out}
     return out
+
+
+def stock_daily_series(codes, days=120):
+    """多只 A 股近 N 个交易日的**当日**主力净额（东方财富日线资金流，按只取、带 TTL 缓存）。
+
+    返回 `{"dates": [...], "stocks": [{code, values, color}], "skipped": [code, ...]}`：
+    - `dates` 是所有标的日期的并集（升序）；`values[i]` 是该标的在 `dates[i]` 当日的主力净额
+      （元，取整），当天没有数据就是 `None`
+    - 颜色按**代码**分配（`sector_map.assign_colors`，同一组代码永远同一张颜色表）
+    - 港股 / 加密货币等非 6 位 A 股代码没有主力资金数据，进 `skipped`；单只取数失败也进 `skipped`
+    - 按 Day0（最新一天）的每日净额从大到小排
+    """
+    want, seen, skipped = [], set(), []
+    for c in codes or []:
+        s = str(c or "").strip()
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        try:
+            want.append((s, secid_of(s)))
+        except ValueError:
+            skipped.append(s)
+    if not want:
+        raise EmFlowError("没有可取数的 A 股代码")
+    res = _batch(lambda sid: day_flow(sid, days), [sid for _c, sid in want])
+    series, dates = {}, set()
+    for code, sid in want:
+        d = res.get(sid)
+        if not d:
+            skipped.append(code)
+            continue
+        m = {}
+        for it in d:
+            dt, v = it.get("date"), it.get("main")
+            if dt and v is not None:
+                m[dt] = v
+        if not m:
+            skipped.append(code)
+            continue
+        series[code] = m
+        dates.update(m.keys())
+    dates = sorted(dates)
+    import sector_map
+    cmap = sector_map.assign_colors(sorted(series.keys()))
+    stocks = []
+    for code, m in series.items():
+        vals = []
+        for dt in dates:
+            v = m.get(dt)
+            try:
+                vals.append(None if v is None else int(round(float(v))))
+            except (TypeError, ValueError):
+                vals.append(None)
+        stocks.append({"code": code, "values": vals, "color": cmap.get(code, "")})
+    stocks.sort(key=lambda b: (b["values"][-1] is None, -(b["values"][-1] or 0), b["code"]))
+    return {"dates": dates, "stocks": stocks, "skipped": skipped}

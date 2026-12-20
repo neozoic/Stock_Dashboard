@@ -673,6 +673,10 @@ def main() -> int:
     if etag:
         st, b, ms, hdrs = http(f"{base}/echarts.min.js", headers={"If-None-Match": etag})
         check("带 If-None-Match 返回 304", st == 304, f"status={st}")
+    # 自选主力资金连续曲线的两个静态文件（2026-12-20）—— 放在 ETag 检查**之后**，别把 hdrs 覆盖掉
+    for _sf in ("stock_flow.js", "stock_flow.css"):
+        st, b, ms, hdrs = http(f"{base}/{_sf}")
+        check(f"GET /{_sf} 返回 200（静态白名单内）", st == 200, f"status={st}, {len(b)}B")
 
     # ---------- 4. 路径穿越防御 ----------
     print("\n[4] 路径穿越防御")
@@ -1149,6 +1153,9 @@ def main() -> int:
               all(x in dj for x in ("dr-loading", "showDrLoading", "hideDrLoading",
                                     "dr.last = null", "AbortController"))
               and dj.count("dr.last = null") >= 2, "")
+        check("drawer.js 侧栏含主力资金连续曲线（每日 / 累计），打开标的时加载",
+              all(x in dj for x in ('id="dr-flow"', "dr-flow-daily", "dr-flow-cum",
+                                    "loadDrFlow", "loadDrFlow(code)")), "")
     else:
         check("GET /drawer.js", False, f"status={st6d}")
 
@@ -1562,6 +1569,10 @@ def main() -> int:
                   'id="wl-q"' in wh and 'id="wl-body"' in wh, "")
             check("watch.html 引用 drawer.js 与 drawer.css",
                   'src="drawer.js"' in wh and 'href="drawer.css"' in wh, "")
+            check("watch.html 底部有自选主力资金连续曲线（每日 / 累计两张图 + 共用图例）",
+                  'id="wl-flow"' in wh and 'id="wl-flow-daily"' in wh and 'id="wl-flow-cum"' in wh
+                  and 'id="wl-flow-legend"' in wh and 'src="stock_flow.js"' in wh
+                  and 'href="stock_flow.css"' in wh, "")
             check("watch.html 含八列表头",
                   all(x in wh for x in ("标的名称", "标的代码", "盈亏", "盈亏比",
                                         "现价", "成本", "数量", "提醒")), "")
@@ -3004,6 +3015,28 @@ def em_flow_group(base):
         check("GET /api/em/board-daily：板块名单未生成时返回 502 并带原因",
               st == 502 and d.get("ok") is False and bool(d.get("message")),
               f"status={st} {d.get('message') or ''}")
+
+    # ---- 自选标的每日主力净额（2026-12-20）：自选页底部与详情侧栏的连续曲线用 ----
+    st, d = _em_get("/api/em/stock-daily?codes=600519.SH,000001.SZ,BTCUSDT")
+    dd = d.get("data") or {}
+    if st == 200 and d.get("ok") is True:
+        _sts = dd.get("stocks") or []
+        check("GET /api/em/stock-daily：日期并集 + 每只一条序列（值长度与天数一致）",
+              len(dd.get("dates") or []) >= 60 and len(_sts) == 2
+              and all(len(s.get("values") or []) == len(dd["dates"]) for s in _sts),
+              f"status={st} 交易日={len(dd.get('dates') or [])} 有数据={len(_sts)}")
+        check("stock-daily：非 A 股代码进 skipped；每只一个固定颜色",
+              dd.get("skipped") == ["BTCUSDT"]
+              and all(isinstance(s.get("color"), str) and s["color"].startswith("#")
+                      and len(s["color"]) == 7 for s in _sts)
+              and len({s["color"] for s in _sts}) == len(_sts),
+              f"skipped={dd.get('skipped')}")
+    else:
+        check("GET /api/em/stock-daily：上游不可用时返回 502 并带原因",
+              st == 502 and d.get("ok") is False and bool(d.get("message")),
+              f"status={st} {d.get('message') or ''}")
+    st, d = _em_get("/api/em/stock-daily")
+    check("stock-daily 不带 codes → 400", st == 400 and d.get("ok") is False, f"status={st}")
 
     st, d = _em_get("/api/em/search?q=600519")
     check("GET /api/em/search?q=600519 命中贵州茅台",

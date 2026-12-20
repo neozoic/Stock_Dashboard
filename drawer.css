@@ -9,6 +9,9 @@
    （页面样式在后面，仍能覆盖这里的规则 —— 与 select.html 原有语义一致）
    ============================================================ */
 
+/* 主力资金连续曲线的共用样式（.sf-pair / .sf-chip …）：侧栏里也有一份 */
+@import url("stock_flow.css");
+
 /* ---------- 命中方法标签（drawer 的 renderMethodTags 产出 <span class="sel-tag">） ----------
    ⚠️ 必须放在这里而不是 select.html：watch.html 没有选股汇总，
    但它也要显示这些标签（用户加自选时可能带上标签），缺了就是裸文字。 */
@@ -129,6 +132,16 @@
 .dr-legend .lg-zxt1 { background: #e8ecf3; }
 .dr-legend .lg-zxt2 { background: #e8b33e; }
 .drawer-chart { flex: 1; min-height: 0; position: relative; }
+/* ---------- 主力资金连续曲线（每日 / 累计，2026-12-20 用户要求）----------
+   flex: none —— 不抢 #dr-chart 的高度（它由 JS 按像素定，会高过面板，面板自己上下滚） */
+.dr-flow { flex: none; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-1); }
+.dr-flow[hidden] { display: none; }
+.dr-flow-h {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px;
+  font-size: var(--t-12); color: var(--ink-1); font-weight: 600; margin-bottom: 6px;
+}
+.dr-flow-h .meta { font-size: var(--t-10); color: var(--ink-3); font-weight: 400; margin-left: auto; }
+.dr-flow-chart { width: 100%; height: 240px; }
 /* 图表区加载/错误占位符：铺满整个 #dr-chart、背景不透明 ——
    切换标的时上一只的 K 线必须被彻底挡住（drawer.js 还会先 clear()，双保险）。
    ⚠️ [hidden] 规则不能省：上面的 display:flex 会覆盖浏览器默认的 hidden 样式 */

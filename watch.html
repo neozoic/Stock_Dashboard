@@ -8,6 +8,7 @@
 <!-- 侧栏样式：必须在页面 <style> 之前，页面样式才能覆盖它 -->
 <link rel="stylesheet" href="drawer.css">
 <link rel="stylesheet" href="watch_dyn.css">
+<link rel="stylesheet" href="stock_flow.css">
 <script src="echarts.min.js"></script>
 <style>
   /* ============ 页面专属样式 ============
@@ -15,6 +16,9 @@
      已在 common.css 里定义；侧栏在 drawer.css。 */
 
   .wrap { max-width: 1560px; }
+
+  /* ---------- 自选主力资金连续曲线（2026-12-20 用户要求）---------- */
+  .wl-flow-chart { width: 100%; height: 360px; }
 
   /* ---------- 统计条（照抄 select.html 的 .ov-stats，它不在 common.css 里） ---------- */
   .ov-stats {
@@ -234,10 +238,31 @@
     <div class="ov-stats" id="wl-stats"></div>
     <div id="wl-body"></div>
   </div>
+
+  <!-- 自选标的的主力资金连续曲线（2026-12-20 用户要求）：每日净额 / 累计净额 -->
+  <div class="sec-title">自选主力资金</div>
+  <div class="card" id="wl-flow">
+    <h2>自选标的 · 主力资金连续曲线 · 每日净额与累计净额 <span class="meta" id="wl-flow-meta">加载中…</span></h2>
+    <p class="hint">自选清单里的 A 股各一条线：<b>每日净额</b>是当日主力净流入（超大单 + 大单，东方财富口径），
+      <b>累计净额</b>从窗口第一天起逐日累加。每只一个固定颜色，两张图共用下面一份图例；
+      悬停图例时两张图里的同一条线一起高亮。港股、加密货币、场外基金没有主力资金数据，不画。</p>
+    <div class="sf-pair">
+      <div class="sf-col">
+        <div class="sf-cap">每日净额</div>
+        <div class="wl-flow-chart" id="wl-flow-daily"></div>
+      </div>
+      <div class="sf-col">
+        <div class="sf-cap">累计净额（逐日累加）</div>
+        <div class="wl-flow-chart" id="wl-flow-cum"></div>
+      </div>
+    </div>
+    <div class="sf-legend" id="wl-flow-legend"></div>
+  </div>
 </main>
 
 <script src="common.js"></script>
 <script src="clock.js"></script>
+<script src="stock_flow.js"></script>
 <script src="drawer.js"></script>
 <script src="watch_dyn.js"></script>
 <script>
@@ -452,6 +477,62 @@
     return true;
   }
 
+  // ============ 自选主力资金连续曲线（2026-12-20 用户要求）============
+  // 自选清单里的 A 股各一条线，每日 / 累计两张图并排、共用图例。
+  // 日线数据一天才变一次：自选没变就不重取（清单每 15 秒刷新一次，不能每次都打上游）。
+  var flowSig = null, flowSeq = 0;
+
+  function syncFlow(items) {
+    if (!window.StockFlow) return;
+    var meta = document.getElementById("wl-flow-meta");
+    var nameOf = {}, codes = [];
+    (items || []).forEach(function (it) {
+      if (/^\d{6}(\.(SH|SZ|BJ))?$/i.test(it.code || "")) {
+        codes.push(it.code);
+        nameOf[it.code] = it.name || it.code;
+      }
+    });
+    var sig = codes.join(",");
+    if (sig === flowSig) return;
+    flowSig = sig;
+    var seq = ++flowSeq;
+    if (!codes.length) {
+      meta.textContent = "自选清单里没有 A 股";
+      window.StockFlow.clear("wl-flow-daily", "wl-flow-cum");
+      document.getElementById("wl-flow-legend").innerHTML = "";
+      return;
+    }
+    meta.textContent = "加载中…";
+    fetch("/api/em/stock-daily?codes=" + encodeURIComponent(codes.join(",")), { cache: "no-store" })
+      .then(function (r) { return r.json(); })
+      .then(function (o) {
+        if (seq !== flowSeq) return;
+        if (!o || o.ok !== true) throw new Error((o && o.message) || "取数失败");
+        var d = o.data || {};
+        var stocks = d.stocks || [];
+        var cmap = {};
+        stocks.forEach(function (b) { cmap[b.code] = b.color; });
+        // 颜色表交给侧栏：侧栏里打开同一只时用同一个颜色
+        window.StockFlow.setColors(cmap);
+        window.StockFlow.drawPair({
+          dailyId: "wl-flow-daily", cumId: "wl-flow-cum", legendId: "wl-flow-legend",
+          dates: d.dates || [],
+          items: stocks.map(function (b) {
+            return { name: nameOf[b.code] || b.code, color: b.color, values: b.values };
+          })
+        });
+        var skipped = (d.skipped || []).length;
+        meta.textContent = (d.dates && d.dates.length ? d.dates[d.dates.length - 1] : "--") +
+          " · " + (d.dates || []).length + " 个交易日 · " + stocks.length + " 只 A 股" +
+          (skipped ? "（" + skipped + " 只无主力资金数据）" : "");
+      })
+      .catch(function (e) {
+        if (seq !== flowSeq) return;
+        flowSig = null;      // 下次清单刷新时重试
+        meta.textContent = "加载失败：" + ((e && e.message) || "网络错误");
+      });
+  }
+
   function loadList() {
     var seq = ++wlSeq;
     return fetch("/api/watchlist", { cache: "no-store" })
@@ -465,6 +546,7 @@
         }
         var items = d.items || [];
         var summary = d.summary || null;
+        syncFlow(items);
         // 结构没变 → 只更新数值（不重建 DOM，打断不了用户的点击）
         if (_sameStructure(lastItems, items) &&
             updateListCells(items)) {

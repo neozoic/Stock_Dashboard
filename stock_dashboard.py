@@ -3264,7 +3264,8 @@ class Handler(BaseHTTPRequestHandler):
         # ⚠️ 全部走 em_flow（只用标准库），**不碰通达信、不占 TQ 槽位**。
         elif route in ("/api/em/ranking", "/api/em/top20-flow",
                        "/api/em/top20-multi", "/api/em/top20-board",
-                       "/api/em/board-multi", "/api/em/board-daily", "/api/em/search"):
+                       "/api/em/board-multi", "/api/em/board-daily", "/api/em/stock-daily",
+                       "/api/em/search"):
             self._serve_em(route)
         else:
             # 兜底：仅放行显式白名单内的静态文件（前端实际需要的资源）。
@@ -3287,6 +3288,8 @@ class Handler(BaseHTTPRequestHandler):
                 "em_panels.css": "text/css; charset=utf-8",
                 "watch_dyn.js": "application/javascript; charset=utf-8",
                 "watch_dyn.css": "text/css; charset=utf-8",
+                "stock_flow.js": "application/javascript; charset=utf-8",
+                "stock_flow.css": "text/css; charset=utf-8",
                 "echarts.min.js": "application/javascript; charset=utf-8",
                 "mock_data.js": "application/javascript; charset=utf-8",
                 "favicon.ico": "image/x-icon",
@@ -4438,6 +4441,16 @@ class Handler(BaseHTTPRequestHandler):
             elif route == "/api/em/board-daily":
                 # 板块每日主力净额（本地归档，只读、不走上游）：给首页的连续曲线用
                 data = em_flow.board_daily_series(160)
+            elif route == "/api/em/stock-daily":
+                # 自选标的的每日主力净额（东财日线资金流，按只取、带缓存）：自选页与侧栏的连续曲线用
+                raw = (qs.get("codes", [""])[0] or "")
+                codes = [c.strip() for c in raw.split(",") if c.strip()][:200]
+                if not codes:
+                    self._send_json_response(400, {
+                        "ok": False, "code": 400, "error": "bad_request",
+                        "message": "codes 不能为空（逗号分隔的 6 位 A 股代码）"})
+                    return
+                data = em_flow.stock_daily_series(codes, 120)
             else:
                 q = (qs.get("q", [""])[0] or "").strip()
                 if not q:
