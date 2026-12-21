@@ -714,6 +714,8 @@
     }).join("");
     tb.innerHTML = head + "<tbody>" +
       (body || '<tr><td class="l dim" colspan="11">没有匹配的标的</td></tr>') + "</tbody>";
+    // 表格重渲染后把"表格 hover 联动"的高亮补回来（dashboard.html 里的 __tableHoverSync）
+    if (window.__tableHoverSync) window.__tableHoverSync();
     var r = state.ranking || {};
     setMeta("em-rank-meta",
       "显示前 " + rows.length + " 只 · 全市场 " + (r.total || "--") + " 只 · 数据来自东方财富" +

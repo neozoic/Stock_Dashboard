@@ -129,6 +129,12 @@
   }
   table.dash tbody tr:nth-child(even) td { background-color: rgba(255, 255, 255, .016); }
   table.dash tbody tr:hover td { background-color: rgba(255, 255, 255, .03); }
+  /* 表格 hover 联动（2026-12-21 用户要求）：鼠标停在某只标的上 → 本页各表里同一只标的一起高亮。
+     tr.is-hl = 单只标的一行（日线回看 TOP 表）；td.is-hl = 双列表里某一侧的 4 个单元格 */
+  table.dash tbody tr.is-hl td,
+  table.dash tbody tr td.is-hl { background-color: rgba(79, 156, 249, .15); }
+  table.dash tbody tr.is-hl td:first-child,
+  table.dash tbody tr td.is-hl:first-child { box-shadow: inset 2px 0 0 var(--info); }
   table.dash tbody tr:last-child td { border-bottom: 0; }
   table.dash .rank { width: 34px; }
   table.dash .num {
@@ -593,6 +599,15 @@ function fmt(v) {
   return escapeHtml(v);
 }
 
+// 股票代码归一成 6 位字符串（同花顺表里 2286 是 002286；em 排行表里本来就是 "000066"）
+function normCode(v) {
+  if (v === null || v === undefined) return "";
+  let s = String(v).trim().toUpperCase();
+  s = s.replace(/\.(SH|SZ|BJ)$/, "");
+  if (/^\d{1,6}$/.test(s)) return s.padStart(6, "0");
+  return s;
+}
+
 // 统一金额解析:"亿/万/%"字符串 → 亿为单位的数值;无效输入返回 null
 function parseYi(v) {
   if (v === null || v === undefined || v === "") return null;
@@ -701,26 +716,30 @@ function renderDualStockTable(tbody, topRows, botRows) {
     if (L) {
       const code = fmt(L["股票代码"]);
       const name = fmt(L["股票简称"]);
+      const lc = normCode(L["股票代码"]);
+      const la = lc ? ` data-code="${lc}"` : "";
       const nameCell = code
         ? `<div class="n1">${rankBadge(i)}${name}</div><div class="sub-name">${code}</div>`
         : `<div class="n1">${rankBadge(i)}${name}</div>`;
-      html += `<td class="left name-cell" style="text-align:left">${nameCell}</td>`;
-      html += `<td class="num left ${cls(L["涨跌幅"])}">${fmt(L["涨跌幅"])}</td>`;
-      if (hasInflow) html += `<td class="num left ${cls(L["流入资金"])}">${fmt(L["流入资金"])}</td>`;
-      html += `<td class="num net left ${cls(L["净额"])}" style="${netBarStyle(L["净额"], maxL)}">${fmt(L["净额"])}</td>`;
+      html += `<td class="left name-cell" style="text-align:left"${la}>${nameCell}</td>`;
+      html += `<td class="num left ${cls(L["涨跌幅"])}"${la}>${fmt(L["涨跌幅"])}</td>`;
+      if (hasInflow) html += `<td class="num left ${cls(L["流入资金"])}"${la}>${fmt(L["流入资金"])}</td>`;
+      html += `<td class="num net left ${cls(L["净额"])}" style="${netBarStyle(L["净额"], maxL)}"${la}>${fmt(L["净额"])}</td>`;
     } else {
       html += `<td class="left"></td><td class="left"></td>` + (hasInflow ? `<td class="left"></td>` : '') + `<td class="left"></td>`;
     }
     if (R) {
       const code = fmt(R["股票代码"]);
       const name = fmt(R["股票简称"]);
+      const rc = normCode(R["股票代码"]);
+      const ra = rc ? ` data-code="${rc}"` : "";
       const nameCell = code
         ? `<div class="n1">${rankBadge(i)}${name}</div><div class="sub-name">${code}</div>`
         : `<div class="n1">${rankBadge(i)}${name}</div>`;
-      html += `<td class="right name-cell" style="text-align:left">${nameCell}</td>`;
-      html += `<td class="num right ${cls(R["涨跌幅"])}">${fmt(R["涨跌幅"])}</td>`;
-      if (hasOutflow) html += `<td class="num right ${cls(R["流出资金"])}">${fmt(R["流出资金"])}</td>`;
-      html += `<td class="num net right ${cls(R["净额"])}" style="${netBarStyle(R["净额"], maxR)}">${fmt(R["净额"])}</td>`;
+      html += `<td class="right name-cell" style="text-align:left"${ra}>${nameCell}</td>`;
+      html += `<td class="num right ${cls(R["涨跌幅"])}"${ra}>${fmt(R["涨跌幅"])}</td>`;
+      if (hasOutflow) html += `<td class="num right ${cls(R["流出资金"])}"${ra}>${fmt(R["流出资金"])}</td>`;
+      html += `<td class="num net right ${cls(R["净额"])}" style="${netBarStyle(R["净额"], maxR)}"${ra}>${fmt(R["净额"])}</td>`;
     } else {
       html += `<td class="right"></td><td class="right"></td>` + (hasOutflow ? `<td class="right"></td>` : '') + `<td class="right"></td>`;
     }
@@ -728,6 +747,7 @@ function renderDualStockTable(tbody, topRows, botRows) {
   }
   html += '</tbody>';
   tbody.innerHTML = html;
+  if (window.__tableHoverSync) window.__tableHoverSync();
 }
 
 function renderDualIndustryTable(tbody, topRows, botRows, kind) {
@@ -765,16 +785,20 @@ function renderDualIndustryTable(tbody, topRows, botRows, kind) {
     const R = (botRows || [])[i];
     html += '<tr>';
     if (L) {
-      html += `<td class="left name-cell" style="text-align:left"><div class="n1">${rankBadge(i)}${fmt(L["行业"])}</div></td>`;
-      html += `<td class="num left ${cls(L["行业-涨跌幅"])}">${fmt(L["行业-涨跌幅"])}</td>`;
-      html += `<td class="num net left ${cls(L["净额"])}" style="${netBarStyle(L["净额"], maxL)}">${fmt(L["净额"])}</td>`;
+      const ln = L["行业"] === null || L["行业"] === undefined ? "" : String(L["行业"]);
+      const la = ln ? ` data-board="${escapeHtml(ln)}"` : "";
+      html += `<td class="left name-cell" style="text-align:left"${la}><div class="n1">${rankBadge(i)}${fmt(L["行业"])}</div></td>`;
+      html += `<td class="num left ${cls(L["行业-涨跌幅"])}"${la}>${fmt(L["行业-涨跌幅"])}</td>`;
+      html += `<td class="num net left ${cls(L["净额"])}" style="${netBarStyle(L["净额"], maxL)}"${la}>${fmt(L["净额"])}</td>`;
     } else {
       html += `<td class="left"></td><td class="left"></td><td class="left"></td>`;
     }
     if (R) {
-      html += `<td class="right name-cell" style="text-align:left"><div class="n1">${rankBadge(i)}${fmt(R["行业"])}</div></td>`;
-      html += `<td class="num right ${cls(R["行业-涨跌幅"])}">${fmt(R["行业-涨跌幅"])}</td>`;
-      html += `<td class="num net right ${cls(R["净额"])}" style="${netBarStyle(R["净额"], maxR)}">${fmt(R["净额"])}</td>`;
+      const rn = R["行业"] === null || R["行业"] === undefined ? "" : String(R["行业"]);
+      const ra = rn ? ` data-board="${escapeHtml(rn)}"` : "";
+      html += `<td class="right name-cell" style="text-align:left"${ra}><div class="n1">${rankBadge(i)}${fmt(R["行业"])}</div></td>`;
+      html += `<td class="num right ${cls(R["行业-涨跌幅"])}"${ra}>${fmt(R["行业-涨跌幅"])}</td>`;
+      html += `<td class="num net right ${cls(R["净额"])}" style="${netBarStyle(R["净额"], maxR)}"${ra}>${fmt(R["净额"])}</td>`;
     } else {
       html += `<td class="right"></td><td class="right"></td><td class="right"></td>`;
     }
@@ -782,6 +806,7 @@ function renderDualIndustryTable(tbody, topRows, botRows, kind) {
   }
   html += '</tbody>';
   tbody.innerHTML = html;
+  if (window.__tableHoverSync) window.__tableHoverSync();
 }
 
 function hhmmssToMin(hhmmss) {
@@ -1537,7 +1562,8 @@ function renderDailyDetailTable(id, rows, label) {
   const maxNet = maxAbsNet(rows);
   let html = `<thead><tr><th style="width:42px">#</th><th style="width:96px">代码</th><th>名称</th><th class="num" style="width:72px">涨跌幅</th><th class="num" style="width:96px">${label}</th></tr></thead><tbody>`;
   rows.forEach((r, i) => {
-    html += `<tr>
+    const cd = normCode(r["股票代码"]);
+    html += `<tr${cd ? ` data-code="${cd}"` : ""}>
       <td class="rank">${rankBadge(i)}</td>
       <td>${fmt(r["股票代码"])}</td>
       <td>${fmt(r["股票简称"])}</td>
@@ -1547,6 +1573,7 @@ function renderDailyDetailTable(id, rows, label) {
   });
   html += "</tbody>";
   tbl.innerHTML = html;
+  if (window.__tableHoverSync) window.__tableHoverSync();
 }
 
 async function fetchPeriodData() {
@@ -1780,6 +1807,53 @@ requestAnimationFrame(() => {
   Object.values(charts).forEach(c => c.resize({silent: true}));
   dailyTopChart.resize({silent: true});
 });
+
+// ============ 表格 hover 联动（2026-12-21 用户要求）============
+// 鼠标停在某只标的上（本页任一张表里）→ 其他表格里同一只标的一起高亮。
+// 个股按 6 位代码匹配（全市场主力资金排行 / 个股资金 TOP / 日线回看 TOP）；
+// 行业 / 概念按板块名匹配（行业资金 TOP / 概念板块 TOP 两张表）。
+// 事件委托在 document 上：表格每 10 秒重渲染也不用重新绑定。
+(function () {
+  let hlKey = "";
+  function matchInTables(attr, val) {
+    document.querySelectorAll("table [" + attr + "]").forEach(x => {
+      const v = attr === "data-code"
+        ? normCode(x.getAttribute("data-code"))
+        : x.getAttribute("data-board");
+      if (v === val) x.classList.add("is-hl");
+    });
+  }
+  function clearHl() {
+    if (!hlKey) return;
+    hlKey = "";
+    document.querySelectorAll("table .is-hl").forEach(el => el.classList.remove("is-hl"));
+  }
+  function applyHl(el) {
+    const code = el.getAttribute("data-code");
+    const board = el.getAttribute("data-board");
+    const attr = code ? "data-code" : (board ? "data-board" : "");
+    if (!attr) { clearHl(); return; }
+    const val = code ? normCode(code) : board;
+    const key = attr + ":" + val;
+    if (!val || key === hlKey) return;
+    clearHl();
+    hlKey = key;
+    matchInTables(attr, val);
+  }
+  document.addEventListener("mouseover", function (e) {
+    const t = e.target && e.target.closest ? e.target.closest("[data-code], [data-board]") : null;
+    if (t && t.closest("table")) applyHl(t);
+    else clearHl();
+  });
+  document.addEventListener("mouseleave", clearHl);
+  // 表格重渲染（10 秒一次）后把当前悬停中的高亮补回来
+  window.__tableHoverSync = function () {
+    if (!hlKey) return;
+    document.querySelectorAll("table .is-hl").forEach(el => el.classList.remove("is-hl"));
+    const cut = hlKey.indexOf(":");
+    matchInTables(hlKey.slice(0, cut), hlKey.slice(cut + 1));
+  };
+})();
 
 fetchData();
 fetchTrend();

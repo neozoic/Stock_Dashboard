@@ -127,6 +127,9 @@ table.em-table tbody td.name { color: var(--ink-1); font-weight: 600; }
 table.em-table tbody tr { cursor: pointer; }
 table.em-table tbody tr:hover td { background: rgba(255, 255, 255, .03); }
 table.em-table tbody tr.is-sel td { background: var(--info-wash); }
+/* 表格 hover 联动（2026-12-21 用户要求）：本页其他表格里同一只标的一起高亮 */
+table.em-table tbody tr.is-hl td { background: rgba(79, 156, 249, .15); }
+table.em-table tbody tr.is-hl td:first-child { box-shadow: inset 2px 0 0 var(--info); }
 table.em-table td.main { font-weight: 700; }
 table.em-table td.dim { color: var(--ink-3); }
 

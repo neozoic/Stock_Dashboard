@@ -3093,6 +3093,10 @@ def em_flow_group(base):
               and dh.count('class="em-bd-pair"') == 2
               and 'id="em-bd-industry-cum-legend"' not in dh,
               "")
+        check("dashboard.html 表格 hover 联动：同一只标的在本页各表一起高亮（data-code / data-board）",
+              "function normCode(" in dh and 'data-code="${lc}"' in dh and 'data-code="${rc}"' in dh
+              and 'data-board="${escapeHtml(ln)}"' in dh and '__tableHoverSync' in dh
+              and 'classList.add("is-hl")' in dh, "")
     else:
         check("dashboard.html 存在", False, "")
     if os.path.exists(_js):
@@ -3132,6 +3136,8 @@ def em_flow_group(base):
         check("em_panels.js 给连续曲线画图例（全部板块：色点 + 名称，悬停高亮）",
               '"em-bd-industry-legend"' in js and '"em-bd-concept-legend"' in js
               and "em-bd-chip" in js and "renderBoardLegend" in js, "")
+        check("em_panels.js 排行表重渲染后补回表格 hover 联动高亮",
+              "__tableHoverSync" in js, "")
         check("em_panels.js 每日净额之外再画累计净额（逐日累加，两张图共用同一套画法）",
               "function drawBoardLines(" in js and '"em-bd-industry-cum"' in js
               and '"em-bd-concept-cum"' in js and "acc += v || 0" in js, "")
