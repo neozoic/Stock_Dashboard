@@ -60,6 +60,7 @@ WM_KEYDOWN = 0x0100
 WM_KEYUP = 0x0101
 WM_COMMAND = 0x0111
 BM_CLICK = 0x00F5
+BN_CLICKED = 0x0000
 IDCANCEL = 2
 IDOK = 1
 VK_CONTROL = 0x11
@@ -816,12 +817,32 @@ def find_dialog(pid, keywords, timeout=6.0, exclude=()):
     return None
 
 
+def _click_control(dlg, btn, ctrl_id):
+    """点击对话框里的按钮控件。返回是否投递成功。
+
+    ⚠️ 必须**优先 PostMessage(dlg, WM_COMMAND, BN_CLICKED|ctrl_id, btn)**：
+    通达信的按钮是皮肤自绘的，真实 Button 控件 vis=False，直接 BM_CLICK
+    对它不触发（2026-12-22 实测：登录框连点 46 次毫无反应）。
+    `WM_COMMAND` 才能让对话框走默认按钮处理（与 tools/tdx_login.py、
+    tools/popup_guard.py 同一招）；且用 PostMessage 而不是 SendMessage ——
+    不发阻塞消息（同指南针退出框的教训：SendMessage 会卡住调用方）。
+    BM_CLICK 只作退路。
+    """
+    ok = False
+    if ctrl_id and ctrl_id > 0:
+        wparam = (BN_CLICKED << 16) | (ctrl_id & 0xFFFF)
+        ok = bool(user32.PostMessageW(dlg, WM_COMMAND, wparam, btn))
+    if not ok:
+        ok = bool(user32.PostMessageW(btn, BM_CLICK, 0, 0))
+    return ok
+
+
 def click_button(dlg, keyword):
-    """在对话框里按文本点按钮（BM_CLICK —— 不动鼠标、不抢用户光标）"""
+    """在对话框里按文本点按钮（不动鼠标、不抢用户光标）"""
     for k in _descendants(dlg, 3):
         if _cls(k) == "Button" and keyword in _text(k):
-            user32.SendMessageW(k, BM_CLICK, 0, 0)
-            return k
+            if _click_control(dlg, k, user32.GetDlgCtrlID(k)):
+                return k
     return None
 
 
@@ -874,35 +895,45 @@ def restart_client(wait=90):
     return False, None
 
 
-def wait_client_ready(pid, timeout=240):
+def wait_client_ready(pid, timeout=480, reclick=45):
     """等客户端起好。返回 (ok, 说明)。
 
     ⚠️ **别用 `tdx_login.is_logged_in()` 判断** —— 它查的是标题里的
     `" - ["`（`LOGGED_IN_MARK`），而客户端刚登录完、版面还没加载时
     标题只有「通达信金融终端V7.72」→ 会**误判成没登录**（2026-12-09 踩到）。
     正确判据是**主窗口 class 出现了**：`TdxW_MainFrame_Class`。
+
+    ⚠️ 登录按钮必须走 `_click_control`（WM_COMMAND），不能 BM_CLICK ——
+    2026-12-22 实测 BM_CLICK 连点 46 次、每次标题都不变，最终超时失败。
+    另外点一次后至少隔 `reclick` 秒再重点：点完登录客户端要等几秒到
+    几分钟才出主窗口，原来每 2 秒就再点一次只会刷屏。冷启动最长 8 分钟
+    （见 tdx_login.login_until_ready）。
     """
     deadline = time.time() + timeout
     clicked = False
+    last_click = 0.0
     while time.time() < deadline:
-        has_main = False
-        for h in _top_windows(pid):
-            if not user32.IsWindowVisible(h):
-                continue
-            cls = _cls(h)
-            if cls == "TdxW_MainFrame_Class":
-                has_main = True
-            elif cls == "#32770":
-                # 登录框 —— 点「登录」
-                for b in _descendants(h, 2):
-                    if _cls(b) == "Button" and _text(b) == "登录":
-                        user32.SendMessageW(b, BM_CLICK, 0, 0)
-                        clicked = True
-                        print("     已点「登录」")
-                        time.sleep(3)
-                        break
+        has_main = any(
+            user32.IsWindowVisible(h) and _cls(h) == "TdxW_MainFrame_Class"
+            for h in _top_windows(pid)
+        )
         if has_main:
             return True, ("已登录并出主窗口" if clicked else "已就绪")
+        if time.time() - last_click >= reclick:
+            did_click = False
+            for h in _top_windows(pid):
+                if did_click:
+                    break
+                if not user32.IsWindowVisible(h) or _cls(h) != "#32770":
+                    continue
+                for b in _descendants(h, 2):
+                    if _cls(b) == "Button" and _text(b) == "登录":
+                        if _click_control(h, b, user32.GetDlgCtrlID(b)):
+                            clicked = True
+                            did_click = True
+                            last_click = time.time()
+                            print("     已点「登录」（WM_COMMAND）")
+                        break
         time.sleep(2)
     return False, "等主窗口超时"
 
@@ -1029,7 +1060,7 @@ def do_download(pid, allow_restart=False, timeout=2400):
             return False, "客户端重启失败"
         pid = new_pid
         # 客户端每次启动都停在登录框 —— 等它出主窗口（必要时点「登录」）
-        ok_ready, why = wait_client_ready(pid, timeout=240)
+        ok_ready, why = wait_client_ready(pid, timeout=480)
         print("     客户端: %s" % why)
         if not ok_ready:
             return False, "客户端没起来"

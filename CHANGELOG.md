@@ -4,6 +4,19 @@
 
 ## [未发布]
 
+### 修复：通达信盘后同步 GUI 兜底点不动「登录」（2026-12-22）
+
+2026-12-22 17:30/18:05 两次盘后同步失败：命令路径没拿到当日数据 → 自动走 GUI 兜底 →
+重启客户端后登录框连点 46 次「登录」均无效 → 等主窗口超时（`客户端没起来`）。
+
+- **根因**：`tools/tdx_afterhours.py::wait_client_ready` 用 `SendMessageW(btn, BM_CLICK)`
+  点登录，而通达信登录按钮是皮肤自绘的（真实 Button 控件 vis=False），BM_CLICK 不触发
+- **修复**：新增 `_click_control()`，优先 `PostMessage(dlg, WM_COMMAND, BN_CLICKED|ctrl_id, btn)`
+  （与 `tdx_login.py` / `popup_guard.py` 同一招）；`click_button`（「是(&Y)」/「连接主站」）
+  也统一走它，BM_CLICK 只作退路；全部改用 PostMessage 不阻塞
+- `wait_client_ready` 点击节流为每 45 秒一次（原来每 2 秒重发并刷屏），等待上限
+  240 → 480 秒（冷启动最长 8 分钟）；超时说明与日志打印更明确
+
 ### 新增：所有表格支持点击表头排序（2026-12-22 用户要求）
 
 凡是表格类，点击表头循环切换：**降序 → 正序 → 默认（接口原始顺序）**；表头右侧有指示箭头
