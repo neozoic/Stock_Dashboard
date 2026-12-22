@@ -688,14 +688,39 @@
     });
   }
 
+  // 表头点击排序（2026-12-22 用户要求）：点击循环 降序 → 正序 → 默认（接口原始顺序）
+  function rankNum(v) {
+    if (v === null || v === undefined || v === "") return null;
+    var n = Number(v);
+    return isNaN(n) ? null : n;
+  }
+  function rankGetter(it, key) {
+    if (!it) return null;
+    if (key === "code") return it.code || "";
+    if (key === "name") return it.name || "";
+    return rankNum(it[key]);
+  }
+
   function renderRank() {
     var tb = $("em-rank-table");
     if (!tb) return;
     var rows = rankRows();
+    if (window.TableSort) rows = window.TableSort.sort("em-rank", rows, rankGetter);
+    function thAttr(key) {
+      return window.TableSort ? window.TableSort.attr("em-rank", key) : "";
+    }
     var head = '<thead><tr>' +
-      '<th class="l">代码</th><th class="l">名称</th><th>最新价</th><th>涨跌幅</th>' +
-      "<th>主力净流入</th><th>主力占比</th><th>超大单</th><th>大单</th>" +
-      "<th>中单</th><th>小单</th><th>成交额</th></tr></thead>";
+      '<th class="l"' + thAttr("code") + '>代码</th>' +
+      '<th class="l"' + thAttr("name") + '>名称</th>' +
+      "<th" + thAttr("price") + ">最新价</th>" +
+      "<th" + thAttr("change_pct") + ">涨跌幅</th>" +
+      "<th" + thAttr("main_net") + ">主力净流入</th>" +
+      "<th" + thAttr("main_ratio") + ">主力占比</th>" +
+      "<th" + thAttr("super_net") + ">超大单</th>" +
+      "<th" + thAttr("large_net") + ">大单</th>" +
+      "<th" + thAttr("medium_net") + ">中单</th>" +
+      "<th" + thAttr("small_net") + ">小单</th>" +
+      "<th" + thAttr("amount") + ">成交额</th></tr></thead>";
     var body = rows.map(function (it) {
       var sel = state.selected === it.code ? " is-sel" : "";
       return '<tr data-code="' + esc(it.code) + '" data-dash="' + esc(it.dash) +
@@ -1038,6 +1063,7 @@
     var SD = window.StockDrawer;
     if (SD && SD.mount) { SD.mount(); SD.init({}); }
     bindRank();
+    if (window.TableSort) window.TableSort.on("em-rank", renderRank);
     var sel = $("em-refresh");
     if (sel) {
       sel.value = String(DEFAULT_REFRESH);

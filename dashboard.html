@@ -667,15 +667,59 @@ function maxAbsNet(rows) {
   return (rows || []).reduce((m, r) => Math.max(m, Math.abs(toNumber(r && r["净额"]))), 0);
 }
 
+// ============ 表头点击排序（2026-12-22 用户要求）============
+// 点击表头循环：降序 → 正序 → 默认（接口原始顺序）；状态由 common.js 的 TableSort 维护。
+// 双列表（stock_dual / ind_dual / con_dual）左右各有自己的排序状态，id 用 "表id:L" / "表id:R"。
+const tsDualLast = {};    // 表 id -> 最近一次渲染的原始行（点击表头时用来立即重绘）
+const tsDailyLast = {};   // 日线回看表 id -> { rows, label }
+
+function tsAttr(id, key) {
+  return window.TableSort ? window.TableSort.attr(id, key) : "";
+}
+function tsSort(id, rows, getter) {
+  if (!window.TableSort) return (rows || []).slice();
+  return window.TableSort.sort(id, rows, getter);
+}
+function dualStockGetter(r, key) {
+  if (!r) return null;
+  if (key === "name") return r["股票简称"] || "";
+  if (key === "change_pct") return parseYi(r["涨跌幅"]);
+  if (key === "inflow") return parseYi(r["流入资金"]);
+  if (key === "outflow") return parseYi(r["流出资金"]);
+  if (key === "net") return parseYi(r["净额"]);
+  return null;
+}
+function dualIndustryGetter(r, key) {
+  if (!r) return null;
+  if (key === "board") {
+    return r["行业"] === null || r["行业"] === undefined ? "" : String(r["行业"]);
+  }
+  if (key === "change_pct") return parseYi(r["行业-涨跌幅"]);
+  if (key === "net") return parseYi(r["净额"]);
+  return null;
+}
+function dailyDetailGetter(r, key) {
+  if (!r) return null;
+  if (key === "code") return normCode(r["股票代码"]);
+  if (key === "name") return r["股票简称"] || "";
+  if (key === "change_pct") return parseYi(r["涨跌幅"]);
+  if (key === "net") return parseYi(r["净额"]);
+  return null;
+}
+
 function renderDualStockTable(tbody, topRows, botRows) {
   if (!tbody) return;
-  const hasInflow = (topRows || []).some(r => r && r["流入资金"] !== undefined);
-  const hasOutflow = (botRows || []).some(r => r && r["流出资金"] !== undefined);
+  tsDualLast[tbody.id] = { top: topRows || [], bot: botRows || [], kind: "" };
+  const top = tsSort(tbody.id + ":L", topRows, dualStockGetter);
+  const bot = tsSort(tbody.id + ":R", botRows, dualStockGetter);
+  const idL = tbody.id + ":L", idR = tbody.id + ":R";
+  const hasInflow = top.some(r => r && r["流入资金"] !== undefined);
+  const hasOutflow = bot.some(r => r && r["流出资金"] !== undefined);
   const leftCols = hasInflow ? 4 : 3;
   const rightCols = hasOutflow ? 4 : 3;
   const totalCols = leftCols + rightCols;
-  const maxL = maxAbsNet(topRows);
-  const maxR = maxAbsNet(botRows);
+  const maxL = maxAbsNet(top);
+  const maxR = maxAbsNet(bot);
 
   // 列宽必须用 <colgroup> 指定：table-layout:fixed 下**只有首行**的宽度提示生效，
   // 而首行是 colspan 的分组表头 —— 把 width 写在第二行的 th 上会被忽略，
@@ -689,29 +733,30 @@ function renderDualStockTable(tbody, topRows, botRows) {
   html += '<col style="width:98px">';
   html += '</colgroup>';
   html += '<thead>';
-  html += `<tr class="subhead"><th colspan="${leftCols}" class="left">净流入 TOP ${topRows ? topRows.length : 0}</th>`
-        + `<th colspan="${rightCols}" class="right">净流出 TOP ${botRows ? botRows.length : 0}</th></tr>`;
+  html += `<tr class="subhead"><th colspan="${leftCols}" class="left">净流入 TOP ${top.length}</th>`
+        + `<th colspan="${rightCols}" class="right">净流出 TOP ${bot.length}</th></tr>`;
   html += '<tr class="col-row">';
-  html += '<th class="left" style="text-align:left">名称</th>';
-  html += '<th class="left num">涨幅%</th>';
-  if (hasInflow) html += '<th class="left num">流入</th>';
-  html += '<th class="left num">净额</th>';
-  html += '<th class="right" style="text-align:left">名称</th>';
-  html += '<th class="right num">涨幅%</th>';
-  if (hasOutflow) html += '<th class="right num">流出</th>';
-  html += '<th class="right num">净额</th>';
+  html += `<th class="left" style="text-align:left"${tsAttr(idL, "name")}>名称</th>`;
+  html += `<th class="left num"${tsAttr(idL, "change_pct")}>涨幅%</th>`;
+  if (hasInflow) html += `<th class="left num"${tsAttr(idL, "inflow")}>流入</th>`;
+  html += `<th class="left num"${tsAttr(idL, "net")}>净额</th>`;
+  html += `<th class="right" style="text-align:left"${tsAttr(idR, "name")}>名称</th>`;
+  html += `<th class="right num"${tsAttr(idR, "change_pct")}>涨幅%</th>`;
+  if (hasOutflow) html += `<th class="right num"${tsAttr(idR, "outflow")}>流出</th>`;
+  html += `<th class="right num"${tsAttr(idR, "net")}>净额</th>`;
   html += '</tr></thead><tbody>';
 
-  const maxRows = Math.max((topRows || []).length, (botRows || []).length);
+  const maxRows = Math.max(top.length, bot.length);
   if (maxRows === 0) {
     html += `<tr><td colspan="${totalCols}" class="empty">暂无数据</td></tr>`;
     tbody.innerHTML = html + '</tbody>';
+    if (window.__tableHoverSync) window.__tableHoverSync();
     return;
   }
 
   for (let i = 0; i < maxRows; i++) {
-    const L = (topRows || [])[i];
-    const R = (botRows || [])[i];
+    const L = top[i];
+    const R = bot[i];
     html += '<tr>';
     if (L) {
       const code = fmt(L["股票代码"]);
@@ -752,37 +797,42 @@ function renderDualStockTable(tbody, topRows, botRows) {
 
 function renderDualIndustryTable(tbody, topRows, botRows, kind) {
   if (!tbody) return;
-  const maxRows = Math.max((topRows || []).length, (botRows || []).length);
+  tsDualLast[tbody.id] = { top: topRows || [], bot: botRows || [], kind: kind };
+  const top = tsSort(tbody.id + ":L", topRows, dualIndustryGetter);
+  const bot = tsSort(tbody.id + ":R", botRows, dualIndustryGetter);
+  const idL = tbody.id + ":L", idR = tbody.id + ":R";
+  const maxRows = Math.max(top.length, bot.length);
   const totalCols = 6;
   const labelKey = kind;
-  const maxL = maxAbsNet(topRows);
-  const maxR = maxAbsNet(botRows);
+  const maxL = maxAbsNet(top);
+  const maxR = maxAbsNet(bot);
   // 同 renderDualStockTable：列宽走 <colgroup>（fixed 布局只认首行的宽度提示）
   let html = '<colgroup>';
   html += '<col><col style="width:66px"><col style="width:104px">';
   html += '<col><col style="width:66px"><col style="width:104px">';
   html += '</colgroup>';
   html += '<thead>';
-  html += `<tr class="subhead"><th colspan="3" class="left">${labelKey}净流入 TOP ${topRows ? topRows.length : 0}</th>`
-        + `<th colspan="3" class="right">${labelKey}净流出 TOP ${botRows ? botRows.length : 0}</th></tr>`;
+  html += `<tr class="subhead"><th colspan="3" class="left">${labelKey}净流入 TOP ${top.length}</th>`
+        + `<th colspan="3" class="right">${labelKey}净流出 TOP ${bot.length}</th></tr>`;
   html += '<tr class="col-row">';
-  html += `<th class="left" style="text-align:left">${labelKey}</th>`;
-  html += '<th class="left num">涨幅%</th>';
-  html += '<th class="left num">净额</th>';
-  html += `<th class="right" style="text-align:left">${labelKey}</th>`;
-  html += '<th class="right num">涨幅%</th>';
-  html += '<th class="right num" style="width:82px">净额</th>';
+  html += `<th class="left" style="text-align:left"${tsAttr(idL, "board")}>${labelKey}</th>`;
+  html += `<th class="left num"${tsAttr(idL, "change_pct")}>涨幅%</th>`;
+  html += `<th class="left num"${tsAttr(idL, "net")}>净额</th>`;
+  html += `<th class="right" style="text-align:left"${tsAttr(idR, "board")}>${labelKey}</th>`;
+  html += `<th class="right num"${tsAttr(idR, "change_pct")}>涨幅%</th>`;
+  html += `<th class="right num" style="width:82px"${tsAttr(idR, "net")}>净额</th>`;
   html += '</tr></thead><tbody>';
 
   if (maxRows === 0) {
     html += `<tr><td colspan="${totalCols}" class="empty">暂无数据</td></tr>`;
     tbody.innerHTML = html + '</tbody>';
+    if (window.__tableHoverSync) window.__tableHoverSync();
     return;
   }
 
   for (let i = 0; i < maxRows; i++) {
-    const L = (topRows || [])[i];
-    const R = (botRows || [])[i];
+    const L = top[i];
+    const R = bot[i];
     html += '<tr>';
     if (L) {
       const ln = L["行业"] === null || L["行业"] === undefined ? "" : String(L["行业"]);
@@ -1554,14 +1604,22 @@ function truncateName(s, max) {
 function renderDailyDetailTable(id, rows, label) {
   const tbl = document.getElementById(id);
   if (!tbl) return;
-  if (!rows || rows.length === 0) {
-    tbl.innerHTML = `<thead><tr><th style="width:42px">#</th><th style="width:96px">代码</th><th>名称</th><th class="num" style="width:72px">涨跌幅</th><th class="num" style="width:96px">${label}</th></tr></thead>`
+  tsDailyLast[id] = { rows: rows || [], label: label };
+  const head = `<thead><tr><th style="width:42px">#</th>`
+    + `<th style="width:96px"${tsAttr(id, "code")}>代码</th>`
+    + `<th${tsAttr(id, "name")}>名称</th>`
+    + `<th class="num" style="width:72px"${tsAttr(id, "change_pct")}>涨跌幅</th>`
+    + `<th class="num" style="width:96px"${tsAttr(id, "net")}>${label}</th></tr></thead>`;
+  const list = tsSort(id, rows, dailyDetailGetter);
+  if (!list.length) {
+    tbl.innerHTML = head
       + `<tbody><tr><td colspan="5" class="empty">${label === '流入净额' ? '暂无流入快照' : '暂无流出快照'}</td></tr></tbody>`;
+    if (window.__tableHoverSync) window.__tableHoverSync();
     return;
   }
-  const maxNet = maxAbsNet(rows);
-  let html = `<thead><tr><th style="width:42px">#</th><th style="width:96px">代码</th><th>名称</th><th class="num" style="width:72px">涨跌幅</th><th class="num" style="width:96px">${label}</th></tr></thead><tbody>`;
-  rows.forEach((r, i) => {
+  const maxNet = maxAbsNet(list);
+  let html = head + "<tbody>";
+  list.forEach((r, i) => {
     const cd = normCode(r["股票代码"]);
     html += `<tr${cd ? ` data-code="${cd}"` : ""}>
       <td class="rank">${rankBadge(i)}</td>
@@ -1853,6 +1911,32 @@ requestAnimationFrame(() => {
     const cut = hlKey.indexOf(":");
     matchInTables(hlKey.slice(0, cut), hlKey.slice(cut + 1));
   };
+})();
+
+// ============ 表头点击排序回调（2026-12-22 用户要求）============
+// 点击表头 → common.js 的 TableSort 切换状态后回调这里，用最近一次的数据立即重绘
+(function () {
+  const TS = window.TableSort;
+  if (!TS) return;
+  [["stock_dual", "stock"], ["ind_dual", "board"], ["con_dual", "board"]]
+    .forEach(function (pair) {
+      ["L", "R"].forEach(function (side) {
+        TS.on(pair[0] + ":" + side, function () {
+          const rec = tsDualLast[pair[0]];
+          if (!rec) return;
+          const el = document.getElementById(pair[0]);
+          if (pair[1] === "stock") renderDualStockTable(el, rec.top, rec.bot);
+          else renderDualIndustryTable(el, rec.top, rec.bot, rec.kind);
+        });
+      });
+    });
+  ["daily_inflow", "daily_outflow"].forEach(function (id) {
+    TS.on(id, function () {
+      const rec = tsDailyLast[id];
+      if (!rec) return;
+      renderDailyDetailTable(id, rec.rows, rec.label);
+    });
+  });
 })();
 
 fetchData();

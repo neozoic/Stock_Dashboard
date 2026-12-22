@@ -360,6 +360,7 @@
   var curSelDate = "";  // 选股汇总当前查看的日期（空 = 最新）
   var ovSeq = 0;        // 大盘概览请求序号（丢弃过期响应）
   var selSeq = 0;       // 选股汇总请求序号（丢弃过期响应）
+  var selLastSummary = null;  // 最近一次汇总响应（表头排序点击后用它重绘表格）
   // KDJ 的图例选中状态：**默认只画 J**，K / D 要点图例才显示。
   // 大盘图的 setOption(opt, true) 是 notMerge —— 每次重绘都会把图例状态复位，
   // 所以用户点过的选择要存在这里，重绘时再灌回 legend.selected。
@@ -1272,6 +1273,7 @@
     renderDateOptions(d);
     if (!d || !d.ok) {
       meta.textContent = "加载失败";
+      selLastSummary = null;
       body.innerHTML = '<div class="sel-empty">选股汇总加载失败</div>';
       if (pies) pies.hidden = true;
       renderMethodCards(null);
@@ -1284,6 +1286,7 @@
     renderMethodCards(d);
     if (!d.stock_count) {
       meta.textContent = (d.date ? d.date + " · " : "") + "暂无结果";
+      selLastSummary = null;
       stats.innerHTML = "";
       if (pies) pies.hidden = true;
       body.innerHTML = '<div class="sel-empty">' +
@@ -1310,8 +1313,53 @@
     if (pies) pies.hidden = false;
     renderSelectPies(d.by_stock, d.concept_colors, d.industry_colors);
 
-    // 表格：按"被几个方法选中"降序（后端已排好）
-    var rows = (d.by_stock || []).map(function (s) {
+    // 汇总表（表头点击排序，见 renderSelectTable）
+    selLastSummary = d;
+    renderSelectTable(d);
+  }
+
+  // 表头点击排序（2026-12-22 用户要求）：点击循环 降序 → 正序 → 默认（后端原始顺序）
+  // 「概念板块」按标签数量排；「命中方法」按 命中数 + 方法名（只命中 1 个方法时按方法名排，
+  // 否则当天全是单方法时点表头没有任何顺序变化）；「理由」按文字排。
+  function selSortValue(s, key, d) {
+    if (!s) return null;
+    if (key === "code") return s.code || "";
+    if (key === "name") return s.name || "";
+    if (key === "industry") return s.industry || "";
+    if (key === "concepts") return (s.concepts || []).length;
+    if (key === "methods") {
+      var mids = s.methods || [];
+      var names = mids.map(function (mid) {
+        var label = mid;
+        ((d && d.methods) || []).forEach(function (m) {
+          if (m.method === mid) label = m.method_name;
+        });
+        return label;
+      });
+      names.sort(function (a, b) {
+        return String(a).localeCompare(String(b), "zh-Hans-CN", { numeric: true });
+      });
+      // 前缀是补零后的命中数量：先按数量，同数量再按方法名（数字/字母/中文都按 zh 规则）
+      return ("000" + mids.length).slice(-3) + "|" + names.join("、");
+    }
+    if (key === "reason") return (s.reasons || []).join("；");
+    return null;
+  }
+
+  function renderSelectTable(d) {
+    var body = document.getElementById("sel-body");
+    if (!body || !d) return;
+    function tsAttr(key) {
+      return window.TableSort ? window.TableSort.attr("sel-table", key) : "";
+    }
+    var sorted = (d.by_stock || []).slice();
+    if (window.TableSort) {
+      sorted = window.TableSort.sort("sel-table", sorted, function (s, key) {
+        return selSortValue(s, key, d);
+      });
+    }
+    // 表格：默认按"被几个方法选中"降序（后端已排好）
+    var rows = sorted.map(function (s) {
       var hot = (s.methods || []).length >= 2;
       var labels = (s.methods || []).map(function (mid) {
         // 把方法 ID 换成可读名
@@ -1361,9 +1409,12 @@
     }).join("");
 
     body.innerHTML = '<table class="sel-table"><thead><tr>' +
-      "<th style=\"width:110px\">代码</th><th style=\"width:110px\">名称</th>" +
-      "<th style=\"width:90px\">行业</th><th style=\"width:300px\">概念板块</th>" +
-      "<th style=\"width:200px\">命中方法</th><th>理由</th>" +
+      '<th style="width:110px"' + tsAttr("code") + ">代码</th>" +
+      '<th style="width:110px"' + tsAttr("name") + ">名称</th>" +
+      '<th style="width:90px"' + tsAttr("industry") + ">行业</th>" +
+      '<th style="width:300px"' + tsAttr("concepts") + ">概念板块</th>" +
+      '<th style="width:200px"' + tsAttr("methods") + ">命中方法</th>" +
+      "<th" + tsAttr("reason") + ">理由</th>" +
       "</tr></thead><tbody>" + rows + "</tbody></table>";
   }
 
@@ -1467,6 +1518,12 @@
         if (pieLast) renderSelectPies(pieLast.rows, pieLast.colors, pieLast.indColors);
       }, 150);
     });
+    // 表头点击排序（2026-12-22）：TableSort 切换状态后用它重绘表格
+    if (window.TableSort) {
+      window.TableSort.on("sel-table", function () {
+        if (selLastSummary) renderSelectTable(selLastSummary);
+      });
+    }
     // 深链接：/select?date=20261202 直接看那天的选股结果
     try {
       var qd = (new URLSearchParams(location.search)).get("date") || "";

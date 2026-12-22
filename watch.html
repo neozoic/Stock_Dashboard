@@ -284,6 +284,7 @@
   var refreshTimer = null;
   var lastItems = [];
   var lastSummary = null;
+  var lastView = [];        // 最近一次渲染到表格的行顺序（排序后）；局部更新按它比对
   // 盘中涨幅要能看到在动 → 15 秒一次（原来 30 秒）
   var REFRESH_MS = 15000;
   // 提醒类型元数据（type -> {label, short, title, ready}）。
@@ -326,19 +327,55 @@
     return (v >= 0 ? "+" : "") + Number(v).toFixed(2);
   }
 
+  // ============ 表头点击排序（2026-12-22 用户要求）============
+  // 点击表头循环：降序 → 正序 → 默认（后端原始顺序）；状态由 common.js 的 TableSort 维护。
+  function numOrNull(v) {
+    if (v === null || v === undefined || v === "") return null;
+    var n = Number(v);
+    return isNaN(n) ? null : n;
+  }
+  function watchSortValue(it, key) {
+    if (!it) return null;
+    if (key === "name") return it.name || "";
+    if (key === "code") return it.code || "";
+    if (key === "change_pct") return numOrNull(it.change_pct);
+    if (key === "pnl") return numOrNull(it.pnl);
+    if (key === "pnl_pct") return numOrNull(it.pnl_pct);
+    if (key === "price") return numOrNull(it.price);
+    if (key === "cost") return (it.qty > 0) ? numOrNull(it.cost) : null;
+    if (key === "qty") return numOrNull(it.qty);
+    if (key === "remind") {
+      return (Array.isArray(it.remind) ? it.remind : []).map(function (t) {
+        var m = REMIND_META[t];
+        return m ? (m.short || m.label || t) : t;
+      }).join("、");
+    }
+    return null;
+  }
+  function watchView(items) {
+    if (!window.TableSort) return (items || []).slice();
+    return window.TableSort.sort("wl-table", items, watchSortValue);
+  }
+  function wlTsAttr(key) {
+    return window.TableSort ? window.TableSort.attr("wl-table", key) : "";
+  }
+
   // ============ 清单 ============
   function renderList(items, summary) {
     var box = document.getElementById("wl-body");
     var meta = document.getElementById("wl-sum-meta");
     var stats = document.getElementById("wl-stats");
     if (!items.length) {
+      lastView = [];
       box.innerHTML = '<div class="wl-empty">还没有自选标的<br>' +
         "在上方搜索代码或名称，加入后这里会显示盈亏。</div>";
       meta.textContent = "0 只";
       stats.innerHTML = "";
       return;
     }
-    var rows = items.map(function (it) {
+    var view = watchView(items);
+    lastView = view;
+    var rows = view.map(function (it) {
       var pnlCls = clsFor(it.pnl);
       var pctCls = clsFor(it.pnl_pct);
       // 市场标记挂在「标的名称」单元格的右上角 —— 与侧栏头部同一套规则/配色。
@@ -401,13 +438,17 @@
     });
     box.innerHTML = '<table class="wl-table' + (showCode ? "" : " wl-hide-code") +
       '"><thead><tr>' +
-      "<th>标的名称</th>" +
-      '<th class="num" title="盘中=实时 / 盘后=当日收盘 / 未开盘=上一交易日（标「延」）">当日涨幅</th>' +
+      "<th" + wlTsAttr("name") + ">标的名称</th>" +
+      '<th class="num"' + wlTsAttr("change_pct") +
+      ' title="盘中=实时 / 盘后=当日收盘 / 未开盘=上一交易日（标「延」）">当日涨幅</th>' +
       // ⚠️ th 也要带 wl-code —— 否则 .wl-hide-code 只隐藏 td，表头还在
-      '<th class="wl-code">标的代码</th>' +
-      '<th class="num">盈亏</th><th class="num">盈亏比</th>' +
-      '<th class="num">现价</th><th class="num">成本</th>' +
-      '<th class="num">数量</th><th class="wl-remind">提醒</th>' +
+      '<th class="wl-code"' + wlTsAttr("code") + ">标的代码</th>" +
+      '<th class="num"' + wlTsAttr("pnl") + ">盈亏</th>" +
+      '<th class="num"' + wlTsAttr("pnl_pct") + ">盈亏比</th>" +
+      '<th class="num"' + wlTsAttr("price") + ">现价</th>" +
+      '<th class="num"' + wlTsAttr("cost") + ">成本</th>" +
+      '<th class="num"' + wlTsAttr("qty") + ">数量</th>" +
+      '<th class="wl-remind"' + wlTsAttr("remind") + ">提醒</th>" +
       "</tr></thead><tbody>" + rows.join("") + "</tbody></table>";
 
     meta.textContent = items.length + " 只 · 持仓 " + (summary ? summary.holding : 0) + " 只";
@@ -554,9 +595,12 @@
         var summary = d.summary || null;
         syncFlow(items);
         // 结构没变 → 只更新数值（不重建 DOM，打断不了用户的点击）
-        if (_sameStructure(lastItems, items) &&
-            updateListCells(items)) {
+        // 表格可能处于排序状态：按当前排序后的行顺序 view 比对/更新
+        var view = watchView(items);
+        if (_sameStructure(lastView, view) &&
+            updateListCells(view)) {
           lastItems = items;
+          lastView = view;
           lastSummary = summary;
           var meta0 = document.getElementById("wl-sum-meta");
           if (meta0) {
@@ -710,6 +754,12 @@
 
   // ============ 事件 ============
   function bind() {
+    // 表头点击排序（2026-12-22）：TableSort 切换状态后按当前原始清单重绘
+    if (window.TableSort) {
+      window.TableSort.on("wl-table", function () {
+        if (lastItems.length) renderList(lastItems, lastSummary);
+      });
+    }
     var q = document.getElementById("wl-q");
     q.addEventListener("input", function () {
       clearTimeout(searchTimer);

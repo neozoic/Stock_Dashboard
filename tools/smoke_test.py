@@ -3399,6 +3399,53 @@ def watch_dyn_group(base):
     else:
         check("watch_dyn.js 存在", False, "")
 
+    # ---------- E. 表头点击排序（2026-12-22 用户要求） ----------
+    try:
+        _rdir = PROJECT_DIR
+        _common_js = _rd(os.path.join(_rdir, "common.js"))
+        _common_css = _rd(os.path.join(_rdir, "common.css"))
+        check("common.js 提供 TableSort（sort/cycle/attr/on）与 document 点击委托",
+              "window.TableSort =" in _common_js and "function cycle" in _common_js
+              and "function sort" in _common_js and "function attr" in _common_js
+              and "th[data-ts-id]" in _common_js, "")
+        check("common.css 有可排序表头样式与 ▼/▲ 指示",
+              "th[data-ts-id]" in _common_css and 'data-ts-dir="desc"]' in _common_css
+              and 'data-ts-dir="asc"]' in _common_css, "")
+        _node = shutil.which("node")
+        if _node:
+            _r_ts = subprocess.run(
+                [_node, os.path.join(_rdir, "tools", "test_table_sort.js")],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=60)
+            _ts_out = (_r_ts.stdout or _r_ts.stderr).strip()
+            check("TableSort 单测全过（降序→正序→默认循环 / 空值最后 / 稳定排序）",
+                  _r_ts.returncode == 0,
+                  _ts_out.splitlines()[-1][:100] if _ts_out else "")
+        _dash = _rd(os.path.join(_rdir, "dashboard.html"))
+        _emp = _rd(os.path.join(_rdir, "em_panels.js"))
+        _sel = _rd(os.path.join(_rdir, "select.html"))
+        _wh2 = _rd(os.path.join(_rdir, "watch.html"))
+        check("看板双列表（个股/行业/概念）表头可点击排序，左右两侧状态独立",
+              'tsAttr(idL, "change_pct")' in _dash and 'tsAttr(idR, "net")' in _dash
+              and 'tsAttr(idL, "board")' in _dash and 'tsAttr(idR, "board")' in _dash
+              and 'TS.on(pair[0] + ":" + side' in _dash, "")
+        check("看板日线回看 TOP 表（daily_inflow / daily_outflow）表头可点击排序",
+              'tsAttr(id, "code")' in _dash and 'tsAttr(id, "net")' in _dash
+              and 'TS.on(id' in _dash and "tsDailyLast[id]" in _dash, "")
+        check("em_panels.js 全市场主力资金排行表头可点击排序",
+              'TableSort.sort("em-rank"' in _emp and 'TableSort.attr("em-rank"' in _emp
+              and 'TableSort.on("em-rank", renderRank)' in _emp, "")
+        check("select.html 选股汇总表表头可点击排序（概念按标签数 / 命中方法按数量+方法名）",
+              'TableSort.attr("sel-table"' in _sel and 'TableSort.on("sel-table"' in _sel
+              and "selSortValue" in _sel and 'if (key === "concepts")' in _sel
+              and 'if (key === "methods")' in _sel and "method_name" in _sel
+              and '("000" + mids.length).slice(-3)' in _sel, "")
+        check("watch.html 自选清单表头可点击排序（排序状态在局部刷新后保留）",
+              'TableSort.attr("wl-table"' in _wh2 and 'TableSort.on("wl-table"' in _wh2
+              and "lastView" in _wh2 and "watchView(items)" in _wh2, "")
+    except Exception as e:
+        check("表头点击排序静态检查", False, f"{type(e).__name__}: {e}")
+
 
 if __name__ == "__main__":
     sys.exit(main())

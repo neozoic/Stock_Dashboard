@@ -322,3 +322,119 @@
   if (document.body) start();
   else document.addEventListener("DOMContentLoaded", start);
 })();
+
+
+/* ============================================================
+   表格表头点击排序（2026-12-22 用户要求）
+
+   「凡是表格类，点击表头循环切换：降序 → 正序 → 默认排序」
+   - 状态按表（或双表的一侧）id 存在内存里，表格定时重渲染不会丢；
+   - 各页渲染函数调用 TableSort.sort(id, rows, getter) 取排序后的副本，
+     用 TableSort.attr(id, key) 给 <th> 加 data-ts-* 属性；
+   - 点击由 document 事件委托处理（th 每次重渲染都是新的，不能绑在 th 上），
+     循环状态后调用 TableSort.on(id, fn) 注册的重绘回调。
+   - 空值（null / undefined / NaN / 空串）无论降序正序都排在最后；
+     同值保持原顺序（稳定排序）；数字按数值比，字符串按中文 localeCompare。
+   - 表头指示箭头由 common.css 的 th[data-ts-dir]::after 画（▼ 降序 / ▲ 正序）。
+   ============================================================ */
+(function () {
+  "use strict";
+
+  var states = {};     // id -> { key: string|null, dir: "desc"|"asc"|null }
+  var listeners = {};  // id -> fn(state)
+
+  function getState(id) {
+    if (!states[id]) states[id] = { key: null, dir: null };
+    return states[id];
+  }
+
+  function isMissing(v) {
+    return v === null || v === undefined ||
+      (typeof v === "number" && isNaN(v)) ||
+      (typeof v === "string" && v.trim() === "");
+  }
+
+  function cmp(a, b) {
+    if (typeof a === "number" && typeof b === "number") return a - b;
+    var sa = String(a).trim(), sb = String(b).trim();
+    var na = Number(sa), nb = Number(sb);
+    if (sa !== "" && sb !== "" && isFinite(na) && isFinite(nb)) return na - nb;
+    return sa.localeCompare(sb, "zh-Hans-CN", { numeric: true });
+  }
+
+  // 用当前排序状态返回 rows 的新数组；未排序（默认）时就是原顺序副本
+  function sort(id, rows, getter) {
+    var list = (rows || []).slice();
+    var s = getState(id);
+    if (!s.key || !s.dir || typeof getter !== "function") return list;
+    var key = s.key, dir = s.dir === "asc" ? 1 : -1;
+    var wrapped = list.map(function (it, i) {
+      var v;
+      try { v = getter(it, key); } catch (e) { v = null; }
+      return { it: it, i: i, v: v };
+    });
+    wrapped.sort(function (a, b) {
+      var am = isMissing(a.v), bm = isMissing(b.v);
+      if (am || bm) return am && bm ? a.i - b.i : (am ? 1 : -1);   // 空值永远在最后
+      var c = cmp(a.v, b.v);
+      if (c === 0) return a.i - b.i;                                // 同值保持原顺序
+      return c * dir;
+    });
+    return wrapped.map(function (x) { return x.it; });
+  }
+
+  // 循环：换列 → 降序；同列 降序 → 正序 → 默认
+  function cycle(id, key) {
+    var s = getState(id);
+    if (s.key !== key) { s.key = key; s.dir = "desc"; }
+    else if (s.dir === "desc") s.dir = "asc";
+    else { s.key = null; s.dir = null; }
+    return s;
+  }
+
+  // 生成 th 需要的数据属性（当前生效的表头带 data-ts-dir，CSS 画 ▼/▲）
+  function attr(id, key) {
+    var s = getState(id);
+    var on = s.key === key && s.dir;
+    return ' data-ts-id="' + id + '" data-ts-key="' + key + '"' +
+      (on ? ' data-ts-dir="' + s.dir + '"' : "");
+  }
+
+  function on(id, fn) { listeners[id] = fn; }
+  function stateOf(id) { return getState(id); }
+
+  // 点击表头：循环状态 → 同步刷新本表所有表头的指示属性 → 通知页面重绘
+  document.addEventListener("click", function (e) {
+    var th = e.target && e.target.closest ? e.target.closest("th[data-ts-id]") : null;
+    if (!th) return;
+    var id = th.getAttribute("data-ts-id");
+    var key = th.getAttribute("data-ts-key");
+    if (!id || !key) return;
+    cycle(id, key);
+    var s = getState(id);
+    var all = document.querySelectorAll('th[data-ts-id="' + id + '"]');
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].getAttribute("data-ts-key") === s.key && s.dir) {
+        all[i].setAttribute("data-ts-dir", s.dir);
+      } else {
+        all[i].removeAttribute("data-ts-dir");
+      }
+    }
+    var fn = listeners[id];
+    if (fn) fn(s);
+  });
+
+  // 悬停可排序表头时补一个提示（已有 title 的列保留原说明，不覆盖）
+  document.addEventListener("mouseover", function (e) {
+    var th = e.target && e.target.closest ? e.target.closest("th[data-ts-id]") : null;
+    if (th && !th.title) th.title = "点击表头切换排序：降序 → 正序 → 默认";
+  });
+
+  window.TableSort = {
+    sort: sort,
+    cycle: cycle,
+    attr: attr,
+    on: on,
+    state: stateOf
+  };
+})();

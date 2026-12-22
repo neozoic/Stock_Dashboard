@@ -428,3 +428,10 @@
     .toast { animation: none; }
     .toast.is-out { transition: none; }
   }
+
+/* ============ 表头点击排序（common.js TableSort，2026-12-22） ============ */
+th[data-ts-id] { cursor: pointer; user-select: none; }
+th[data-ts-id]:hover { color: var(--ink-1); }
+th[data-ts-id]::after { content: " ⇅"; opacity: .34; font-size: 10px; letter-spacing: 0; }
+th[data-ts-id][data-ts-dir="desc"]::after { content: " ▼"; opacity: 1; color: var(--info-ink); }
+th[data-ts-id][data-ts-dir="asc"]::after { content: " ▲"; opacity: 1; color: var(--info-ink); }
