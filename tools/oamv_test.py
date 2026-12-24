@@ -90,10 +90,12 @@ def _simulate_schedule():
     state_file = os.path.join(tmpdir, "state.json")
     snap_file = os.path.join(tmpdir, "snap.json")
 
+    exp_file = os.path.join(tmpdir, "experiment.jsonl")
     orig = {
         "now": O._now, "trading": O._is_trading_day, "fetch": O._start_fetch,
         "state": O.STATE_FILE, "snap": O.INTRADAY_SNAPSHOT,
         "session": O.SESSION_FILE, "cde": O._close_from_cde,
+        "exp": O.EXPERIMENT_LOG,
         "market": F.notify_market, "system": F.notify_system,
     }
 
@@ -113,6 +115,7 @@ def _simulate_schedule():
     O._start_fetch = lambda cfg: events.append("fetch") or True
     O.STATE_FILE = state_file
     O.INTRADAY_SNAPSHOT = snap_file
+    O.EXPERIMENT_LOG = exp_file       # 仿真记录写临时目录，别污染真实实验日志
     F.notify_market = lambda *a, **k: events.append("push_market:%s" % a[0]) or True
     F.notify_system = lambda *a, **k: events.append("push_system:%s" % a[0]) or True
 
@@ -237,6 +240,7 @@ def _simulate_schedule():
         O.INTRADAY_SNAPSHOT = orig["snap"]
         O.SESSION_FILE = orig["session"]
         O._close_from_cde = orig["cde"]
+        O.EXPERIMENT_LOG = orig["exp"]
         F.notify_market = orig["market"]
         F.notify_system = orig["system"]
         try:

@@ -68,6 +68,8 @@ PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(PROJECT_DIR, "logs")
 STATE_FILE = os.path.join(LOG_DIR, "oamv_push_state.json")
 FETCH_STDERR_LOG = os.path.join(LOG_DIR, "oamv_fetch.stderr.log")
+# 2026-12-24 实验：每日记录「采集时间 / 推送时间 / 数据时点 / 收盘核对」到 JSONL
+EXPERIMENT_LOG = os.path.join(LOG_DIR, "oamv_push_experiment.jsonl")
 
 # 指南针 0AMV 工具集所在目录（独立仓库，不公开）
 COMPASS_0AMV_DIR = os.environ.get(
@@ -604,6 +606,26 @@ def _intraday_ready():
         return False
 
 
+def _intraday_fresh(now=None, max_age_sec=95):
+    """分时快照的数据时点是否足够新（默认 95 秒内）。
+
+    2026-12-24 实验：fde 不会自动更新，原来 5 分钟才强制刷新一次，14:45 推送
+    可能拿到 14:39:59 的旧值。取数脚本现在在 14:45:00 专门刷新一次（拿到
+    14:44:59），这里再要求快照时点够新才推，保证 14:45 推的是即时值。
+    """
+    snap = read_intraday_snapshot()
+    if not snap:
+        return False
+    try:
+        dt = datetime.strptime(
+            str(int(snap.get("date") or 0)) + " " + str(snap.get("last_time_text") or ""),
+            "%Y%m%d %H:%M:%S")
+    except Exception:
+        return False
+    age = ((now or _now()) - dt).total_seconds()
+    return -5 <= age <= max_age_sec
+
+
 def _close_ready():
     """收盘推送的数据是否就绪 —— 日线或分时**任一**可用即可"""
     if _after_close() and resolve_today_close():
@@ -611,22 +633,77 @@ def _close_ready():
     return _intraday_ready()
 
 
+def _data_lag_sec(now, date_int, time_text):
+    """数据时点相对 now 落后多少秒（解析失败返回 None）"""
+    try:
+        dt = datetime.strptime(
+            str(int(date_int)) + " " + str(time_text), "%Y%m%d %H:%M:%S")
+        return round((now - dt).total_seconds(), 1)
+    except Exception:
+        return None
+
+
+def _secs_after(now, hhmm):
+    at = _at(hhmm, now)
+    return round((now - at).total_seconds(), 1) if at else None
+
+
+def _record_experiment(rec):
+    """实验记录 JSONL（写失败绝不影响推送）"""
+    try:
+        os.makedirs(LOG_DIR, exist_ok=True)
+        with open(EXPERIMENT_LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def _cde_file_info():
+    p = os.path.join(r"C:\Compass\WavMain\Temp", "%s__.cde" % OAMV_CODE)
+    try:
+        st = os.stat(p)
+        return {"cde_mtime": datetime.fromtimestamp(st.st_mtime, BJ_TZ).strftime(
+            "%Y-%m-%d %H:%M:%S"), "cde_size": st.st_size}
+    except Exception:
+        return {}
+
+
 def push_intraday(state=None):
     """推 14:45 的盘中实时涨跌幅。返回 (是否成功, 说明)"""
     cfg = _cfg()
     ok, snap, prev, reason = _gather_for_push("intraday")
+    now = _now()
     if not ok:
         pushed = _push_failure(reason)
+        _record_experiment({"date": _today_str(), "kind": "intraday",
+                            "scheduled": cfg["intraday_at"],
+                            "pushed_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+                            "ok": False, "reason": reason})
         if state is not None:
             state["last_error"] = reason
         return False, reason
     title = "📊 活跃市值 · %s 实时" % cfg["intraday_at"]
     pushed = _push_market_card(title, snap, prev)
+    _record_experiment({
+        "date": _today_str(), "kind": "intraday",
+        "scheduled": cfg["intraday_at"],
+        "pushed_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "push_delay_sec": _secs_after(now, cfg["intraday_at"]),
+        "ok": bool(pushed),
+        "source": snap.get("source") or "fde",
+        "data_last_time": snap.get("last_time_text") or "",
+        "data_date": snap.get("date"),
+        "data_lag_sec": _data_lag_sec(now, snap.get("date"), snap.get("last_time_text")),
+        "value": snap.get("last_value"),
+        "snapshot_updated_at": snap.get("updated_at") or "",
+        "prev_close": (prev or {}).get("value"),
+        "change_pct": compute_change_pct(snap.get("last_value"), (prev or {}).get("value")),
+    })
     if state is not None:
         state["last_error"] = "" if pushed else "推送入队失败"
         if pushed:
             state["last_pushed"] = {"kind": "intraday",
-                                    "at": _now().strftime("%Y-%m-%d %H:%M:%S")}
+                                    "at": now.strftime("%Y-%m-%d %H:%M:%S")}
     return pushed, ("已推送 %s" % title) if pushed else "推送入队失败"
 
 
@@ -637,18 +714,39 @@ def push_close(state=None):
     """
     cfg = _cfg()
     ok, snap, prev, reason, source = _gather_for_close()
+    now = _now()
     if not ok:
         pushed = _push_failure(reason)
+        _record_experiment({"date": _today_str(), "kind": "close",
+                            "scheduled": cfg["close_at"],
+                            "pushed_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+                            "ok": False, "reason": reason})
         if state is not None:
             state["last_error"] = reason
         return False, reason
     title = "📊 活跃市值 · 当日收盘"
     pushed = _push_market_card(title, snap, prev, source=source)
+    rec = {
+        "date": _today_str(), "kind": "close",
+        "scheduled": cfg["close_at"],
+        "pushed_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "push_delay_sec": _secs_after(now, cfg["close_at"]),
+        "seconds_after_close": _secs_after(now, "15:00"),
+        "ok": bool(pushed),
+        "source": source,
+        "data_last_time": snap.get("last_time_text") or "",
+        "data_date": snap.get("date"),
+        "value": snap.get("last_value"),
+        "prev_close": (prev or {}).get("value"),
+        "change_pct": compute_change_pct(snap.get("last_value"), (prev or {}).get("value")),
+    }
+    rec.update(_cde_file_info())
+    _record_experiment(rec)
     if state is not None:
         state["last_error"] = "" if pushed else "推送入队失败"
         if pushed:
             state["last_pushed"] = {"kind": "close",
-                                    "at": _now().strftime("%Y-%m-%d %H:%M:%S"),
+                                    "at": now.strftime("%Y-%m-%d %H:%M:%S"),
                                     "source": source}
     return pushed, ("已推送 %s（%s）" % (title, source)) if pushed else "推送入队失败"
 
@@ -756,8 +854,12 @@ def _maybe_push(now, cfg, st, kind):
     # 宽限期：取数要启指南针 + 开视图 + 下数据，2-4 分钟很正常
     deadline = at + timedelta(seconds=cfg["grace_sec"])
     if now < deadline:
-        # 盘中只看分时；收盘**日线或分时任一**就绪即可（两条路互相兜底）
-        ready = _intraday_ready() if kind == "intraday" else _close_ready()
+        # 盘中：快照必须是今天且够新（14:44:59 那根）；
+        # 收盘：日线或分时任一就绪即可（两条路互相兜底）
+        if kind == "intraday":
+            ready = _intraday_ready() and _intraday_fresh(now)
+        else:
+            ready = _close_ready()
         if not ready:
             return False   # 还没到点交付 —— 下一轮再试
 
