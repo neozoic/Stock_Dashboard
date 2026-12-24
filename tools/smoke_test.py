@@ -2632,15 +2632,19 @@ def em_flow_group(base):
 
     if em is not None:
         try:
-            check("secid_of 沪/深/北交所",
+            check("secid_of 沪/深/北交所 + 沪市 ETF（5xxxxx → 1）",
                   em.secid_of("600519") == "1.600519"
                   and em.secid_of("300750") == "0.300750"
                   and em.secid_of("920001") == "0.920001"
-                  and em.secid_of("688825") == "1.688825", "")
+                  and em.secid_of("688825") == "1.688825"
+                  and em.secid_of("588170") == "1.588170"
+                  and em.secid_of("510300") == "1.510300"
+                  and em.secid_of("159915") == "0.159915", "")
             check("dash_code 转成侧栏用的带后缀代码",
                   em.dash_code("600519") == "600519.SH"
                   and em.dash_code("300750") == "300750.SZ"
-                  and em.dash_code("920001") == "920001.BJ", "")
+                  and em.dash_code("920001") == "920001.BJ"
+                  and em.dash_code("588170") == "588170.SH", "")
         except Exception as e:
             check("代码转换", False, f"{type(e).__name__}: {e}")
 

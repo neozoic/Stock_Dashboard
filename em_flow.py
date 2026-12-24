@@ -126,13 +126,14 @@ def _is_bj(c):
 def secid_of(code):
     """6 位代码 → 东财 secid（`1.600519` 沪 / `0.300750` 深 / `0.920001` 北交所）。
 
-    ⚠️ 沪市只看首位 6（900xxx 沪 B 也是 1）；北交所的 920xxx 首位是 9，
-    但它的 secid 前缀是 **0**，不能按首位一刀切。
+    ⚠️ 沪市：6xxxxx/9xxxxx 股票、**5xxxxx 场内基金/ETF**（如 588170 科创半导体ETF）
+    都在上交所 → 前缀 1；深市：0/1/2/3 开头 → 前缀 0。
+    北交所的 920xxx 首位是 9，但它的 secid 前缀是 **0**，不能按首位一刀切。
     """
     c = _bare(code)
     if _is_bj(c):
         return "0." + c
-    return ("1." if c[0] in "69" else "0.") + c
+    return ("1." if c[0] in "569" else "0.") + c
 
 
 def dash_code(code):
@@ -140,7 +141,7 @@ def dash_code(code):
     c = _bare(code)
     if _is_bj(c):
         return c + ".BJ"
-    if c[0] in "69":
+    if c[0] in "569":
         return c + ".SH"
     return c + ".SZ"
 
