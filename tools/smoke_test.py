@@ -2637,6 +2637,12 @@ def em_flow_group(base):
 
     if em is not None:
         try:
+            check("INDUSTRY_L2_NAMES = 东财/申万二级 128 个行业（不含「其他」）",
+                  len(em.INDUSTRY_L2_NAMES) == 128
+                  and "其他" not in em.INDUSTRY_L2_NAMES
+                  and "银行Ⅱ" in em.INDUSTRY_L2_NAMES
+                  and "银行" not in em.INDUSTRY_L2_NAMES
+                  and "机械设备" not in em.INDUSTRY_L2_NAMES, "")
             check("secid_of 沪/深/北交所 + 沪市 ETF（5xxxxx → 1）",
                   em.secid_of("600519") == "1.600519"
                   and em.secid_of("300750") == "0.300750"
@@ -2995,6 +3001,13 @@ def em_flow_group(base):
     _dt = _time.time() - _t1
     check("热力图有服务端缓存（二次请求 < 2s）",
           st2 == 200 and _dt < 2.0, f"second={_dt:.2f}s")
+    _hm_inds = {x.get("industry") for x in hst
+                if x.get("industry") and x.get("industry") != "其他"}
+    check("热力图行业分组 = 128 个东财/申万二级行业（缺失行业的归「其他」）",
+          len(_hm_inds) == 128
+          and _hm_inds == set(em.INDUSTRY_L2_NAMES)
+          and sum(1 for x in hst if x.get("industry") == "其他") <= 5 if em else False,
+          f"industries={len(_hm_inds)} other={sum(1 for x in hst if x.get('industry') == '其他')}")
 
     st, d = _em_get("/api/em/top20-flow")
     dd = d.get("data") or {}
@@ -3024,6 +3037,12 @@ def em_flow_group(base):
                   all(k in x for k in ("code", "name", "date", "points"))
                   and x["code"].startswith("BK")
                   for x in (dd.get("inflow") or [])[:3]), "")
+        if _k == "industry":
+            _bnames = [x["name"] for x in (dd.get("inflow") or []) + (dd.get("outflow") or [])]
+            check("行业板块 Top20 与热力图同一套分类（≤128 二级行业，无同名重复）",
+                  len(_bnames) == 40 and len(set(_bnames)) == 40
+                  and set(_bnames) <= _hm_inds,
+                  "非热力图行业: " + ",".join(sorted(set(_bnames) - _hm_inds))[:100])
     st, d = _em_get("/api/em/top20-board?kind=foo")
     check("非法板块类型 → 400", st == 400 and d.get("ok") is False, f"status={st}")
 
@@ -3043,6 +3062,11 @@ def em_flow_group(base):
                       and len(dd[k]["d3"]["outflow"]) == 20
                       for k in ("industry", "concept")),
               f"status={st} periods={dd.get('periods')}")
+        _mnames = {x["name"] for per in (dd.get("industry") or {}).values()
+                   for side in ("inflow", "outflow") for x in per[side]}
+        check("board-multi 行业板块 = 二级 128 个（与热力图同一套分类）",
+              dd.get("counts", {}).get("industry") == 128 and _mnames <= _hm_inds,
+              f"counts={dd.get('counts')} 非热力图: {sorted(_mnames - _hm_inds)[:5]}")
         check("board-multi 每个周期单独排名（同行按 net 有序）",
               all(all(dd[k]["d%d" % n]["inflow"][i]["net"]
                       >= dd[k]["d%d" % n]["inflow"][i + 1]["net"]
@@ -3065,6 +3089,10 @@ def em_flow_group(base):
                       for k in ("industry", "concept") for b in (dd.get(k) or [])),
               f"status={st} 交易日={len(_dates)} 行业={len(dd.get('industry') or [])} "
               f"概念={len(dd.get('concept') or [])}")
+        _dnames = {b["name"] for b in (dd.get("industry") or [])}
+        check("board-daily 行业板块与热力图分组完全一一对应（128 个二级行业）",
+              _dnames == _hm_inds and len(dd.get("industry") or []) == 128,
+              f"差异={sorted(_dnames ^ _hm_inds)[:5]}")
         check("board-daily 每个板块一条线（没有「其他」这类汇总项）",
               all(b.get("name") != "其他"
                   for k in ("industry", "concept") for b in (dd.get(k) or [])), "")

@@ -492,7 +492,8 @@ def market_heatmap():
             if mv is None or mv <= 0:
                 continue
             ind = it["industry"] or "其他"
-            industries.add(ind)
+            if ind != "其他":          # industry_count 只数 128 个二级行业；「其他」是无行业兜底
+                industries.add(ind)
             if it["ts"] and it["ts"] > ts:
                 ts = int(it["ts"])
             stocks.append({
@@ -639,6 +640,49 @@ def top20_flow():
 # 东财板块：行业 `m:90+t:2`、概念 `m:90+t:3`；板块的 secid 是 `90.BKxxxx`。
 BOARD_FS = {"industry": "m:90+t:2", "concept": "m:90+t:3"}
 
+# 行业板块收敛到**东财/申万二级**（与全市场热力图 f100 完全同一套，128 个）。
+# `m:90+t:2` 全量 495 个板块混了申万一/二/三级（例如「银行」与「银行Ⅱ」成分完全相同，
+# 同属一/二级），Top20 会同时出现重复项，而且和热力图分组对不上。
+# 名单 = 2026-12-24 热力图 f100 出现的 128 个二级行业（不含缺失行业的「其他」）。
+# 名称匹配不足八成（东财改名）时自动放开过滤，避免整块空白。
+INDUSTRY_L2_NAMES = frozenset([
+    "IT服务Ⅱ", "一般零售", "专业工程", "专业服务", "专业连锁Ⅱ", "专用设备",
+    "个护用品", "中药Ⅱ", "乘用车", "互联网电商", "休闲食品", "体育Ⅱ",
+    "保险Ⅱ", "元件", "光伏设备", "光学光电子", "其他家电Ⅱ", "其他电子Ⅱ",
+    "其他电源设备Ⅱ", "养殖业", "军工电子Ⅱ", "农业综合Ⅱ", "农产品加工", "农化制品",
+    "冶钢原料", "出版", "动物保健Ⅱ", "包装印刷", "化妆品", "化学制品",
+    "化学制药", "化学原料", "化学纤维", "医疗器械", "医疗服务", "医疗美容",
+    "医药商业", "半导体", "厨卫电器", "商用车", "地面兵装Ⅱ", "基础建设",
+    "塑料", "多元金融", "家居用品", "家电零部件Ⅱ", "小家电", "小金属",
+    "工业金属", "工程咨询服务Ⅱ", "工程机械", "广告营销", "影视院线", "房地产开发",
+    "房地产服务", "房屋建设Ⅱ", "摩托车及其他", "教育", "数字媒体", "文娱用品",
+    "旅游及景区", "旅游零售Ⅱ", "普钢", "服装家纺", "林业Ⅱ", "橡胶",
+    "水泥", "汽车服务", "汽车零部件", "油服工程", "油气开采Ⅱ", "消费电子",
+    "渔业", "游戏Ⅱ", "炼化及贸易", "焦炭Ⅱ", "煤炭开采", "照明设备Ⅱ",
+    "燃气Ⅱ", "物流", "特钢Ⅱ", "环保设备Ⅱ", "环境治理", "玻璃玻纤",
+    "生物制品", "电力", "电子化学品Ⅱ", "电机Ⅱ", "电池", "电网设备",
+    "电视广播Ⅱ", "白色家电", "白酒Ⅱ", "种植业", "纺织制造", "综合Ⅱ",
+    "能源金属", "自动化设备", "航天装备Ⅱ", "航海装备Ⅱ", "航空机场", "航空装备Ⅱ",
+    "航运港口", "装修建材", "装修装饰Ⅱ", "计算机设备", "证券Ⅱ", "调味发酵品Ⅱ",
+    "贵金属", "贸易Ⅱ", "轨交设备Ⅱ", "软件开发", "通信服务", "通信设备",
+    "通用设备", "造纸", "酒店餐饮", "金属新材料", "铁路公路", "银行Ⅱ",
+    "非白酒", "非金属材料Ⅱ", "风电设备", "食品加工", "饮料乳品", "饰品",
+    "饲料", "黑色家电",
+])
+
+
+def _l2_industry_filter(items):
+    """行业板块只留申万二级；匹配不足八成时整体放开（兜底，不返回空）。"""
+    items = list(items or [])
+    if not items or not INDUSTRY_L2_NAMES:
+        return items
+    hit = [x for x in items if (x.get("name") or "") in INDUSTRY_L2_NAMES]
+    if len(hit) < max(10, int(len(INDUSTRY_L2_NAMES) * 0.8)):
+        logger.warning("行业二级名单匹配不足（%d/%d），暂不按二级过滤",
+                       len(hit), len(INDUSTRY_L2_NAMES))
+        return items
+    return hit
+
 
 def parse_boards(resp):
     """板块排行（`clist/get`）响应 → 列表。字段与 `parse_ranking` 相同，
@@ -675,6 +719,19 @@ def board_ranking(kind, order="desc", n=20, sort="f62"):
     po = 0 if order == "asc" else 1
 
     def _load():
+        if kind == "industry":
+            # 行业：先取全量二级行业（128 个，分页按代码稳定排序），再本地按 sort 排序。
+            all_items = _cached(("board_universe", kind), TTL["ranking"],
+                                lambda: board_universe(kind))
+            items = list(all_items)
+            key = {f: k for k, f in _RANK_FIELDS.items()}.get(sort, sort)
+            have = [x for x in items if x.get(key) is not None]
+            miss = [x for x in items if x.get(key) is None]
+            have.sort(key=lambda x: x[key], reverse=(order == "desc"))
+            items = have + miss
+            ts = max([(it.get("ts") or 0) for it in items] or [0])
+            return {"items": items[:n], "total": len(items), "ts": ts,
+                    "host": "universe"}
         resp, host = _fetch(
             "quote", "/api/qt/clist/get",
             {"pn": 1, "pz": n, "po": po, "np": 1, "fltt": 2, "invt": 2,
@@ -814,8 +871,9 @@ def board_universe(kind):
     """某类板块的**全量**列表（行业 / 概念）。
 
     `clist/get` 每页最多 100 条（实测 pz=500 也只回 100），必须按 total 分页。
-    返回 `parse_boards()` 的条目，按代码去重。排序用 f62（今日主力净流入），
-    收盘后榜单稳定，分页不会漏。
+    返回 `parse_boards()` 的条目，按代码去重。分页按板块代码（fid=f12）排序：
+    盘中资金变动不会让板块跨页漂移，分页不重不漏。
+    行业（`kind="industry"`）只保留**东财/申万二级 128 个行业**（与热力图 f100 同一套）。
     """
     if kind not in BOARD_FS:
         raise ValueError("kind 仅支持 %s" % sorted(BOARD_FS))
@@ -827,7 +885,7 @@ def board_universe(kind):
             resp, _host = _fetch(
                 "quote", "/api/qt/clist/get",
                 {"pn": page, "pz": 100, "po": 1, "np": 1, "fltt": 2, "invt": 2,
-                 "fid": "f62", "fs": BOARD_FS[kind], "fields": RANK_FIELDS, "ut": UT},
+                 "fid": "f12", "fs": BOARD_FS[kind], "fields": RANK_FIELDS, "ut": UT},
                 accept=lambda r: bool(parse_boards(r)))
         except EmFlowError:
             if out:
@@ -842,7 +900,10 @@ def board_universe(kind):
         if not items or len(out) >= total:
             break
         page += 1
-    return list(out.values())
+    out = list(out.values())
+    if kind == "industry":
+        out = _l2_industry_filter(out)
+    return out
 
 
 def _load_board_archive(keep_days=ARCHIVE_KEEP_DAYS):
@@ -1108,6 +1169,8 @@ def board_daily_series(days=160):
            "industry": [], "concept": []}
     for kind in ("industry", "concept"):
         for code, name in (uni.get(kind) or {}).items():
+            if kind == "industry" and INDUSTRY_L2_NAMES and (name or "") not in INDUSTRY_L2_NAMES:
+                continue
             vals = []
             for d in daily:
                 v = d.get(code)
