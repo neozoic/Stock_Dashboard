@@ -11,7 +11,7 @@
     python tools/oamv_test.py --mock     # 用假数据验证涨跌幅计算（涨/跌/零/边界）
 
 为什么需要它:
-    0AMV 的推送一天只发生两次（14:45 / 15:15），平时没法验证。
+    0AMV 的推送一天只发生两次（14:45 / 15:01），平时没法验证。
     这个脚本走的是**同一套** oamv_push 模块（同一套涨跌幅口径、同一张卡、
     同一个飞书队列），所以它算得对 = 定时推送算得对，它能通 = 定时推送能通。
 
@@ -132,8 +132,9 @@ def _simulate_schedule():
         tick_at(14, 30)
         tick_at(14, 45)
         tick_at(14, 46)
-        tick_at(15, 15)
-        tick_at(15, 16)
+        tick_at(15, 0)
+        tick_at(15, 1)
+        tick_at(15, 2)
 
         seq = list(events)
         print("  事件序列:", seq)
@@ -176,7 +177,7 @@ def _simulate_schedule():
             ok_all = ok_all and cond
 
         print()
-        print("  --- 场景 C：单次启动会话持有期间，收盘推送等 cde（精确收盘）---")
+        print("  --- 场景 C：单次启动会话持有期间，15:01 不再等 cde（fde 兜底）---")
         events.clear()
         if os.path.exists(state_file):
             os.remove(state_file)
@@ -195,32 +196,35 @@ def _simulate_schedule():
                            "updated_at": "2026-12-08 %02d:%02d:00" % (hh, mm)},
                           f, ensure_ascii=False)
 
-        # 会话还持有指南针（等日线就绪/同步中）→ 15:15 到点也不推（cde 还没写出）
+        # 2026-12-24：收盘推送提前到 15:01，close_wait_until 也是 15:01 → 不再等 cde；
+        # 会话还持有指南针时也按时用 fde 快照推收盘卡（cde 之后写出也不重复推）。
         # 预置状态：今天已开始取数、14:45 实时卡已推过，只剩收盘卡待推
         with open(state_file, "w", encoding="utf-8") as f:
             json.dump({"day": "2026-12-08", "fetch_started": True,
                        "fetch_started_ok": True, "pushed_intraday": True},
                       f, ensure_ascii=False)
-        _write_session(15, 15)
-        tick_at(15, 15)
-        _write_session(15, 16)
-        tick_at(15, 16)
-        _write_session(15, 30)
-        tick_at(15, 30)
-        mid = list(events)
-        # 会话同步完成、优雅退出写出 cde（holding=false）→ 下一轮 _tick 推收盘卡
+        _write_session(15, 0)
+        tick_at(15, 0)
+        mid = list(events)          # 15:00 还没到点 → 不应推
+        _write_session(15, 1)
+        tick_at(15, 1)
+        _write_session(15, 2)
+        tick_at(15, 2)
+        pushed = list(events)
+        # 会话同步完成、优雅退出写出 cde（holding=false）→ 已推过，不应重复推
         cde_state["ready"] = True
         _write_session(15, 46, holding=False, phase="synced")
         tick_at(15, 46)
         seq3 = list(events)
         print("  事件序列:", seq3)
         checks3 = [
-            ("会话持有期间（15:15~15:30）不推收盘卡（cde 还没写出）",
-             len(mid) == 0),
-            ("cde 写出后 15:46 推了收盘卡",
+            ("15:00 未到点不推", len(mid) == 0),
+            ("会话仍持有指南针时，15:01 用 fde 兜底推收盘卡",
+             len(pushed) == 1
+             and pushed[0].startswith("push_market:📊 活跃市值 · 当日收盘")),
+            ("15:02 与 cde 写出后（15:46）都不重复推，也没有误报失败卡",
              len(seq3) == 1
-             and seq3[0].startswith("push_market:📊 活跃市值 · 当日收盘")),
-            ("没有误报失败卡", not any(x.startswith("push_system") for x in seq3)),
+             and not any(x.startswith("push_system") for x in seq3)),
         ]
         for name, cond in checks3:
             print("  [%s] %s" % ("OK" if cond else "**FAIL**", name))
@@ -251,7 +255,7 @@ def main() -> int:
     ap.add_argument("--status", action="store_true", help="只看状态")
     ap.add_argument("--mock", action="store_true", help="用假数据验证涨跌幅计算")
     ap.add_argument("--schedule", action="store_true",
-                    help="用假时钟跑一遍调度（验证 14:30/14:45/15:15 的时序）")
+                    help="用假时钟跑一遍调度（验证 14:30/14:45/15:01 的时序）")
     args = ap.parse_args()
 
     print("=" * 62)

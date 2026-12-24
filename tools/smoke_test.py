@@ -1401,7 +1401,7 @@ def main() -> int:
         check(f"{pg_name} 有策略回测入口", ok, f"status={sp}")
 
     # ---------- 14. 0AMV 定时推送 ----------
-    print("\n[14] 0AMV 活跃市值定时推送（14:45 实时 / 15:15 收盘）")
+    print("\n[14] 0AMV 活跃市值定时推送（14:45 实时 / 15:01 收盘）")
     # ⚠️ 绝不能 import stock_dashboard —— 那是带副作用的（会 init+close 一个
     #    通达信 TQ 槽位）。oamv_push 本身是零副作用的，可以 import。
     before = threading.active_count()
@@ -1438,13 +1438,13 @@ def main() -> int:
         check("status() 含调度时刻与推送标记",
               "schedule" in st_o and "pushed_intraday" in st_o
               and "pushed_close" in st_o, "")
-        check("调度时刻是 14:45 / 15:15",
+        check("调度时刻是 14:45 / 15:01",
               st_o.get("schedule", {}).get("intraday_at") == "14:45"
-              and st_o.get("schedule", {}).get("close_at") == "15:15",
+              and st_o.get("schedule", {}).get("close_at") == "15:01",
               f"{st_o.get('schedule')}")
 
         # 调度时序（假时钟）：真实推送一天只两次，平时验证不了 ——
-        # 这里用假时钟跑一遍 14:38 取数 / 14:45 实时 / 15:15 收盘 的时序。
+        # 这里用假时钟跑一遍 14:30 取数 / 14:45 实时 / 15:01 收盘 的时序。
         # 仿真会把时钟、交易日判断、推送函数、状态文件全换成假的，跑完复原。
         try:
             tools_dir = os.path.join(PROJECT_DIR, "tools")
@@ -2206,9 +2206,14 @@ def main() -> int:
     if oamv_push is not None:
         try:
             _cfg = oamv_push._cfg()
-            check("取数结束时间早于收盘推送时间（cde 要来得及写出来）",
-                  _cfg["fetch_end_at"] < _cfg["close_at"],
-                  "fetch_end=%s close=%s" % (_cfg["fetch_end_at"], _cfg["close_at"]))
+            # 2026-12-24 起收盘推送提前到 15:01，不再等 cde 写出（fde 快照兜底），
+            # 所以取数结束(fetch_end=15:08)可以晚于收盘推送；校验改为推送时序本身合理。
+            check("推送时刻配置合理（取数开始 < 实时 < 收盘；收盘不晚于等 cde 截止）",
+                  _cfg["fetch_start_at"] < _cfg["intraday_at"] < _cfg["close_at"]
+                  and _cfg["close_wait_until"] >= _cfg["close_at"],
+                  "fetch_start=%s intraday=%s close=%s wait_until=%s"
+                  % (_cfg["fetch_start_at"], _cfg["intraday_at"],
+                     _cfg["close_at"], _cfg["close_wait_until"]))
         except Exception as e:
             check("取数/推送时间配置检查", False, str(e)[:120])
 

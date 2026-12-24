@@ -220,7 +220,7 @@ except Exception as e:
 # 恢复只需把 .env 里那行改成 1（或删掉），不用动代码。
 _ALERT_MONITOR_ENABLED = os.environ.get("ALERT_MONITOR_ENABLED", "1").strip() != "0"
 
-# === 0AMV 活跃市值定时推送（14:45 实时 / 15:15 收盘）===
+# === 0AMV 活跃市值定时推送（14:45 实时 / 15:01 收盘）===
 try:
     import oamv_push
     OAMV_OK = True
@@ -5062,7 +5062,7 @@ def main(port=None, fetch_interval=180):
     bg_thread = make_thread(background_loop, fetch_interval, stop_event)
     period_thread = make_thread(period_background_loop, PERIOD_FETCH_INTERVAL, stop_event)
     daily_thread = make_thread(daily_snapshot_loop, 60, stop_event)
-    # 0AMV 定时推送（14:45 实时 / 15:15 收盘）。模块不可用时不启线程 ——
+    # 0AMV 定时推送（14:45 实时 / 15:01 收盘）。模块不可用时不启线程 ——
     # 宁可没这个功能，也别让看板因为它起不来。
     oamv_thread = None
     if OAMV_OK:
