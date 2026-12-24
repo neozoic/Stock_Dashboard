@@ -2207,7 +2207,7 @@ def main() -> int:
         try:
             _cfg = oamv_push._cfg()
             # 2026-12-24 起收盘推送提前到 15:01，不再等 cde 写出（fde 快照兜底），
-            # 所以取数结束(fetch_end=15:08)可以晚于收盘推送；校验改为推送时序本身合理。
+            # 2026-12-24 起 fetch_end=15:00，会话 15:00:30 优雅退出写 cde 供 15:01 推送；校验推送时序。
             check("推送时刻配置合理（取数开始 < 实时 < 收盘；收盘不晚于等 cde 截止）",
                   _cfg["fetch_start_at"] < _cfg["intraday_at"] < _cfg["close_at"]
                   and _cfg["close_wait_until"] >= _cfg["close_at"],
