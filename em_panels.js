@@ -1059,7 +1059,7 @@
         (d.count || 0) + " 只 · " + (d.industry_count || 0) + " 个行业 · 上涨 " +
         up + " / 下跌 " + down + " / 平盘 " + flat +
         (noPx ? " / 停牌 " + noPx : "") +
-        " · 行情 " + (d.ts ? fmtDay(d.ts) + " " + fmtClock(d.ts) : "--") +
+        " · 交易日 " + (d.ts ? fmtDay(d.ts) : "--") +
         " · 抓取 " + fmtClock(d.fetched_at) +
         (d.partial ? " · 部分分页失败" : ""), false);
       markOk("heatmap");

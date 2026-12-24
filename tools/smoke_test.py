@@ -3514,6 +3514,41 @@ def watch_dyn_group(base):
     except Exception as e:
         check("表头点击排序静态检查", False, f"{type(e).__name__}: {e}")
 
+    # ---------- F. 全市场热力图（2026-12-24 用户要求） ----------
+    try:
+        _rdir = PROJECT_DIR
+        _hmjs = _rd(os.path.join(_rdir, "heatmap.js")) if os.path.exists(
+            os.path.join(_rdir, "heatmap.js")) else ""
+        _dash = _rd(os.path.join(_rdir, "dashboard.html"))
+        _emp = _rd(os.path.join(_rdir, "em_panels.js"))
+        _emcss = _rd(os.path.join(_rdir, "em_panels.css"))
+        check("heatmap.js 存在并导出 MarketHeatmap（squarify/buildLayout/colorFor）",
+              "global.MarketHeatmap =" in _hmjs and "function squarify" in _hmjs
+              and "function buildLayout" in _hmjs and "function colorFor" in _hmjs, "")
+        _node = shutil.which("node")
+        if _node:
+            _r_hm = subprocess.run(
+                [_node, os.path.join(_rdir, "tools", "test_heatmap.js")],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=60)
+            _hm_out = (_r_hm.stdout or _r_hm.stderr).strip()
+            check("热力图单测全过（色档边界 / 面积∝市值 / 分组无重叠 / 对比度）",
+                  _r_hm.returncode == 0,
+                  _hm_out.splitlines()[-1][:100] if _hm_out else "")
+        check("dashboard.html：热力图排在「主力资金 · 东方财富」上方，并加载 heatmap.js",
+              _dash.find('id="em-heatmap"') >= 0
+              and _dash.find('id="em-heatmap"') < _dash.find("主力资金 · 东方财富")
+              and '<script src="heatmap.js"></script>' in _dash
+              and 'id="hm-canvas"' in _dash and 'id="hm-legend"' in _dash, "")
+        check("em_panels.js 拉 /api/em/heatmap 并按刷新节奏更新（下限 60s）",
+              "/api/em/heatmap" in _emp and "function loadHeatmap" in _emp
+              and "heatmap: loadHeatmap" in _emp and "heatmap: 60" in _emp
+              and "MarketHeatmap.render" in _emp, "")
+        check("em_panels.css 有热力图舞台 / 图例 / 悬停提示样式",
+              ".hm-stage" in _emcss and ".hm-legend" in _emcss and ".hm-tip" in _emcss, "")
+    except Exception as e:
+        check("热力图静态检查", False, f"{type(e).__name__}: {e}")
+
 
 if __name__ == "__main__":
     sys.exit(main())
