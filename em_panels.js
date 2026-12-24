@@ -20,7 +20,7 @@
   var TOOLTIP_BG = "rgba(18,23,34,.94)";
 
   // 各面板的刷新下限（秒）= 服务端缓存 TTL
-  var FLOOR = { ranking: 5, top20: 30, board: 60, multi: 60, boardmulti: 900, boarddaily: 900 };
+  var FLOOR = { heatmap: 60, ranking: 5, top20: 30, board: 60, multi: 60, boardmulti: 900, boarddaily: 900 };
   var OFF_HOURS_SLOWDOWN = 10;      // 非交易时段降频倍数
   var DEFAULT_REFRESH = 10;
   // 排行数据比现在旧多少秒以内算「盘中」。延迟分片的数据落后约 15 分钟，
@@ -28,6 +28,7 @@
   var TRADING_MAX_AGE = 20 * 60;
 
   var state = {
+    heatmap: null,                  // 全市场热力图（涨跌幅 × 总市值）
     ranking: null, top20: null, multi: null,
     board: { industry: null, concept: null },   // 板块 Top20（行业 / 概念）
     boardmulti: null,               // 板块多周期（收盘后快照）
@@ -39,8 +40,8 @@
     lastErr: {}                     // key -> 最近一次失败原因
   };
   var charts = {};
-  var due = { ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0, boarddaily: 0 };
-  var busy = { ranking: false, top20: false, board: false, multi: false,
+  var due = { heatmap: 0, ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0, boarddaily: 0 };
+  var busy = { heatmap: false, ranking: false, top20: false, board: false, multi: false,
                boardmulti: false, boarddaily: false };
   var rankQuery = { order: "desc", n: 50, sort: "f62" };
 
@@ -1033,8 +1034,54 @@
     });
   }
 
-  var LOADER = { ranking: loadRanking, top20: loadTop20, board: loadBoard,
-                 multi: loadMulti, boardmulti: loadBoardMulti,
+  // 全市场热力图（2026-12-24 用户要求）：面积 = 总市值，颜色 = 当日涨跌幅。
+  // 数据来自 /api/em/heatmap（东财 clist 全量分页，服务端缓存 60s）。
+  function loadHeatmap() {
+    if (busy.heatmap) return;
+    busy.heatmap = true;
+    fetchJson("/api/em/heatmap").then(function (o) {
+      if (o.s !== 200 || !o.d || o.d.ok !== true) throw reject(o);
+      var d = o.d.data;
+      state.heatmap = d;
+      if (d.ts) state.isTrading = detectTrading(d.ts);
+      if (window.MarketHeatmap) {
+        window.MarketHeatmap.render(d, function (dash, name, code) {
+          openStock(dash, name, code);
+        });
+      }
+      var up = 0, down = 0, flat = 0, noPx = 0;
+      (d.stocks || []).forEach(function (s) {
+        var v = s.change_pct;
+        if (v === null || v === undefined || !isFinite(v)) { noPx++; return; }
+        if (v > 0) up++; else if (v < 0) down++; else flat++;
+      });
+      setMeta("hm-meta",
+        (d.count || 0) + " 只 · " + (d.industry_count || 0) + " 个行业 · 上涨 " +
+        up + " / 下跌 " + down + " / 平盘 " + flat +
+        (noPx ? " / 停牌 " + noPx : "") +
+        " · 行情 " + (d.ts ? fmtDay(d.ts) + " " + fmtClock(d.ts) : "--") +
+        " · 抓取 " + fmtClock(d.fetched_at) +
+        (d.partial ? " · 部分分页失败" : ""), false);
+      markOk("heatmap");
+    }).catch(function (e) {
+      markErr("heatmap", e);
+      if (!state.heatmap) {
+        var em = $("hm-empty");
+        if (em) {
+          em.hidden = false;
+          em.textContent = "热力图加载失败：" + state.lastErr.heatmap;
+        }
+      }
+      setMeta("hm-meta", "刷新失败：" + state.lastErr.heatmap +
+        (state.heatmap ? "（保留上一版）" : ""), true);
+    }).then(function () {
+      busy.heatmap = false;
+      schedule("heatmap");
+    });
+  }
+
+  var LOADER = { heatmap: loadHeatmap, ranking: loadRanking, top20: loadTop20,
+                 board: loadBoard, multi: loadMulti, boardmulti: loadBoardMulti,
                  boarddaily: loadBoardDaily };
 
   function tick() {
@@ -1046,7 +1093,8 @@
   }
 
   function refreshAll() {
-    due = { ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0, boarddaily: 0 };
+    due = { heatmap: 0, ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0, boarddaily: 0 };
+    loadHeatmap();
     loadRanking();
     loadTop20();
     loadBoard();
@@ -1069,7 +1117,7 @@
       sel.value = String(DEFAULT_REFRESH);
       sel.addEventListener("change", function () {
         // 换了节奏 → 立刻按新节奏重排（关掉就停掉全部三块）
-        due = { ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0, boarddaily: 0 };
+        due = { heatmap: 0, ranking: 0, top20: 0, board: 0, multi: 0, boardmulti: 0, boarddaily: 0 };
         updateStatus();
         if (cadence()) refreshAll();
       });

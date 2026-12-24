@@ -251,6 +251,29 @@
 <main class="wrap">
 <div class="err" id="err"></div>
 
+<!-- ============ 全市场热力图（2026-12-24 用户要求）============
+     方块面积 = 公司总市值（缺总市值退到流通市值），颜色 = 当日涨跌幅（红涨绿跌）。
+     按东方财富行业（f100）分组；悬停看明细，点击方块开侧栏 K 线。 -->
+<div class="sec-title">全市场热力图 · 涨跌幅 × 市值</div>
+<section class="em-wrap">
+  <div class="card chart" id="em-heatmap">
+    <h2>全市场热力图 <span class="meta" id="hm-meta">加载中…</span></h2>
+    <p class="hint">方块<b>面积</b> = 公司<b>总市值</b>（缺总市值时用流通市值），
+      <b>颜色</b> = <b>当日涨跌幅</b>（红涨绿跌；±3% / ±7% 分档，0% 与停牌为中性灰）。
+      按东方财富<b>行业</b>分组，行业头带显示行业名与市值加权涨跌幅；
+      悬停看个股明细，<b>点击方块</b>打开侧栏 K 线。全市场约 5200 只有效标的，数据每 60 秒刷新。</p>
+    <div class="hm-bar">
+      <div class="hm-legend" id="hm-legend"></div>
+      <span class="hm-note">面积 = 总市值 · 颜色 = 当日涨跌幅</span>
+    </div>
+    <div class="hm-stage" id="hm-stage">
+      <canvas id="hm-canvas"></canvas>
+      <div class="hm-tip" id="hm-tip" hidden></div>
+      <div class="hm-empty" id="hm-empty">热力图加载中…</div>
+    </div>
+  </div>
+</section>
+
 <!-- ============ 主力资金（东方财富口径）============
      主力净流入 = 超大单 + 大单。下面的「个股资金 TOP」是同花顺口径，两者不同。 -->
 <div class="sec-title">主力资金 · 东方财富</div>
@@ -511,6 +534,7 @@
 <script src="clock.js"></script>
 <script src="stock_flow.js"></script>
 <script src="drawer.js"></script>
+<script src="heatmap.js"></script>
 <script src="em_panels.js"></script>
 <script>
 const charts = {

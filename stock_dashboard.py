@@ -3265,7 +3265,7 @@ class Handler(BaseHTTPRequestHandler):
         elif route in ("/api/em/ranking", "/api/em/top20-flow",
                        "/api/em/top20-multi", "/api/em/top20-board",
                        "/api/em/board-multi", "/api/em/board-daily", "/api/em/stock-daily",
-                       "/api/em/search"):
+                       "/api/em/heatmap", "/api/em/search"):
             self._serve_em(route)
         else:
             # 兜底：仅放行显式白名单内的静态文件（前端实际需要的资源）。
@@ -3286,6 +3286,7 @@ class Handler(BaseHTTPRequestHandler):
                 "drawer.css": "text/css; charset=utf-8",
                 "em_panels.js": "application/javascript; charset=utf-8",
                 "em_panels.css": "text/css; charset=utf-8",
+                "heatmap.js": "application/javascript; charset=utf-8",
                 "watch_dyn.js": "application/javascript; charset=utf-8",
                 "watch_dyn.css": "text/css; charset=utf-8",
                 "stock_flow.js": "application/javascript; charset=utf-8",
@@ -4381,7 +4382,7 @@ class Handler(BaseHTTPRequestHandler):
         self._send_json_response(200, {"ok": True, "item": item})
 
     def _serve_em(self, route):
-        """GET /api/em/ranking | top20-flow | top20-multi | top20-board | board-multi | board-daily | search
+        """GET /api/em/ranking | top20-flow | top20-multi | top20-board | board-multi | board-daily | heatmap | search
 
         数据源是**东方财富**（主力净流入 = 超大单 + 大单），与页面上原有的
         同花顺「个股资金 TOP」不是同一个口径 —— 两张表的数值/名次不同是正常的。
@@ -4451,6 +4452,9 @@ class Handler(BaseHTTPRequestHandler):
                         "message": "codes 不能为空（逗号分隔的 6 位 A 股代码）"})
                     return
                 data = em_flow.stock_daily_series(codes, 120)
+            elif route == "/api/em/heatmap":
+                # 全市场热力图（总市值 + 当日涨跌幅 + 行业）：clist 分页全量，服务端缓存 60s
+                data = em_flow.market_heatmap()
             else:
                 q = (qs.get("q", [""])[0] or "").strip()
                 if not q:

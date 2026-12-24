@@ -2688,6 +2688,36 @@ def em_flow_group(base):
         except Exception as e:
             check("parse_ranking", False, f"{type(e).__name__}: {e}")
 
+        # 热力图解析（2026-12-24）：clist 的市值/行业字段
+        _hm = {"rc": 0, "data": {"total": 5570, "diff": [
+            {"f2": 8.83, "f3": 0.23, "f6": 2563627263.0, "f8": 0.11,
+             "f12": "601398", "f13": 1, "f14": "工商银行", "f20": 3147067250096,
+             "f21": 2380675836719, "f100": "银行Ⅱ", "f124": 1798099912},
+            {"f2": "-", "f3": "-", "f6": "-", "f8": 0.0, "f12": "688121",
+             "f13": 1, "f14": "*ST卓然", "f20": 93445601, "f21": 81066667,
+             "f100": "-", "f124": 1798070400},
+            {"f12": "bad"},
+        ]}}
+        try:
+            hs = em.parse_heatmap(_hm)
+            a = hs[0]
+            check("parse_heatmap 映射市值/涨跌幅/行业字段",
+                  len(hs) == 2 and a["code"] == "601398" and a["name"] == "工商银行"
+                  and a["price"] == 8.83 and a["change_pct"] == 0.23
+                  and a["amount"] == 2563627263.0 and a["turnover"] == 0.11
+                  and a["total_mv"] == 3147067250096 and a["float_mv"] == 2380675836719
+                  and a["industry"] == "银行Ⅱ" and a["dash"] == "601398.SH"
+                  and a["ts"] == 1798099912, str(a)[:160])
+            check("parse_heatmap 把 '-' 转成 None / 空行业（停牌股）",
+                  hs[1]["price"] is None and hs[1]["change_pct"] is None
+                  and hs[1]["industry"] == "" and hs[1]["total_mv"] == 93445601,
+                  str(hs[1])[:140])
+            check("parse_heatmap 对坏输入返回空列表（不抛）",
+                  em.parse_heatmap(None) == [] and em.parse_heatmap({"data": None}) == []
+                  and em.parse_heatmap({"data": {"diff": "x"}}) == [], "")
+        except Exception as e:
+            check("parse_heatmap", False, f"{type(e).__name__}: {e}")
+
         _mk = {"rc": 0, "data": {"code": "600519", "market": 1, "name": "贵州茅台",
                "klines": [
                    "2026-12-11 09:31,42794904.0,-30642.0,-42611661.0,-21705714.0,64500618.0",
@@ -2936,6 +2966,35 @@ def em_flow_group(base):
     st, d = _em_get("/api/em/ranking?sort=rmb")
     check("非法排序维度 → 400（不当成正常请求放行）",
           st == 400 and d.get("ok") is False, f"status={st}")
+
+    # 全市场热力图（2026-12-24）：面积 = 市值，颜色 = 当日涨跌幅
+    st, d = _em_get("/api/em/heatmap")
+    hd = d.get("data") or {}
+    hst = hd.get("stocks") or []
+    check("GET /api/em/heatmap 200 + 全市场约 5000 只有效标的 + 行业数",
+          st == 200 and d.get("ok") is True and len(hst) > 4000
+          and hd.get("industry_count", 0) > 50 and hd.get("ts", 0) > 0,
+          f"status={st} count={len(hst)} ind={hd.get('industry_count')}")
+    check("热力图每只带 code/name/dash/market_cap/change_pct/industry",
+          bool(hst) and all(
+              all(k in x for k in ("code", "name", "dash", "market_cap",
+                                   "total_mv", "float_mv", "change_pct", "industry"))
+              for x in hst[:50]), str(hst[0])[:140] if hst else "")
+    check("热力图按市值降序（面积 ∝ 市值，先画大的）",
+          len(hst) > 10 and all(hst[i]["market_cap"] >= hst[i + 1]["market_cap"]
+                                for i in range(len(hst) - 1)),
+          "")
+    check("热力图有涨有跌有停牌（颜色分布合理）",
+          sum(1 for x in hst if (x.get("change_pct") or 0) > 0) > 500
+          and sum(1 for x in hst if (x.get("change_pct") or 0) < 0) > 500
+          and hst[0]["market_cap"] > 5e11, "")
+    # 第二次请求命中服务端缓存（60s TTL），应明显更快
+    import time as _time
+    _t1 = _time.time()
+    st2, d2 = _em_get("/api/em/heatmap")
+    _dt = _time.time() - _t1
+    check("热力图有服务端缓存（二次请求 < 2s）",
+          st2 == 200 and _dt < 2.0, f"second={_dt:.2f}s")
 
     st, d = _em_get("/api/em/top20-flow")
     dd = d.get("data") or {}

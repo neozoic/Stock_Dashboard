@@ -38,7 +38,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 logger = logging.getLogger("em_flow")
 
@@ -47,6 +47,7 @@ __all__ = [
     "secid_of", "dash_code", "parse_ranking", "parse_boards", "parse_minute",
     "parse_day", "sum_last_days", "ranking", "board_ranking", "minute_flow",
     "day_flow", "top20_flow", "top20_board_flow", "top20_multi", "search",
+    "parse_heatmap", "market_heatmap", "HEAT_FIELDS",
     "BOARD_MULTI_PERIODS", "board_universe", "rank_board_period",
     "build_board_multi", "load_board_multi_snapshot",
     "load_board_universe", "board_daily_series", "stock_daily_series",
@@ -92,6 +93,7 @@ TTL = {
     "day": 60.0,       # 单只日线
     "top20": 20.0,     # Top20 分时（40 只上游抓取，前端下限 30s）
     "multi": 60.0,     # 多周期
+    "heatmap": 60.0,   # 全市场热力图（约 56 页 clist，前端下限 60s）
 }
 
 USER_AGENT = "Mozilla/5.0 (Stock_Dashboard em_flow)"
@@ -176,6 +178,11 @@ _RANK_FIELDS = {
     "ts": "f124",
 }
 RANK_FIELDS = "f12,f14,f2,f3,f6,f62,f184,f66,f69,f72,f75,f78,f81,f84,f87,f124"
+# 热力图字段：代码/名称/最新价/涨跌幅/成交额/换手率/市场/总市值/流通市值/行业/时间戳
+HEAT_FIELDS = "f12,f14,f2,f3,f6,f8,f13,f20,f21,f100,f124"
+HEAT_PAGE_SIZE = 100        # clist 实测每页最多 100 条（pz 再大也只回 100）
+HEAT_MAX_PAGES = 80         # 防御：全市场约 56 页（5570 只），封顶 8000 只
+HEAT_WORKERS = 10           # 分页并发（12 并发实测 ~4s，10 并发留余量）
 MINUTE_FIELDS1 = "f1,f2,f3,f7"
 MINUTE_FIELDS2 = "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65"
 
@@ -203,6 +210,42 @@ def parse_ranking(resp):
             continue
         for k, f in _RANK_FIELDS.items():
             it[k] = _num(x.get(f))
+        out.append(it)
+    return out
+
+
+def parse_heatmap(resp):
+    """`clist/get`（热力图字段）响应 → 列表。
+
+    每项：`code/name/secid/dash/price/change_pct/amount/turnover/total_mv/float_mv/industry/ts`。
+    缺失值（东财给 `"-"`）是 `None`；停牌/退市股的价格、涨跌幅、市值可能全是 `None`，
+    由调用方按市值过滤。坏输入返回 `[]`。
+    """
+    out = []
+    data = resp.get("data") if isinstance(resp, dict) else None
+    diff = data.get("diff") if isinstance(data, dict) else None
+    if not isinstance(diff, (list, tuple)):
+        return out
+    for x in diff:
+        if not isinstance(x, dict):
+            continue
+        code = str(x.get("f12") or "").strip()
+        if not (len(code) == 6 and code.isdigit()):
+            continue
+        try:
+            it = {"code": code, "name": str(x.get("f14") or "").strip(),
+                  "secid": secid_of(code), "dash": dash_code(code)}
+        except ValueError:
+            continue
+        it["price"] = _num(x.get("f2"))
+        it["change_pct"] = _num(x.get("f3"))
+        it["amount"] = _num(x.get("f6"))
+        it["turnover"] = _num(x.get("f8"))
+        it["total_mv"] = _num(x.get("f20"))
+        it["float_mv"] = _num(x.get("f21"))
+        ind = str(x.get("f100") or "").strip()
+        it["industry"] = "" if ind in ("-", "—") else ind
+        it["ts"] = _num(x.get("f124"))
         out.append(it)
     return out
 
@@ -380,6 +423,93 @@ def ranking(order="desc", n=50, sort="f62"):
         return {"items": items, "total": total, "ts": ts, "host": host}
 
     return _cached(("ranking", order, n, sort), TTL["ranking"], _load)
+
+
+def market_heatmap():
+    """全市场热力图快照（总市值 / 当日涨跌幅 / 行业）。
+
+    走 `clist/get` 按总市值降序分页（每页 100，全市场约 56 页，并发 10）。
+    返回 `{stocks, count, total, industry_count, ts, fetched_at, host, partial}`：
+      * `stocks` 只保留有市值（总市值，缺失时退到流通市值）的标的，按市值降序；
+        `market_cap` 是实际用于面积的市值，`total_mv` / `float_mv` 原样保留；
+      * `change_pct` 缺失（停牌 / 无行情）保持 None，由前端画中性灰；
+      * `industry` 缺失归到「其他」；
+      * 分页失败超过约 1/10 抛 `EmFlowError`（不把残缺图当完整图），
+        少量失败页丢弃并用 `partial=True` 标出来。
+    """
+    def _load():
+        base = {"pn": 1, "pz": HEAT_PAGE_SIZE, "po": 1, "np": 1,
+                "fltt": 2, "invt": 2, "fid": "f20", "fs": FS,
+                "fields": HEAT_FIELDS, "ut": UT}
+        resp, host = _fetch("quote", "/api/qt/clist/get", base,
+                            accept=lambda r: bool(parse_heatmap(r)))
+        rows = list(parse_heatmap(resp))
+        total = int((resp.get("data") or {}).get("total") or 0)
+        pages = max(1, min(int(math.ceil(total / float(HEAT_PAGE_SIZE))),
+                           HEAT_MAX_PAGES))
+        failed = []
+        if pages > 1:
+            def _page(pn):
+                p = dict(base)
+                p["pn"] = pn
+                r, _h = _fetch("quote", "/api/qt/clist/get", p,
+                               accept=lambda x: bool(parse_heatmap(x)))
+                return parse_heatmap(r)
+
+            def _run(nums):
+                got, bad = {}, []
+                with ThreadPoolExecutor(max_workers=HEAT_WORKERS) as ex:
+                    futs = {ex.submit(_page, pn): pn for pn in nums}
+                    for f in as_completed(futs):
+                        pn = futs[f]
+                        try:
+                            got[pn] = f.result()
+                        except Exception:
+                            bad.append(pn)
+                return got, bad
+
+            got, failed = _run(range(2, pages + 1))
+            for pn in sorted(got):
+                rows.extend(got[pn])
+            if failed:
+                # 失败页重试一轮（东财偶发断连；主机冷却期也已过去）
+                retry, failed = _run(failed)
+                for pn in sorted(retry):
+                    rows.extend(retry[pn])
+            if failed and len(failed) > max(1, pages // 10):
+                raise EmFlowError("热力图分页失败 %d/%d 页" % (len(failed), pages))
+
+        seen, stocks, industries = set(), [], set()
+        ts = 0
+        for it in rows:
+            code = it["code"]
+            if code in seen:
+                continue
+            seen.add(code)
+            mv = it["total_mv"]
+            if mv is None or mv <= 0:
+                mv = it["float_mv"]
+            if mv is None or mv <= 0:
+                continue
+            ind = it["industry"] or "其他"
+            industries.add(ind)
+            if it["ts"] and it["ts"] > ts:
+                ts = int(it["ts"])
+            stocks.append({
+                "code": code, "name": it["name"], "secid": it["secid"],
+                "dash": it["dash"], "price": it["price"],
+                "change_pct": it["change_pct"], "amount": it["amount"],
+                "turnover": it["turnover"],
+                "total_mv": it["total_mv"], "float_mv": it["float_mv"],
+                "market_cap": mv, "industry": ind, "ts": it["ts"],
+            })
+        stocks.sort(key=lambda x: (-x["market_cap"], x["code"]))
+        return {"stocks": stocks, "count": len(stocks), "total": total,
+                "industry_count": len(industries), "ts": ts,
+                "fetched_at": int(time.time()), "host": host,
+                "partial": bool(failed)}
+
+    return _cached(("heatmap",), TTL["heatmap"], _load)
 
 
 def minute_flow(secid):
