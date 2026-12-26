@@ -42,6 +42,7 @@ function nextOpenCountdown(now, tz, openHour, openMinute, sessions, extra) {
   const after = extra.after || [];
   const overnight = extra.overnight || [];
   const workdays = extra.workdays || [1, 2, 3, 4, 5];
+  const holidays = extra.holidays || null;
 
   const localFmt = _getDtf(tz);
   const parts = localFmt.formatToParts(now).reduce((acc, p) => {
@@ -57,12 +58,13 @@ function nextOpenCountdown(now, tz, openHour, openMinute, sessions, extra) {
   const wdMap = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
   const wd = wdMap[parts.weekday];
   const curMin = h * 60 + mi;
-  const isWorkday = workdays.includes(wd);
+  const isWorkday = workdays.includes(wd) &&
+    !(holidays && Object.prototype.hasOwnProperty.call(holidays, _ymd(y, mo, d)));
 
   const inSess = (s) => curMin >= s[0] * 60 + s[1] && curMin < s[2] * 60 + s[3];
 
   if (!isWorkday) {
-    return _calcNextOpen(now, tz, parts, wdMap, workdays, y, mo, d, curMin, s, openHour, openMinute);
+    return _calcNextOpen(now, tz, parts, wdMap, workdays, y, mo, d, curMin, s, openHour, openMinute, holidays);
   }
 
   // 盘前(早于当日首个 session 起点):统一显示"距开盘 N 分钟",
@@ -72,9 +74,9 @@ function nextOpenCountdown(now, tz, openHour, openMinute, sessions, extra) {
     const firstStart = sortedSess[0][0] * 60 + sortedSess[0][1];
     if (curMin < firstStart) {
       // 用 nextOpenCountdown 自己的 firstStart 算今天开盘 ms
-      const nextUtc = _composeNextUtc(parts, wdMap, workdays, now, firstStart, openHour, openMinute, tz);
+      const nextUtc = _composeNextUtc(parts, wdMap, workdays, now, firstStart, openHour, openMinute, tz, holidays);
       if (nextUtc === null) {
-        return _calcNextOpen(now, tz, parts, wdMap, workdays, y, mo, d, curMin, s, openHour, openMinute);
+        return _calcNextOpen(now, tz, parts, wdMap, workdays, y, mo, d, curMin, s, openHour, openMinute, holidays);
       }
       const remainMs = nextUtc - now.getTime();
       return { state: "closed", text: `距开盘 ${fmtDuration(remainMs)}` };
@@ -125,10 +127,10 @@ function nextOpenCountdown(now, tz, openHour, openMinute, sessions, extra) {
     }
   }
 
-  return _calcNextOpen(now, tz, parts, wdMap, workdays, y, mo, d, curMin, s, openHour, openMinute);
+  return _calcNextOpen(now, tz, parts, wdMap, workdays, y, mo, d, curMin, s, openHour, openMinute, holidays);
 }
 
-function _composeNextUtc(parts, wdMap, workdays, now, targetStartMin, openHour, openMinute, tz) {
+function _composeNextUtc(parts, wdMap, workdays, now, targetStartMin, openHour, openMinute, tz, holidays) {
   // 构造"目标工作日"的"年-月-日 在 tz 下的 09:30:00"对应的 UTC 毫秒。
   // 关键:不把 gSec 加进去,否则 nextUtc 会随 now 的秒数同步偏移,导致 remain 永远不变。
   const targetFmt = _getDtf(tz);
@@ -138,10 +140,12 @@ function _composeNextUtc(parts, wdMap, workdays, now, targetStartMin, openHour, 
   }, {});
 
   // 从 n=0（今天）开始：盘前场景需要"今天 09:30"；nextUtc > now 的判断会排除过去时刻
-  for (let n = 0; n <= 8; n++) {
+  for (let n = 0; n <= 30; n++) {
     const guess = new Date(now.getTime() + n * 24 * 3600 * 1000);
     const gp = localParts(guess);
     if (!workdays.includes(wdMap[gp.weekday])) continue;
+    if (holidays && Object.prototype.hasOwnProperty.call(
+        holidays, _ymd(parseInt(gp.year, 10), parseInt(gp.month, 10) - 1, parseInt(gp.day, 10)))) continue;
     // 构造 guess 在 tz 下的"年-月-日"对应的 00:00:00 UTC 时刻
     const localDayStartUtc = Date.UTC(
       parseInt(gp.year), parseInt(gp.month) - 1, parseInt(gp.day),
@@ -165,9 +169,9 @@ function _composeNextUtc(parts, wdMap, workdays, now, targetStartMin, openHour, 
   return null;
 }
 
-function _calcNextOpen(now, tz, parts, wdMap, workdays, y, mo, d, curMin, s, openHour, openMinute) {
-  // 默认找下个工作日 09:30 开市
-  const nextUtc = _composeNextUtc(parts, wdMap, workdays, now, openHour * 60 + openMinute, openHour, openMinute, tz);
+function _calcNextOpen(now, tz, parts, wdMap, workdays, y, mo, d, curMin, s, openHour, openMinute, holidays) {
+  // 默认找下个工作日 09:30 开市（跳过周末与休市日）
+  const nextUtc = _composeNextUtc(parts, wdMap, workdays, now, openHour * 60 + openMinute, openHour, openMinute, tz, holidays);
   if (nextUtc === null) {
     return { state: "closed", text: "已收盘" };
   }
@@ -195,11 +199,63 @@ const STATE_LABEL = {
   between:   { cn: "CN 午休", us: "US 午休", open: false },
 };
 
+// ============================================================
+// 中美股市休市日历（2026 / 2027；只列工作日 —— 周末本来就不交易）
+//   · A 股：上交所/深交所/北交所休市安排（2026-12-22 / 2026-12-23 公告）
+//   · 美股：NYSE/Nasdaq 节假日 + 提前收盘日（13:00 ET；NYSE 官方日历
+//     2026-12-24 平安夜、2026-11-27 感恩节次日、2027-11-26 感恩节次日）
+// 日历跨年后需要补下一年（匹配不到就当普通工作日）。
+// ============================================================
+const CN_HOLIDAYS = {
+  // 2026
+  "2026-01-01": "元旦", "2026-01-02": "元旦",
+  "2026-02-16": "春节", "2026-02-17": "春节", "2026-02-18": "春节",
+  "2026-02-19": "春节", "2026-02-20": "春节", "2026-02-23": "春节",
+  "2026-04-06": "清明节",
+  "2026-05-01": "劳动节", "2026-05-04": "劳动节", "2026-05-05": "劳动节",
+  "2026-06-19": "端午节",
+  "2026-09-25": "中秋节",
+  "2026-10-01": "国庆节", "2026-10-02": "国庆节", "2026-10-05": "国庆节",
+  "2026-10-06": "国庆节", "2026-10-07": "国庆节",
+  // 2027
+  "2027-01-01": "元旦",
+  "2027-02-05": "春节", "2027-02-08": "春节", "2027-02-09": "春节",
+  "2027-02-10": "春节", "2027-02-11": "春节", "2027-02-12": "春节",
+  "2027-04-05": "清明节",
+  "2027-05-03": "劳动节", "2027-05-04": "劳动节", "2027-05-05": "劳动节",
+  "2027-06-09": "端午节",
+  "2027-09-15": "中秋节",
+  "2027-10-01": "国庆节", "2027-10-04": "国庆节", "2027-10-05": "国庆节",
+  "2027-10-06": "国庆节", "2027-10-07": "国庆节",
+};
+
+const US_HOLIDAYS = {
+  // 2026
+  "2026-01-01": "元旦", "2026-01-19": "马丁·路德·金日", "2026-02-16": "总统日",
+  "2026-04-03": "耶稣受难日", "2026-06-19": "六月节", "2026-05-25": "阵亡将士纪念日",
+  "2026-07-03": "独立日（补休）", "2026-09-07": "劳动节",
+  "2026-11-26": "感恩节", "2026-12-25": "圣诞节",
+  // 2027
+  "2027-01-01": "元旦", "2027-01-18": "马丁·路德·金日", "2027-02-15": "总统日",
+  "2027-03-26": "耶稣受难日", "2027-05-31": "阵亡将士纪念日",
+  "2027-06-18": "六月节（补休）", "2027-07-05": "独立日（补休）",
+  "2027-09-06": "劳动节", "2027-11-25": "感恩节",
+  "2027-12-24": "圣诞节（补休）", "2027-12-31": "元旦（2028 补休）",
+};
+
+// 美股提前收盘日（13:00 ET 收盘；盘后到 17:00 ET）
+const US_EARLY_CLOSE = {
+  "2026-11-27": "感恩节次日",
+  "2026-12-24": "平安夜",
+  "2027-11-26": "感恩节次日",
+};
+
 const CN_CFG = {
   tz: "Asia/Shanghai", openHour: 9, openMinute: 30,
   sessions: [[9, 30, 11, 30], [13, 0, 15, 0]],
   pre: [], after: [], overnight: [],
   workdays: [1, 2, 3, 4, 5],
+  holidays: CN_HOLIDAYS,
 };
 
 // ---- 美股旧时段（23/5 之前）----
@@ -210,6 +266,7 @@ const US_CFG = {
   after:     [[16, 0, 20, 0]],
   overnight: [[20, 0, 24, 0], [0, 0, 4, 0]],
   workdays: [1, 2, 3, 4, 5],
+  holidays: US_HOLIDAYS,
 };
 
 // ============================================================
@@ -235,6 +292,18 @@ function _addDays(y, mo, d, n) {
   const t = new Date(Date.UTC(y, mo, d));
   t.setUTCDate(t.getUTCDate() + n);
   return [t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate()];
+}
+
+// "YYYY-MM-DD"（月份 0 基，与 Date.UTC 一致）
+function _ymd(y, mo, d) {
+  return y + "-" + String(mo + 1).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+}
+
+// 美股交易日 = 周一~周五 且 不在 NYSE 休市日历里
+function _usIsTradingDay(y, mo, d) {
+  const w = _weekdayOf(y, mo, d);
+  if (w < 1 || w > 5) return false;
+  return !Object.prototype.hasOwnProperty.call(US_HOLIDAYS, _ymd(y, mo, d));
 }
 
 // 该时刻在目标时区的 UTC 偏移（ms）
@@ -265,10 +334,9 @@ function _etWallToUtc(y, mo, d, hour, minute) {
 //   **NSCC 的 24×5 清算也是周日晚 20:00 ET 起** —— 所以"能不能下单"从 20:00 就成立。
 //   指示器按**可交易口径**：20:00 起算夜盘，色条上 20:00-21:00 单独标成"隔夜ATS"。
 function _usNextNightStart(nowMs, y, mo, d) {
-  for (let n = 0; n <= 8; n++) {
+  for (let n = 0; n <= 20; n++) {          // 跨长假（如圣诞/感恩节）也够用
     const [yy, mm, dd] = _addDays(y, mo, d, n);
-    const w = _weekdayOf(yy, mm, dd);
-    if (w >= 1 && w <= 5) {                 // 周一~周五才是交易日
+    if (_usIsTradingDay(yy, mm, dd)) {      // 周一~周五且非交易所休市日
       const [py, pm, pd] = _addDays(yy, mm, dd, -1);
       const t = _etWallToUtc(py, pm, pd, 20, 0);
       if (t > nowMs) return t;
@@ -294,8 +362,17 @@ function _us235Status(now) {
   const mi = +p.minute;
   const curMin = h * 60 + mi;
   const wd = _weekdayOf(y, mo, d);
-  const isWeekday = wd >= 1 && wd <= 5;     // 周一~周五
+  const dateKey = _ymd(y, mo, d);
+  const isHoliday = Object.prototype.hasOwnProperty.call(US_HOLIDAYS, dateKey);
+  // 交易日 = 周一~周五 且 不是 NYSE 休市日（2026/2027 节假日日历）
+  const isTradingDay = wd >= 1 && wd <= 5 && !isHoliday;
+  // 提前收盘日（感恩节次日 / 平安夜）：13:00 ET 收盘、盘后到 17:00 ET
+  const earlyName = US_EARLY_CLOSE[dateKey] || "";
+  const earlyClose = !!earlyName;
+  const closeMin = earlyClose ? 780 : 960;        // 13:00 / 16:00 ET
+  const afterEndMin = earlyClose ? 1020 : 1200;   // 17:00 / 20:00 ET
   const nowMs = now.getTime();
+  const hhmm = (m) => String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0");
 
   // 下一个事件的名字（悬停提示用）
   const EV = {
@@ -316,41 +393,45 @@ function _us235Status(now) {
              next: EV.nightOpen };
   };
 
-  // 00:00-04:00：属于"今天"这个交易日的夜盘（今天必须是工作日）
+  // 00:00-04:00：属于"今天"这个交易日的夜盘（今天必须是交易日）
   if (curMin < 240) {
-    if (!isWeekday) return closed();
+    if (!isTradingDay) return closed();
     return { state: "night",
       text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 4, 0) - nowMs)}`,
       next: EV.nightEnd };
   }
   // 04:00-09:30 盘前
   if (curMin < 570) {
-    if (!isWeekday) return closed();
+    if (!isTradingDay) return closed();
     return { state: "pre",
       text: `盘前 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 9, 30) - nowMs)}`,
       next: EV.dayOpen };
   }
-  // 09:30-16:00 盘中
-  if (curMin < 960) {
-    if (!isWeekday) return closed();
+  // 盘中：正常日 09:30-16:00；提前收盘日 09:30-13:00
+  if (curMin < closeMin) {
+    if (!isTradingDay) return closed();
+    const ch = Math.floor(closeMin / 60), cm = closeMin % 60;
     return { state: "open",
-      text: `盘中 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 16, 0) - nowMs)}`,
-      next: EV.dayClose };
+      text: `盘中 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, ch, cm) - nowMs)}`,
+      next: earlyClose ? `提前收盘 ${hhmm(closeMin)} ET` : EV.dayClose };
   }
-  // 16:00-20:00 盘后
-  if (curMin < 1200) {
-    if (!isWeekday) return closed();
+  // 盘后：正常日 16:00-20:00；提前收盘日 13:00-17:00
+  if (curMin < afterEndMin) {
+    if (!isTradingDay) return closed();
+    const ah = Math.floor(afterEndMin / 60), am = afterEndMin % 60;
     return { state: "after",
-      text: `盘后 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, 20, 0) - nowMs)}`,
-      next: EV.afterEnd };
+      text: `盘后 · 剩 ${fmtDuration(_etWallToUtc(y, mo, d, ah, am) - nowMs)}`,
+      next: earlyClose ? `盘后结束 ${hhmm(afterEndMin)} ET` : EV.afterEnd };
   }
+  // 提前收盘日的 17:00-20:00：盘后结束、夜盘未开（正常日盘后到 20:00 不会走到这里）
+  if (curMin < 1200) return closed();
+
   // 20:00-21:00：交易所的"每日暂停"窗口，但**隔夜 ATS(Blue Ocean) + NSCC 清算
   // 已经开了**，券商能接单 —— 按可交易口径，这一段算夜盘（灯亮）。
-  // 周五/周六没有夜盘（ATS 只在周日到周四晚上开），此时仍是休市。
+  // 只有在"下一个交易日"是真正交易日时才开：周五/周六、节假日前夜都没有夜盘。
   if (curMin < 1260) {
     const [ny2, nm2, nd2] = _addDays(y, mo, d, 1);
-    const nwd = _weekdayOf(ny2, nm2, nd2);
-    if (nwd >= 1 && nwd <= 5) {
+    if (_usIsTradingDay(ny2, nm2, nd2)) {
       return { state: "night",
         text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(ny2, nm2, nd2, 4, 0) - nowMs)}`,
         next: EV.exchOpen };
@@ -360,10 +441,9 @@ function _us235Status(now) {
     return { state: "closed", text: `距夜盘开盘 ${fmtDuration(t - nowMs)}`,
              next: EV.nightOpen };
   }
-  // 21:00-24:00：夜盘，属于**明天**这个交易日（明天必须是工作日）
+  // 21:00-24:00：夜盘，属于**明天**这个交易日（明天必须是交易日）
   const [ny2, nm2, nd2] = _addDays(y, mo, d, 1);
-  const nwd = _weekdayOf(ny2, nm2, nd2);
-  if (nwd >= 1 && nwd <= 5) {
+  if (_usIsTradingDay(ny2, nm2, nd2)) {
     return { state: "night",
       text: `夜盘 · 剩 ${fmtDuration(_etWallToUtc(ny2, nm2, nd2, 4, 0) - nowMs)}`,
       next: EV.nightEnd };
@@ -425,6 +505,18 @@ const US_TL_NEW = [
   { s: 1260, e: 1440, kind: "night"  },
 ];
 
+// 美股提前收盘日：13:00 收盘、盘后到 17:00，之后休市（这些日子都在周五或节假日前夜）
+const US_TL_EARLY = [
+  { s: 0,    e: 240,  kind: "night"  },
+  { s: 240,  e: 570,  kind: "pre"    },
+  { s: 570,  e: 780,  kind: "open"   },
+  { s: 780,  e: 1020, kind: "after"  },
+  { s: 1020, e: 1440, kind: "closed" },
+];
+
+// 休市日（中美节假日）：整条色条都是灰色「休市」
+const TL_HOLIDAY = [{ s: 0, e: 1440, kind: "closed" }];
+
 function _fmtHM(min) {
   const h = Math.floor(min / 60) % 24;
   const m = min % 60;
@@ -484,21 +576,38 @@ function updateTimeline(el, segs, curMin, closed) {
 // 原来 updateTimelines / updateOpenCountdown / updateTradingStates 各自
 // new Date() + 各自调 nextOpenCountdown()/usStatus()，同一秒里把同一份
 // 日期计算跑了 3 遍（每次内部还有多次 Intl.formatToParts）。
+// 某时刻在目标时区的本地日期 "YYYY-MM-DD"（查休市日历用）
+function _dateKeyInTz(tz, now) {
+  const p = _getDtf(tz).formatToParts(now).reduce((a, x) => {
+    if (x.type !== "literal") a[x.type] = x.value;
+    return a;
+  }, {});
+  return _ymd(parseInt(p.year, 10), parseInt(p.month, 10) - 1, parseInt(p.day, 10));
+}
+
 function _status(now) {
-  return {
-    now: now,
-    cn: nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute,
-      CN_CFG.sessions, CN_CFG),
-    us: usStatus(now),
-  };
+  const cn = nextOpenCountdown(now, CN_CFG.tz, CN_CFG.openHour, CN_CFG.openMinute,
+    CN_CFG.sessions, CN_CFG);
+  const us = usStatus(now);
+  const cnKey = _dateKeyInTz(CN_CFG.tz, now);
+  const usKey = _dateKeyInTz(US_CFG.tz, now);
+  cn.holiday = CN_HOLIDAYS[cnKey] || "";
+  us.holiday = US_HOLIDAYS[usKey] || "";
+  us.earlyClose = US_EARLY_CLOSE[usKey] || "";
+  return { now: now, cn: cn, us: us };
 }
 
 function updateTimelines(st) {
   st = st || _status(new Date());
   const now = st.now;
-  updateTimeline(document.getElementById("cn-tl"), CN_TL,
+  const cnSegs = st.cn.holiday ? TL_HOLIDAY : CN_TL;
+  updateTimeline(document.getElementById("cn-tl"), cnSegs,
     _localMinutes(CN_CFG.tz, now), st.cn.state === "closed");
-  const usSegs = now.getTime() >= US_235_SWITCH_MS ? US_TL_NEW : US_TL_OLD;
+  let usSegs;
+  if (st.us.holiday) usSegs = TL_HOLIDAY;
+  else if (now.getTime() < US_235_SWITCH_MS) usSegs = US_TL_OLD;
+  else if (st.us.earlyClose) usSegs = US_TL_EARLY;
+  else usSegs = US_TL_NEW;
   updateTimeline(document.getElementById("us-tl"), usSegs,
     _localMinutes(US_CFG.tz, now), st.us.state === "closed");
 }
@@ -524,13 +633,19 @@ function updateOpenCountdown(st) {
   const usEl = document.getElementById("us-open");
   if (cnEl) {
     cnEl.textContent = cn.text;
-    if (cn.next) cnEl.title = `下一事件：${cn.next}`;   // 没有就不覆盖原有 title
+    let ct = cn.next ? `下一事件：${cn.next}` : "";
+    if (cn.holiday) ct = `休市：${cn.holiday}（A 股全天休市）` + (ct ? " · " + ct : "");
+    cnEl.title = ct;
     _clockGroupOf(cnEl)?.classList.toggle("is-open", STATE_LABEL[cn.state]?.open ?? false);
   }
   if (usEl) {
     usEl.textContent = us.text;
-    // 23/5 之后"距开盘"不再成立，悬停告诉用户下一个具体节点
-    if (us.next) usEl.title = `下一事件：${us.next}`;
+    // 23/5 之后"距开盘"不再成立，悬停告诉用户下一个具体节点；
+    // 休市日 / 提前收盘日把原因也写进提示
+    let ut = us.next ? `下一事件：${us.next}` : "";
+    if (us.holiday) ut = `休市：${us.holiday}（美股全天休市）` + (ut ? " · " + ut : "");
+    else if (us.earlyClose) ut = `美股提前收盘：${us.earlyClose}（13:00 ET 收盘）` + (ut ? " · " + ut : "");
+    usEl.title = ut;
     _clockGroupOf(usEl)?.classList.toggle("is-open", STATE_LABEL[us.state]?.open ?? false);
   }
 }
@@ -544,11 +659,16 @@ function updateTradingStates(st) {
     if (!wrap) return;
     const textEl = wrap.querySelector(".state-text");
     if (textEl) textEl.textContent = ` ${info.label}`;
+    if (info.holiday) wrap.title = `休市：${info.holiday}（全天休市）`;
+    else if (info.earlyClose) wrap.title = `提前收盘：${info.earlyClose}（13:00 ET 收盘）`;
+    else wrap.title = "";
     _clockGroupOf(wrap)?.classList.toggle("is-open", STATE_LABEL[info.state]?.open ?? false);
   };
 
-  apply("cn-state", { state: cn.state, label: STATE_LABEL[cn.state]?.cn || "CN 休市" });
-  apply("us-state", { state: us.state, label: STATE_LABEL[us.state]?.us || "US 休市" });
+  apply("cn-state", { state: cn.state, label: STATE_LABEL[cn.state]?.cn || "CN 休市",
+                      holiday: cn.holiday });
+  apply("us-state", { state: us.state, label: STATE_LABEL[us.state]?.us || "US 休市",
+                      holiday: us.holiday, earlyClose: us.earlyClose });
 }
 
   // ---- 自启动 ----

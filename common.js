@@ -17,7 +17,7 @@
 (function () {
 
   var CLOCK_GROUPS_HTML = [
-    '<span class="clock-group has-tl" title="北京时间 (UTC+8)">',
+    '<span class="clock-group has-tl" title="北京时间 (UTC+8)&#10;A 股休市日按沪深北交易所 2026/2027 节假日休市安排（工作日闭市；周末不开市）">',
     '  <span class="clock-row">',
     '    <span class="clock-state" id="cn-state"><span class="dot"></span><span class="state-text">CN 检测中</span></span>',
     '    <span class="clock-col">',
@@ -27,7 +27,7 @@
     '  </span>',
     '  <span class="tl" id="cn-tl" title="时段色条（24 小时轴）· 三角 = 当前时点"></span>',
     '</span>',
-    '<span class="clock-group has-tl" title="纽约时间 (美东, 自动处理夏令时)&#10;23/5 交易制度：2026-12-06(周日) 21:00 ET 起&#10;夜盘 21:00-04:00 · 盘前 04:00-09:30 · 盘中 09:30-16:00 · 盘后 16:00-20:00&#10;每日 20:00-21:00 休市；一个交易日 = 周日 21:00 → 周五 20:00">',
+    '<span class="clock-group has-tl" title="纽约时间 (美东, 自动处理夏令时)&#10;23/5 交易制度：2026-12-06(周日) 21:00 ET 起&#10;夜盘 21:00-04:00 · 盘前 04:00-09:30 · 盘中 09:30-16:00 · 盘后 16:00-20:00&#10;每日 20:00-21:00 休市；一个交易日 = 周日 21:00 → 周五 20:00&#10;休市日按 NYSE 2026/2027 节假日日历（含 13:00 ET 提前收盘日）">',
     '  <span class="clock-row">',
     '    <span class="clock-state" id="us-state"><span class="dot"></span><span class="state-text">US 检测中</span></span>',
     '    <span class="clock-col">',

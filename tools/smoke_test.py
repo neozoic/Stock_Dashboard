@@ -1351,6 +1351,10 @@ def main() -> int:
         csrc = open(os.path.join(PROJECT_DIR, "clock.js"), encoding="utf-8").read()
         check("clock.js 含 23/5 切换时点（12-04 20:00 ET）",
               "US_235_SWITCH_MS" in csrc and "Date.UTC(2026, 11, 5, 1, 0)" in csrc, "")
+        check("clock.js 含中美休市日历（2026/2027 节假日 + 美股提前收盘日）",
+              "CN_HOLIDAYS" in csrc and "US_HOLIDAYS" in csrc
+              and "US_EARLY_CLOSE" in csrc and '"2026-12-25": "圣诞节"' in csrc
+              and '"2027-01-01": "元旦"' in csrc and '"2026-12-24": "平安夜"' in csrc, "")
     except Exception as e:
         check("clock.js 含 23/5 切换时点", False, str(e)[:120])
 

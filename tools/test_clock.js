@@ -92,6 +92,8 @@ function runAt(isoEt) {
   const wrap = els["us-open"] ? els["us-open"].parentElement : null;
   const tl = els["us-tl"];
   const mark = tl ? tl._find(".tl-mark") : null;
+  const cnTl = els["cn-tl"];
+  const cnMark = cnTl ? cnTl._find(".tl-mark") : null;
   return {
     text: els["us-open"] ? els["us-open"].textContent : "",
     state: els["us-state"] ? els["us-state"]._stateText.textContent.trim() : "",
@@ -100,8 +102,14 @@ function runAt(isoEt) {
     litCn: cnGrp ? cnGrp.classList.contains("is-open") : null,
     // 色条：段数 + 三角位置(%)
     title: els["us-open"] ? els["us-open"].title : "",
+    stateTitle: els["us-state"] ? els["us-state"].title : "",
     tlSegs: tl ? tl._children.filter(c => c.className === "tl-seg").length : 0,
     tlMark: mark ? parseFloat(mark.style.left) : null,
+    cnText: els["cn-open"] ? els["cn-open"].textContent : "",
+    cnState: els["cn-state"] ? els["cn-state"]._stateText.textContent.trim() : "",
+    cnTitle: els["cn-open"] ? els["cn-open"].title : "",
+    cnSegs: cnTl ? cnTl._children.filter(c => c.className === "tl-seg").length : 0,
+    cnMark: cnMark ? parseFloat(cnMark.style.left) : null,
   };
 }
 
@@ -136,11 +144,30 @@ const CASES = [
   // ⚠️ 必须用 **2027 年**的夏令时：23/5 是 2026-12-06 才上线的，
   // 2026 年 7 月还走旧制度（`US_235_SWITCH_MS` 之前）—— 用 2026-07 测
   // 只会测到旧逻辑，看着像 FAIL 其实是正确行为（2026-12-06 踩过这个坑）。
-  ["夏令时·周一20:30隔夜ATS", "2027-07-05T20:30:00-04:00", "夜盘", true, 6],
-  ["夏令时·周一21:30夜盘",   "2027-07-05T21:30:00-04:00", "夜盘", true, 6],
-  ["夏令时·周一02:00夜盘续",  "2027-07-05T02:00:00-04:00", "夜盘", true, 6],
-  ["夏令时·周一10:00盘中",   "2027-07-05T10:00:00-04:00", "盘中", true, 6],
+  // ⚠️ 不能用 2027-07-05（周一）—— 独立日 7/4 是周日，7/5 是 NYSE 补休日，
+  // 2026-12-25 加休市日历后这天是休市；改用同一周周三 07-07。
+  ["夏令时·周三20:30隔夜ATS", "2027-07-07T20:30:00-04:00", "夜盘", true, 6],
+  ["夏令时·周三21:30夜盘",   "2027-07-07T21:30:00-04:00", "夜盘", true, 6],
+  ["夏令时·周三02:00夜盘续",  "2027-07-07T02:00:00-04:00", "夜盘", true, 6],
+  ["夏令时·周三10:00盘中",   "2027-07-07T10:00:00-04:00", "盘中", true, 6],
   ["夏令时·周五20:30(无夜盘)", "2027-07-09T20:30:00-04:00", "距夜盘开盘", false, 6],
+  // ---- 休市日历（2026-12-25 用户要求：中美休市都要识别）----
+  ["圣诞·美股休市(中午)",    "2026-12-25T12:27:00-05:00", "距夜盘开盘", false, 1],
+  ["圣诞·美股休市(凌晨)",    "2026-12-25T00:30:00-05:00", "距夜盘开盘", false, 1],
+  ["圣诞·美股休市(夜盘时段)", "2026-12-25T22:00:00-05:00", "距夜盘开盘", false, 1],
+  ["平安夜·提前收盘盘中",    "2026-12-24T10:00:00-05:00", "盘中", true, 5],
+  ["平安夜·提前收盘盘后",    "2026-12-24T14:00:00-05:00", "盘后", false, 5],
+  ["平安夜·17点后休市",      "2026-12-24T18:00:00-05:00", "距夜盘开盘", false, 5],
+  ["平安夜·夜盘也无(次日休市)", "2026-12-24T21:30:00-05:00", "距夜盘开盘", false, 5],
+  ["2027感恩节次日·提前收盘盘后", "2027-11-26T14:30:00-05:00", "盘后", false, 5],
+  // 2026-12-06 之前走旧时段制度（16:00 收盘、无夜盘），休市仍识别，措辞是「距开盘」
+  ["独立日补休·休市(旧制度)", "2026-07-03T10:00:00-05:00", "距开盘", false, 1],
+  ["感恩节·休市(旧制度)",     "2026-11-26T10:00:00-05:00", "距开盘", false, 1],
+  ["马丁路德金日·休市(旧制度)", "2026-01-19T10:00:00-05:00", "距开盘", false, 1],
+  ["2027元旦·美股休市",      "2027-01-01T10:00:00-05:00", "距夜盘开盘", false, 1],
+  ["2027独立日补休·休市",    "2027-07-05T10:00:00-04:00", "距夜盘开盘", false, 1],
+  ["2027圣诞补休·休市",      "2027-12-24T10:00:00-05:00", "距夜盘开盘", false, 1],
+  ["2027跨年·休市",          "2027-12-31T10:00:00-05:00", "距夜盘开盘", false, 1],
   // DST 切换当天（2027-03-14 春令时开始，凌晨 2 点跳到 3 点）
   ["DST切换日·周日21:30",    "2027-03-14T21:30:00-04:00", "夜盘", true, 6],
   ["DST切换日·周一20:30",    "2027-03-15T20:30:00-04:00", "夜盘", true, 6],
@@ -212,6 +239,70 @@ for (const [desc, iso, want] of NEXT_EV) {
     `${ok ? "PASS" : "FAIL"}  ${desc.padEnd(26)} 提示:"${r.title}"` +
     (ok ? "" : `  ← 期望包含 "${want}"`)
   );
+}
+
+// 提前收盘 / 休市倒计时的精确时长
+const EXACT = [
+  ["平安夜盘中到 13:00", "2026-12-24T10:00:00-05:00", "盘中 · 剩 03:00:00"],
+  ["平安夜盘后到 17:00", "2026-12-24T14:00:00-05:00", "盘后 · 剩 03:00:00"],
+  ["圣诞休市→周日夜盘(56h)", "2026-12-25T12:00:00-05:00", "距夜盘开盘 56:00:00"],
+  ["平安夜18点→周日夜盘(74h)", "2026-12-24T18:00:00-05:00", "距夜盘开盘 74:00:00"],
+  ["圣诞前夜21:30→周日夜盘(70.5h)", "2026-12-24T21:30:00-05:00", "距夜盘开盘 70:30:00"],
+  ["2027感恩节次日盘后到 17:00", "2027-11-26T14:30:00-05:00", "盘后 · 剩 02:30:00"],
+];
+for (const [desc, iso, want] of EXACT) {
+  const r = runAt(iso);
+  const ok = r.text === want;
+  if (!ok) bad++;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${desc.padEnd(24)} ${r.text.padEnd(24)}` +
+    (ok ? "" : `  ← 期望 "${want}"`));
+}
+
+// 休市 / 提前收盘的悬停提示
+const HOL_TITLE = [
+  ["圣诞休市提示含节日名", "2026-12-25T12:27:00-05:00", "圣诞节", true],
+  ["圣诞休市状态含节日名", "2026-12-25T12:27:00-05:00", "圣诞节", false],
+  ["平安夜提示含提前收盘", "2026-12-24T10:00:00-05:00", "提前收盘", true],
+];
+for (const [desc, iso, want, isCountdown] of HOL_TITLE) {
+  const r = runAt(iso);
+  const tip = isCountdown ? r.title : r.stateTitle;
+  const ok = (tip || "").indexOf(want) >= 0;
+  if (!ok) bad++;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${desc.padEnd(24)} 提示:"${tip}"` +
+    (ok ? "" : `  ← 期望包含 "${want}"`));
+}
+
+// CN 休市日历：元旦 / 春节 / 国庆，以及节前节后的开盘倒计时
+const CN_HOL = [
+  ["CN 元旦休市(2027-01-01 10:00)", "2027-01-01T10:00:00+08:00", false, "距开盘", 1, "元旦"],
+  ["CN 元旦凌晨(2027-01-01 00:30)", "2027-01-01T00:30:00+08:00", false, "距开盘", 1, "元旦"],
+  ["CN 春节休市(2027-02-08 10:00)", "2027-02-08T10:00:00+08:00", false, "距开盘", 1, "春节"],
+  ["CN 节前最后交易日(2027-02-04 10:00)", "2027-02-04T10:00:00+08:00", true, "盘中", 5, ""],
+  ["CN 国庆后首日(2026-10-08 10:00)", "2026-10-08T10:00:00+08:00", true, "盘中", 5, ""],
+];
+for (const [desc, iso, wantLit, wantText, wantSegs, wantTitle] of CN_HOL) {
+  const r = runAt(iso);
+  const ok = r.litCn === wantLit && r.cnText.indexOf(wantText) >= 0 &&
+    r.cnSegs === wantSegs && (!wantTitle || (r.cnTitle || "").indexOf(wantTitle) >= 0);
+  if (!ok) bad++;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${desc.padEnd(30)} ${r.cnText.padEnd(16)} ` +
+    `状态:${(r.cnState || "--").padEnd(8)} CN 灯:${r.litCn ? "亮" : "灭"} 色条:${r.cnSegs}段` +
+    (ok ? "" : `  ← 期望 "${wantText}" 灯:${wantLit ? "亮" : "灭"} 段:${wantSegs}` +
+      (wantTitle ? ` 提示含 "${wantTitle}"` : "")));
+}
+
+// CN 休市倒计时跳过节假日：2027-01-01 10:00 BJ → 2027-01-04 09:30 BJ = 71:30:00
+const CN_EXACT = [
+  ["CN 元旦 10:00 → 01-04 09:30", "2027-01-01T10:00:00+08:00", "距开盘 71:30:00"],
+  ["CN 国庆前夜 09-30 20:00 → 10-08 09:30", "2026-09-30T20:00:00+08:00", "距开盘 181:30:00"],
+];
+for (const [desc, iso, want] of CN_EXACT) {
+  const r = runAt(iso);
+  const ok = r.cnText === want;
+  if (!ok) bad++;
+  console.log(`${ok ? "PASS" : "FAIL"}  ${desc.padEnd(34)} ${r.cnText.padEnd(20)}` +
+    (ok ? "" : `  ← 期望 "${want}"`));
 }
 
 console.log(bad === 0 ? "\n全部通过" : `\n${bad} 项不符`);
